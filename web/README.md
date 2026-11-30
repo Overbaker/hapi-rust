@@ -135,13 +135,16 @@ The Hub persists and enforces the lock across clients, restarts, and resume.
 
 ### New session (`src/components/NewSession/`)
 
-Modular session creation:
+Start with a recent project, or choose a folder on a connected machine. A recent
+project starts a task in one click. Enter sends the prompt when the chat opens.
+Select Start with an empty prompt to open a blank chat.
 
-- Machine selector
-- Directory input with recent paths. The path tail is revealed after loading or selecting a path and after leaving the editor. Unfocused inputs support horizontal touch scrolling; focused inputs retain native editing and text selection.
-- Agent type selector
-- Model selector
-- Per-agent permission, effort, and collaboration controls when supported
+The folder picker searches recent paths and folders on the selected machine.
+It accepts quoted Windows paths, drive paths with either separator, and `~` for
+the runner's home directory. You can also browse or create a folder in place.
+
+The agent and model share one control. Open Advanced settings to adjust reasoning
+effort or permissions, choose a Git worktree, or import the selected agent's local history.
 
 ### First-User-Experience (FUE)
 
