@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 
 vi.mock('@/lib/use-translation', () => ({
     useTranslation: () => ({ t: (key: string) => key }),
@@ -16,18 +16,30 @@ const baseProps = {
     piSelectedModel: null,
 }
 
+function choiceValues(container: HTMLElement) {
+    return Array.from(container.querySelectorAll<HTMLInputElement | HTMLOptionElement>('input[type=radio], option'), choice => choice.value)
+}
+
 describe('EffortField', () => {
+    it('uses a dropdown for a longer model-provided list', () => {
+        const variants = ['minimal', 'low', 'medium', 'high', 'xhigh', 'deep', 'ultra']
+        const onChange = vi.fn()
+        const { container } = render(<EffortField {...baseProps} agent="opencode" opencodeVariantOptions={variants} onReasoningEffortChange={onChange} />)
+        expect(choiceValues(container)).toEqual(['default', ...variants])
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: 'deep' } })
+        expect(onChange).toHaveBeenCalledWith('deep')
+    })
+
     it('renders Grok low/medium/high effort and forwards the selection', () => {
         const onChange = vi.fn()
         const { container } = render(
             <EffortField {...baseProps} agent="grok" onEffortChange={onChange} />
         )
-        const select = container.querySelector('select') as HTMLSelectElement
 
-        expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        expect(choiceValues(container)).toEqual([
             'auto', 'low', 'medium', 'high'
         ])
-        fireEvent.change(select, { target: { value: 'low' } })
+        fireEvent.click(screen.getByRole('radio', { name: 'newSession.effort.low' }))
         expect(onChange).toHaveBeenCalledWith('low')
     })
 
@@ -39,16 +51,14 @@ describe('EffortField', () => {
                 grokOptions={[{ value: 'auto', label: 'Default' }, { value: 'high', label: 'High' }]}
             />
         )
-        const select = container.querySelector('select') as HTMLSelectElement
-        expect(Array.from(select.options).map((option) => option.value)).toEqual(['auto', 'high'])
+        expect(choiceValues(container)).toEqual(['auto', 'high'])
     })
 
     it('renders Claude static effort levels', () => {
         const { container } = render(
             <EffortField {...baseProps} agent="claude" />
         )
-        const select = container.querySelector('select') as HTMLSelectElement
-        const values = Array.from(select.options).map((option) => option.value)
+        const values = choiceValues(container)
         expect(values[0]).toBe('auto')
         expect(values).toContain('low')
         expect(values).toContain('high')
@@ -62,9 +72,8 @@ describe('EffortField', () => {
                 claudeOptions={[{ value: 'auto', label: 'Auto' }, { value: 'low', label: 'Low' }]}
             />
         )
-        const select = container.querySelector('select') as HTMLSelectElement
 
-        expect(Array.from(select.options).map((option) => option.value)).toEqual(['auto', 'low'])
+        expect(choiceValues(container)).toEqual(['auto', 'low'])
     })
 
     it('renders Pi thinking levels and forwards the selection', () => {
@@ -72,13 +81,12 @@ describe('EffortField', () => {
         const { container } = render(
             <EffortField {...baseProps} agent="pi" onEffortChange={onChange} />
         )
-        const select = container.querySelector('select') as HTMLSelectElement
-        const values = Array.from(select.options).map((option) => option.value)
+        const values = choiceValues(container)
         expect(values[0]).toBe('auto')
         expect(values).toEqual([
             'auto', 'off', 'minimal', 'low', 'medium', 'high'
         ])
-        fireEvent.change(select, { target: { value: 'high' } })
+        fireEvent.click(screen.getByRole('radio', { name: 'newSession.effort.high' }))
         expect(onChange).toHaveBeenCalledWith('high')
     })
 
@@ -86,7 +94,7 @@ describe('EffortField', () => {
         const { container } = render(
             <EffortField {...baseProps} agent="pi" piSelectedModel={{ reasoning: false }} />
         )
-        expect(container.querySelector('select')).toBeNull()
+        expect(container).toBeEmptyDOMElement()
     })
 
     it('filters Pi thinking levels by the selected model thinkingLevelMap', () => {
@@ -100,8 +108,7 @@ describe('EffortField', () => {
                 }}
             />
         )
-        const select = container.querySelector('select') as HTMLSelectElement
-        expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        expect(choiceValues(container)).toEqual([
             'auto', 'low', 'medium', 'high', 'xhigh', 'max'
         ])
     })
@@ -110,8 +117,7 @@ describe('EffortField', () => {
         const { container } = render(
             <EffortField {...baseProps} agent="codex" />
         )
-        const select = container.querySelector('select') as HTMLSelectElement
-        const values = Array.from(select.options).map((option) => option.value)
+        const values = choiceValues(container)
         expect(values).toContain('default')
         expect(values).toContain('high')
         // Codex static fallback excludes max (reserved for model-dependent lists).
@@ -123,9 +129,8 @@ describe('EffortField', () => {
         const { container } = render(<EffortField {...baseProps} agent="agy" effort="medium"
             agyOptions={[{ value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }]}
             onEffortChange={onChange} />)
-        const select = container.querySelector('select') as HTMLSelectElement
-        expect(Array.from(select.options).map((option) => option.value)).toEqual(['auto', 'medium', 'high'])
-        fireEvent.change(select, { target: { value: 'high' } })
+        expect(choiceValues(container)).toEqual(['auto', 'medium', 'high'])
+        fireEvent.click(screen.getByRole('radio', { name: 'newSession.effort.high' }))
         expect(onChange).toHaveBeenCalledWith('high')
     })
 
@@ -133,15 +138,14 @@ describe('EffortField', () => {
         const { container } = render(
             <EffortField {...baseProps} agent="agy" />
         )
-        expect(container.querySelector('select')).toBeNull()
+        expect(container).toBeEmptyDOMElement()
     })
 
     it('renders OpenCode dynamic variants with a default entry', () => {
         const { container } = render(
             <EffortField {...baseProps} agent="opencode" opencodeVariantOptions={['low', 'high', 'max']} />
         )
-        const select = container.querySelector('select') as HTMLSelectElement
-        expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        expect(choiceValues(container)).toEqual([
             'default', 'low', 'high', 'max'
         ])
     })
@@ -150,15 +154,14 @@ describe('EffortField', () => {
         const { container } = render(
             <EffortField {...baseProps} agent="opencode" opencodeVariantOptions={[]} />
         )
-        expect(container.querySelector('select')).toBeNull()
+        expect(container).toBeEmptyDOMElement()
     })
 
     it('falls back to static OpenCode presets when variants are not provided', () => {
         const { container } = render(
             <EffortField {...baseProps} agent="opencode" opencodeVariantOptions={null} />
         )
-        const select = container.querySelector('select') as HTMLSelectElement
-        expect(Array.from(select.options).map((option) => option.value)).toEqual([
+        expect(choiceValues(container)).toEqual([
             'default', 'low', 'medium', 'high', 'max'
         ])
     })

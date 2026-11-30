@@ -1,4 +1,5 @@
 import { getAgentConfigDescriptor, type PiThinkingLevelMap } from '@hapi/protocol'
+import { useId } from 'react'
 import { getPiThinkingLevelOptions } from '@/components/AssistantChat/piThinkingLevelOptions'
 import { getCodexComposerReasoningEffortOptions } from '@/components/AssistantChat/codexReasoningEffortOptions'
 import { useTranslation } from '@/lib/use-translation'
@@ -43,6 +44,7 @@ export type EffortFieldProps = {
  */
 export function EffortField(props: EffortFieldProps) {
     const { t } = useTranslation()
+    const groupId = useId()
     const descriptor = getAgentConfigDescriptor(props.agent)
     const field = descriptor.fields.find((candidate) => candidate.id === 'effort')
     if (!field) {
@@ -107,24 +109,44 @@ export function EffortField(props: EffortFieldProps) {
     }
 
     return (
-        <div className="flex flex-col gap-1.5 px-3 py-3">
-            <label className="text-xs font-medium text-[var(--app-hint)]">
-                {t('newSession.effort')}{' '}
-                <span className="font-normal">({t('newSession.model.optional')})</span>
-            </label>
-            <SelectControl
-                aria-label={t('newSession.effort')}
-                value={value}
-                onChange={(e) => onChange(e.target.value)}
-                disabled={props.isDisabled}
-                className="py-2 pl-3 text-sm rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] text-[var(--app-text)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)] disabled:opacity-50"
-            >
-                {options.map((option) => (
-                    <option key={option.value} value={option.value}>
-                        {displayLabel(option)}
-                    </option>
-                ))}
-            </SelectControl>
-        </div>
+        <fieldset className="min-w-0 px-3 py-3" disabled={props.isDisabled}>
+            <legend className="float-left mb-2 w-full text-xs font-medium text-[var(--app-hint)]">
+                {t('newSession.effort')}
+            </legend>
+            {options.length <= 6 ? (
+                <div className="flex clear-both flex-wrap gap-0.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-1">
+                    {options.map(option => (
+                        <label key={option.value} className="flex-1 cursor-pointer text-center">
+                            <input
+                                className="peer sr-only"
+                                type="radio"
+                                name={groupId}
+                                value={option.value}
+                                checked={value === option.value}
+                                onChange={() => onChange(option.value)}
+                            />
+                            <span className="block rounded-md px-1.5 py-1.5 text-xs text-[var(--app-hint)] peer-checked:bg-[var(--app-secondary-bg)] peer-checked:font-semibold peer-checked:text-[var(--app-fg)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--app-link)]">
+                                {displayLabel(option)}
+                            </span>
+                        </label>
+                    ))}
+                </div>
+            ) : (
+                <SelectControl
+                    containerClassName="clear-both"
+                    aria-label={t('newSession.effort')}
+                    value={value}
+                    onChange={(e) => onChange(e.target.value)}
+                    disabled={props.isDisabled}
+                    className="py-2 pl-3 text-sm rounded-lg border border-[var(--app-divider)] bg-[var(--app-bg)] text-[var(--app-text)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)] disabled:opacity-50"
+                >
+                    {options.map((option) => (
+                        <option key={option.value} value={option.value}>
+                            {displayLabel(option)}
+                        </option>
+                    ))}
+                </SelectControl>
+            )}
+        </fieldset>
     )
 }

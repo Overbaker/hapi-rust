@@ -619,7 +619,7 @@ export default {
   'newSession.hideOtherAgents': 'Hide other Agents',
   'newSession.directoryOutsideWorkspaceRoots': 'Directory must be inside one of this machine\'s workspace roots.',
   'newSession.model': 'Model',
-  'newSession.effort': 'Effort',
+  'newSession.effort': 'Reasoning effort',
   'newSession.model.optional': 'optional',
   'newSession.model.default': 'Default',
   'newSession.model.loadFailed': 'Failed to load models',
