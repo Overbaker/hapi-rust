@@ -273,19 +273,24 @@ export function splitPathForCompletion(input: string): { parentDir: string; pref
     return { parentDir, prefix }
 }
 
-/** Lower scores indicate better matches. A subsequence can skip characters in a folder name. */
+function isSubsequence(query: string, text: string): boolean {
+    let index = -1
+    for (const char of query) {
+        index = text.indexOf(char, index + 1)
+        if (index === -1) return false
+    }
+    return true
+}
+
+/** Prefer exact and prefix matches, then substrings, then nonconsecutive letters. */
 function pathMatchScore(query: string, name: string, fullPath: string): number | null {
     if (name === query || fullPath === query) return 0
     if (name.startsWith(query) || fullPath.startsWith(query)) return 1
     if (name.includes(query)) return 2
     if (fullPath.includes(query)) return 3
 
-    let index = -1
-    for (const char of query) {
-        index = name.indexOf(char, index + 1)
-        if (index === -1) return null
-    }
-    return 4
+    if (isSubsequence(query, name)) return 4
+    return isSubsequence(query, fullPath) ? 5 : null
 }
 
 export function rankPathSuggestions(query: string, candidates: readonly string[]): string[] {
