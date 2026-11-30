@@ -13,74 +13,41 @@ export function SessionTypeSelector(props: {
     const { t } = useTranslation()
 
     return (
-        <div className="flex flex-col gap-1.5 px-3 py-3">
-            <label className="text-xs font-medium text-[var(--app-hint)]">
+        <fieldset className="px-3 py-3">
+            <legend className="float-left mb-2 w-full text-xs font-medium text-[var(--app-hint)]">
                 {t('newSession.type')}
-            </label>
-            <div className="flex flex-col gap-1.5">
+            </legend>
+            <div className="grid clear-both grid-cols-2 gap-2">
                 {(['simple', 'worktree'] as const).map((type) => (
-                    <div key={type} className="flex flex-col gap-2">
-                        {type === 'worktree' ? (
-                            <div className="flex items-center gap-2">
-                                <input
-                                    id="session-type-worktree"
-                                    type="radio"
-                                    name="sessionType"
-                                    value="worktree"
-                                    checked={props.sessionType === 'worktree'}
-                                    onChange={() => props.onSessionTypeChange('worktree')}
-                                    disabled={props.isDisabled}
-                                    className="accent-[var(--app-link)]"
-                                />
-                                <div className="flex-1">
-                                    <div className="min-h-[34px] flex items-center">
-                                        {props.sessionType === 'worktree' ? (
-                                            <input
-                                                ref={props.worktreeInputRef}
-                                                type="text"
-                                                placeholder={t('newSession.type.worktree.placeholder')}
-                                                value={props.worktreeName}
-                                                onChange={(e) => props.onWorktreeNameChange(e.target.value)}
-                                                disabled={props.isDisabled}
-                                                className="w-full rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--app-link)] disabled:opacity-60"
-                                            />
-                                        ) : (
-                                            <>
-                                                <label
-                                                    htmlFor="session-type-worktree"
-                                                    className="text-sm capitalize cursor-pointer"
-                                                >
-                                                    {t('newSession.type.worktree')}
-                                                </label>
-                                                <span className="ml-2 text-xs text-[var(--app-hint)]">
-                                                    {t('newSession.type.worktree.desc')}
-                                                </span>
-                                            </>
-                                        )}
-                                    </div>
-                                </div>
-                            </div>
-                        ) : (
-                            <label className="flex items-center gap-2 cursor-pointer min-h-[34px]">
-                                <input
-                                    id="session-type-simple"
-                                    type="radio"
-                                    name="sessionType"
-                                    value="simple"
-                                    checked={props.sessionType === 'simple'}
-                                    onChange={() => props.onSessionTypeChange('simple')}
-                                    disabled={props.isDisabled}
-                                    className="accent-[var(--app-link)]"
-                                />
-                                <span className="text-sm capitalize">{t('newSession.type.simple')}</span>
-                                <span className="text-xs text-[var(--app-hint)]">
-                                    {t('newSession.type.simple.desc')}
-                                </span>
-                            </label>
-                        )}
-                    </div>
+                    <label key={type} className={`cursor-pointer rounded-lg border px-3 py-2 has-focus-visible:ring-2 has-focus-visible:ring-[var(--app-link)] ${props.sessionType === type
+                        ? 'border-blue-500/70 bg-blue-500/10'
+                        : 'border-[var(--app-border)]'}`}>
+                        <input
+                            className="sr-only"
+                            type="radio"
+                            name="sessionType"
+                            value={type}
+                            checked={props.sessionType === type}
+                            onChange={() => props.onSessionTypeChange(type)}
+                            disabled={props.isDisabled}
+                        />
+                        <span className="block text-sm font-medium">{t(`newSession.type.${type}`)}</span>
+                        <span className="block text-xs text-[var(--app-hint)]">{t(`newSession.type.${type}.desc`)}</span>
+                    </label>
                 ))}
             </div>
-        </div>
+            {props.sessionType === 'worktree' && (
+                <input
+                    ref={props.worktreeInputRef}
+                    type="text"
+                    aria-label={t('newSession.type.worktree.placeholder')}
+                    placeholder={t('newSession.type.worktree.placeholder')}
+                    value={props.worktreeName}
+                    onChange={(e) => props.onWorktreeNameChange(e.target.value)}
+                    disabled={props.isDisabled}
+                    className="mt-2 w-full rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--app-link)]"
+                />
+            )}
+        </fieldset>
     )
 }

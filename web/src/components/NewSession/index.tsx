@@ -1,8 +1,8 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
-import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine } from '@/types/api'
+import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, MachinePathsExistsResponse } from '@/types/api'
 import { CREATABLE_AGENT_FLAVORS, getFlavorLabel, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
@@ -25,12 +25,14 @@ import { usePiModelsForMachine } from '@/hooks/queries/usePiModelsForMachine'
 import { useAgentAvailability } from '@/hooks/queries/useAgentAvailability'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useDirectorySuggestions } from '@/hooks/useDirectorySuggestions'
+import { getRecentProjects, type ProjectFolder } from './recentProjects'
+import { getMachineTitle } from '@/hooks/useMachineLabels'
 import { useRecentPaths } from '@/hooks/useRecentPaths'
 import { useTranslation } from '@/lib/use-translation'
 import { queryKeys } from '@/lib/query-keys'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
 import { saveDraft } from '@/lib/composer-drafts'
-import { getFriendlyFolderName, sanitizeUserPathInput } from '@/utils/path'
+import { getFriendlyFolderName, getParentDisplayPath, machinePathKey, sanitizeUserPathInput } from '@/utils/path'
 import {
     buildNewSessionCursorModelCatalog,
     buildNewSessionCursorPickerState,
@@ -125,25 +127,20 @@ function ArrowUpIcon(props: { className?: string }) {
     )
 }
 
-function PlusIcon(props: { className?: string }) {
-    return (
-        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-        </svg>
-    )
+type PendingLaunch = {
+    target: ProjectFolder
+    phase: 'checking'
+} | {
+    target: ProjectFolder
+    phase: 'validated' | 'ready'
+    validation: MachinePathsExistsResponse
 }
-
-
-
 
 export function NewSession(props: {
     api: ApiClient
     machines: Machine[]
     isLoading?: boolean
     onSuccess: (sessionId: string) => void
-    onCancel: () => void
-    onChooseFolder?: (args: { machineId: string | null; directory: string }) => void
     initialDirectory?: string
     initialMachineId?: string
 }) {
@@ -185,11 +182,17 @@ export function NewSession(props: {
     const hubModelsRef = useRef(hubPeerSpawnDefaults?.models)
     hubModelsRef.current = hubPeerSpawnDefaults?.models
 
-    const [machineId, setMachineId] = useState<string | null>(props.initialMachineId ?? null)
+    const [requestedMachineId, setMachineId] = useState<string | null>(props.initialMachineId ?? null)
+    const selectedMachine = props.machines.find((machine) => machine.id === requestedMachineId) ?? null
+    const machineId = selectedMachine?.id ?? null
     const [directory, setDirectory] = useState(props.initialDirectory ?? '')
     const [initialPrompt, setInitialPrompt] = useState('')
-    const [isFolderPickerOpen, setIsFolderPickerOpen] = useState(false)
-    const [folderPickerAutoFocusSearch, setFolderPickerAutoFocusSearch] = useState(true)
+    const [folderPicker, setFolderPicker] = useState<{
+        machineId: string | null
+        focusSearch: boolean
+        startOnConfirm: boolean
+    } | null>(null)
+    const [pendingLaunch, setPendingLaunch] = useState<PendingLaunch | null>(null)
     const [agent, setAgent] = useState<AgentType>(loadPreferredAgent)
     // Snapshot a saved HAPI YOLO toggle for bridge flavors (incl. Cursor after
     // native-select move). null = no sticky key; true/false = migrate into native mode.
@@ -297,7 +300,7 @@ export function NewSession(props: {
     const [duplicateSessionGroups, setDuplicateSessionGroups] = useState<CodexDuplicateSessionGroup[]>([])
     const [isDuplicateMergeConfirmOpen, setIsDuplicateMergeConfirmOpen] = useState(false)
     const [isMergingDuplicateSessions, setIsMergingDuplicateSessions] = useState(false)
-    const isFormDisabled = Boolean(
+    const isFormBusy = Boolean(
         isCreating
         || isPending
         || props.isLoading
@@ -312,6 +315,17 @@ export function NewSession(props: {
         || isImportingCursorSession
         || isBulkImportingCursorSessions
     )
+    const isFormDisabled = isFormBusy || pendingLaunch !== null
+    const rememberModelChoice = useCallback((pickedModel: string | null, cursorBase?: string) => {
+        editedModelRef.current = true
+        if (!machineId) return
+        savePreferredLaunchSettings(machineId, agent, {
+            ...loadPreferredLaunchSettings(machineId, agent),
+            model: pickedModel ?? 'auto',
+            ...(cursorBase !== undefined ? { cursorSelectedBase: cursorBase } : {})
+        })
+    }, [agent, machineId])
+
     const worktreeInputRef = useRef<HTMLInputElement>(null)
     const preserveRestoredDraftRef = useRef(false)
 
@@ -493,27 +507,16 @@ export function NewSession(props: {
     }, [agent, hubPeerSpawnDefaults, initialStickyPreferences, legacyYoloBridge, machineId])
 
     useEffect(() => {
-        if (props.machines.length === 0) return
-        if (machineId && props.machines.find((m) => m.id === machineId)) return
+        if (props.machines.length === 0 || requestedMachineId) return
 
         const lastUsed = getLastUsedMachineId()
         const foundLast = lastUsed ? props.machines.find((m) => m.id === lastUsed) : null
 
-        if (foundLast) {
-            setMachineId(foundLast.id)
-            if (!props.initialDirectory) {
-                const paths = getRecentPaths(foundLast.id)
-                if (paths[0]) setDirectory(paths[0])
-            }
-        } else if (props.machines[0]) {
-            setMachineId(props.machines[0].id)
-        }
-    }, [props.machines, machineId, getLastUsedMachineId, getRecentPaths, props.initialDirectory])
+        const next = foundLast ?? props.machines[0]
+        setMachineId(next.id)
+        if (!props.initialDirectory) setDirectory(getRecentPaths(next.id)[0] ?? '')
+    }, [props.machines, requestedMachineId, getLastUsedMachineId, getRecentPaths, props.initialDirectory])
 
-    const selectedMachine = useMemo(
-        () => (machineId ? props.machines.find((machine) => machine.id === machineId) ?? null : null),
-        [machineId, props.machines]
-    )
     const agentAvailability = useAgentAvailability({
         api: props.api,
         machineId,
@@ -746,12 +749,15 @@ export function NewSession(props: {
             setModel('auto')
             return
         }
-        setModel(resolveWireIdForBaseChange(pendingBase, cursorPicker.catalog, model) ?? 'auto')
+        const wireId = resolveWireIdForBaseChange(pendingBase, cursorPicker.catalog, model) ?? 'auto'
+        rememberModelChoice(wireId, pendingBase)
+        setModel(wireId)
     }, [
         agent,
         cursorModelsState.isLoading,
         cursorPicker.catalog,
-        model
+        model,
+        rememberModelChoice
     ])
     const cursorModelPickersDisabled = isFormDisabled
         || Boolean(cursorModelsState.error)
@@ -770,15 +776,18 @@ export function NewSession(props: {
     )
 
     const trimmedDirectory = directory.trim()
-    const deferredDirectory = useDeferredValue(trimmedDirectory)
     const allPaths = useDirectorySuggestions(machineId, sessions, recentPaths)
 
+    const defaultPickerMachine = machineId ?? props.machines[0]?.id ?? null
+    const pickerMachineId = folderPicker?.machineId ?? defaultPickerMachine
+    const pickerRecentPaths = useMemo(() => getRecentPaths(pickerMachineId), [getRecentPaths, pickerMachineId])
+    const pickerKnownPaths = useDirectorySuggestions(pickerMachineId, sessions, pickerRecentPaths)
     const pathsToCheck = useMemo(
         () => Array.from(new Set([
-            ...(deferredDirectory ? [deferredDirectory] : []),
+            ...(trimmedDirectory ? [trimmedDirectory] : []),
             ...allPaths
         ])).slice(0, 1000),
-        [allPaths, deferredDirectory]
+        [allPaths, trimmedDirectory]
     )
 
     const { pathExistence, outsideWorkspaceRoots, checkPathsExists } = useMachinePathsExists(
@@ -787,32 +796,34 @@ export function NewSession(props: {
         pathsToCheck
     )
 
-    const deferredDirectoryExists = deferredDirectory
-        ? pathExistence[deferredDirectory]
-        : undefined
+    const pendingValidation = pendingLaunch && pendingLaunch.phase !== 'checking'
+        && pendingLaunch.target.machineId === machineId && pendingLaunch.target.path === trimmedDirectory
+        ? pendingLaunch.validation
+        : null
+    const directoryExists = pendingValidation?.exists[trimmedDirectory] ?? pathExistence[trimmedDirectory]
     const opencodeModelsState = useOpencodeModelsForCwd({
         api: props.api,
         machineId,
-        cwd: deferredDirectory,
+        cwd: trimmedDirectory,
         // Gate on positive existence: typing partial paths must not spawn an
         // expensive `opencode acp` probe for a non-existent cwd while the
         // existence check is in flight.
         enabled: shouldEnableOpencodeModelDiscovery({
             agent,
             machineId,
-            cwd: deferredDirectory,
-            cwdExists: deferredDirectoryExists,
+            cwd: trimmedDirectory,
+            cwdExists: directoryExists,
         })
     })
     const opencodeVariantsState = useOpencodeModelVariants({
         api: props.api,
         machineId,
-        cwd: deferredDirectory || null,
+        cwd: trimmedDirectory || null,
         enabled: shouldEnableOpencodeModelDiscovery({
             agent,
             machineId,
-            cwd: deferredDirectory,
-            cwdExists: deferredDirectoryExists,
+            cwd: trimmedDirectory,
+            cwdExists: directoryExists,
         })
     })
     // OpenCode model option values are provider-qualified (`provider/model`),
@@ -838,10 +849,10 @@ export function NewSession(props: {
         // and a per-render options array would retrigger the reset effect below.
     }, [agent, machineId, opencodeSelectedModel, opencodeModelsState.currentModelId, opencodeVariantsState.variants, opencodeVariantsState.isLoading, opencodeVariantsState.error])
     const opencodeCatalogPending = agent === 'opencode'
-        && deferredDirectory !== ''
+        && trimmedDirectory !== ''
         && (
-            deferredDirectoryExists === undefined
-            || (deferredDirectoryExists === true
+            directoryExists === undefined
+            || (directoryExists === true
                 && (opencodeModelsState.isLoading || opencodeVariantsState.isLoading))
         )
 
@@ -861,29 +872,29 @@ export function NewSession(props: {
     const grokModelsState = useGrokModelsForCwd({
         api: props.api,
         machineId,
-        cwd: deferredDirectory,
+        cwd: trimmedDirectory,
         enabled: shouldEnableGrokModelDiscovery({
             agent,
             machineId,
-            cwd: deferredDirectory,
-            cwdExists: deferredDirectoryExists,
+            cwd: trimmedDirectory,
+            cwdExists: directoryExists,
         })
     })
     const copilotModelsState = useCopilotModelsForCwd({
         api: props.api,
         machineId,
-        cwd: deferredDirectory,
-        enabled: agent === 'copilot' && deferredDirectoryExists === true
+        cwd: trimmedDirectory,
+        enabled: agent === 'copilot' && directoryExists === true
     })
     const kimiModelsState = useKimiModelsForCwd({
         api: props.api,
         machineId,
-        cwd: deferredDirectory,
+        cwd: trimmedDirectory,
         enabled: shouldEnableKimiModelDiscovery({
             agent,
             machineId,
-            cwd: deferredDirectory,
-            cwdExists: deferredDirectoryExists,
+            cwd: trimmedDirectory,
+            cwdExists: directoryExists,
         })
     })
     const kimiModelOptions = useMemo(
@@ -988,10 +999,10 @@ export function NewSession(props: {
             ...groups.flatMap((group) => group.models.map((model) => ({
                 value: `${model.provider || 'unknown'}/${model.modelId}`,
                 label: model.name ?? model.modelId,
-                group: group.label,
+                group: group.provider === 'unknown' ? t('misc.otherModels') : group.label,
             }))),
         ]
-    }, [piModelsState.availableModels])
+    }, [piModelsState.availableModels, t])
     const piSelectedModel = useMemo(() => {
         if (agent !== 'pi' || model === 'auto') return null
         const slash = model.indexOf('/')
@@ -1119,7 +1130,7 @@ export function NewSession(props: {
         // otherwise auto-pick the backend default.
         if (
             agent !== 'opencode'
-            || deferredDirectoryExists !== true
+            || directoryExists !== true
             || opencodeModelsState.isLoading
             || opencodeModelsState.error
         ) {
@@ -1142,8 +1153,11 @@ export function NewSession(props: {
         const rememberedModel = machineId
             ? loadPreferredLaunchSettings(machineId, 'opencode')?.model
             : null
+        if (rememberedModel === 'auto') {
+            setOpencodeSelectedModel(null)
+            return
+        }
         const rememberedModelAvailable = rememberedModel
-            && rememberedModel !== 'auto'
             && opencodeModelsState.availableModels.some(
                 (candidate) => candidate.modelId === rememberedModel
             )
@@ -1154,7 +1168,7 @@ export function NewSession(props: {
         setOpencodeSelectedModel(fallback)
     }, [
         agent,
-        deferredDirectoryExists,
+        directoryExists,
         opencodeModelsState.availableModels,
         opencodeModelsState.currentModelId,
         opencodeModelsState.error,
@@ -1169,7 +1183,7 @@ export function NewSession(props: {
             return
         }
         setOpencodeSelectedModel(undefined)
-    }, [agent, machineId, deferredDirectory])
+    }, [agent, machineId, trimmedDirectory])
 
     const usesNativeSelect = usesNativePermissionSelect(agent)
     const usesSharedPermissionMode = usesSharedPermissionModeState(agent)
@@ -1256,7 +1270,7 @@ export function NewSession(props: {
     useEffect(() => {
         if (
             agent !== 'grok'
-            || deferredDirectoryExists !== true
+            || directoryExists !== true
             || grokModelsState.isLoading
             || grokModelsState.error
         ) {
@@ -1276,7 +1290,7 @@ export function NewSession(props: {
         }
     }, [
         agent,
-        deferredDirectoryExists,
+        directoryExists,
         effort,
         grokEffortOptions,
         grokModelsState.availableModels,
@@ -1287,7 +1301,7 @@ export function NewSession(props: {
     useEffect(() => {
         if (
             agent === 'copilot'
-            && deferredDirectoryExists === true
+            && directoryExists === true
             && !copilotModelsState.isLoading
             && !copilotModelsState.error
             && model !== 'auto'
@@ -1300,13 +1314,13 @@ export function NewSession(props: {
         copilotModelsState.availableModels,
         copilotModelsState.error,
         copilotModelsState.isLoading,
-        deferredDirectoryExists,
+        directoryExists,
         model
     ])
     useEffect(() => {
         if (
             agent === 'kimi'
-            && deferredDirectoryExists === true
+            && directoryExists === true
             && !kimiModelsState.isLoading
             && !kimiModelsState.error
             && model !== 'auto'
@@ -1319,7 +1333,7 @@ export function NewSession(props: {
         kimiModelsState.availableModels,
         kimiModelsState.error,
         kimiModelsState.isLoading,
-        deferredDirectoryExists,
+        directoryExists,
         model
     ])
 
@@ -1902,58 +1916,36 @@ export function NewSession(props: {
     const handleAgentChange = useCallback((newAgent: AgentType) => {
         preserveRestoredDraftRef.current = false
         editedAgentRef.current = true
+        pendingCursorBaseRef.current = null
         setAgent(newAgent)
     }, [])
 
-    const handleMachineChange = useCallback((newMachineId: string) => {
-        preserveRestoredDraftRef.current = false
-        setMachineId(newMachineId)
-        setModel('auto')
-        setCursorSelectedBase('auto')
-        setSelectedCodexImportSessionId(null)
-        setCodexImportSessions([])
-        setCodexImportMachineId(null)
-        setSelectedPiImportSessionId(null)
-        setSelectedOpencodeImportSessionId(null)
-        setSelectedClaudeImportSessionId(null)
-        const paths = getRecentPaths(newMachineId)
-        if (paths[0]) {
-            setDirectory(paths[0])
-        } else {
-            setDirectory('')
-        }
-    }, [getRecentPaths])
-
     const handleCursorBaseChange = useCallback((baseKey: string) => {
-        editedModelRef.current = true
         if (baseKey === 'auto') {
             pendingCursorBaseRef.current = null
+            rememberModelChoice('auto', 'auto')
             setCursorSelectedBase('auto')
             setModel('auto')
             return
         }
         setCursorSelectedBase(baseKey)
         if (cursorModelsState.isLoading || cursorPicker.catalog.variantsByBase.size === 0) {
+            rememberModelChoice('auto', baseKey)
             pendingCursorBaseRef.current = baseKey
             return
         }
         pendingCursorBaseRef.current = null
-        setModel(resolveWireIdForBaseChange(baseKey, cursorPicker.catalog, model) ?? 'auto')
-    }, [cursorModelsState.isLoading, cursorPicker.catalog, model])
+        const wireId = resolveWireIdForBaseChange(baseKey, cursorPicker.catalog, model) ?? 'auto'
+        rememberModelChoice(wireId, baseKey)
+        setModel(wireId)
+    }, [cursorModelsState.isLoading, cursorPicker.catalog, model, rememberModelChoice])
 
     const handleCursorEffortChange = useCallback((wireId: string) => {
-        if (wireId === 'auto') {
-            setModel('auto')
-            return
-        }
-        const baseKey = cursorSelectedBase !== 'auto'
-            ? cursorSelectedBase
-            : cursorPicker.baseKey
-        if (baseKey && !isCursorEffortWireAllowed(wireId, cursorPicker.catalog, baseKey)) {
-            return
-        }
+        const baseKey = cursorSelectedBase !== 'auto' ? cursorSelectedBase : cursorPicker.baseKey
+        if (wireId !== 'auto' && baseKey && !isCursorEffortWireAllowed(wireId, cursorPicker.catalog, baseKey)) return
+        rememberModelChoice(wireId, baseKey ?? 'auto')
         setModel(wireId)
-    }, [cursorPicker.catalog, cursorPicker.baseKey, cursorSelectedBase])
+    }, [cursorPicker.catalog, cursorPicker.baseKey, cursorSelectedBase, rememberModelChoice])
 
     const handleSelectCodexImportSession = useCallback((session: CodexLocalSessionSummary) => {
         setSelectedCodexImportSessionId(session.id)
@@ -1982,36 +1974,41 @@ export function NewSession(props: {
         if (session.cwd?.trim()) setDirectory(session.cwd.trim())
     }, [])
 
-    const handlePathClick = useCallback((path: string) => {
-        setDirectory(path)
-    }, [])
-
-    const handleFolderPickerConfirm = useCallback((pickedPath: string, pickedMachineId: string | null) => {
-        const cleanedPath = sanitizeUserPathInput(pickedPath)
-        if (pickedMachineId && pickedMachineId !== machineId) {
-            preserveRestoredDraftRef.current = false
-            setMachineId(pickedMachineId)
-            setModel('auto')
-            setCursorSelectedBase('auto')
+    function selectProject(target: ProjectFolder, start: boolean) {
+        if (start || target.path !== trimmedDirectory || target.machineId !== machineId) {
             setSelectedCodexImportSessionId(null)
-            setCodexImportSessions([])
-            setCodexImportMachineId(null)
             setSelectedPiImportSessionId(null)
             setSelectedOpencodeImportSessionId(null)
             setSelectedClaudeImportSessionId(null)
             setSelectedCursorImportSessionId(null)
         }
-        setDirectory(cleanedPath)
-        setDirectoryCreationConfirmed(false)
-        setIsFolderPickerOpen(false)
-        if (cleanedPath && (!pickedMachineId || pickedMachineId === machineId)) {
-            void checkPathsExists([cleanedPath]).catch(() => {})
+        if (target.machineId !== machineId) {
+            preserveRestoredDraftRef.current = false
+            editedPermissionRef.current = false
+            editedModelRef.current = false
+            setCodexImportSessions([])
+            setCodexImportMachineId(null)
+            pendingCursorBaseRef.current = null
+            setGrokPermissionMode('default')
+            setMachineId(target.machineId)
         }
-    }, [checkPathsExists, machineId])
+        setDirectory(target.path)
+        setDirectoryCreationConfirmed(false)
+        setError(null)
+        if (start) {
+            setPendingLaunch({ target, phase: 'checking' })
+        }
+    }
+
+    function handleFolderPickerConfirm(path: string, pickedMachineId: string | null) {
+        if (!pickedMachineId) return
+        selectProject({ machineId: pickedMachineId, path: sanitizeUserPathInput(path) }, Boolean(folderPicker?.startOnConfirm))
+        setFolderPicker(null)
+    }
 
     const sendInitialPromptIfNeeded = useCallback(async (sessionId: string) => {
         const trimmedPrompt = initialPrompt.trim()
-        if (!trimmedPrompt || typeof props.api.sendMessage !== 'function') {
+        if (!trimmedPrompt) {
             return
         }
         try {
@@ -2027,8 +2024,8 @@ export function NewSession(props: {
         }
     }, [addToast, initialPrompt, props.api, t])
 
-    async function handleCreate() {
-        if (!machineId || !trimmedDirectory || createInFlightRef.current) return
+    async function handleCreate(target: ProjectFolder, validation?: MachinePathsExistsResponse) {
+        if (target.machineId !== machineId || target.path !== trimmedDirectory || createInFlightRef.current) return
         if (hubDefaultsPending) return
 
         createInFlightRef.current = true
@@ -2040,7 +2037,7 @@ export function NewSession(props: {
                 setError(t('newSession.agentUnavailable'))
                 return
             }
-            const existsResult = await checkPathsExists([trimmedDirectory])
+            const existsResult = validation ?? await checkPathsExists([target.path])
             if (existsResult.outsideWorkspaceRoots?.includes(trimmedDirectory)) {
                 haptic.notification('error')
                 setError(t('newSession.directoryOutsideWorkspaceRoots'))
@@ -2109,6 +2106,16 @@ export function NewSession(props: {
                 ? collaborationMode
                 : undefined
 
+            const openSession = async (sessionId: string) => {
+                haptic.notification('success')
+                savePreferredLaunchSettings(target.machineId, agent, preferredLaunchSettings)
+                clearNewSessionFormDraft()
+                setLastUsedMachineId(target.machineId)
+                addRecentPath(target.machineId, target.path)
+                await sendInitialPromptIfNeeded(sessionId)
+                props.onSuccess(sessionId)
+            }
+
             if (agent === 'codex' && selectedCodexImportSession) {
                 setIsImportingCodexSession(true)
                 const result = await props.api.syncCodexSession({
@@ -2134,13 +2141,8 @@ export function NewSession(props: {
                             ? { permissionMode: nativePermissionMode }
                             : undefined
                     )
-                    haptic.notification('success')
                     markCodexSessionsImported([selectedCodexImportSession.id])
-                    savePreferredLaunchSettings(machineId, agent, preferredLaunchSettings)
-                    clearNewSessionFormDraft()
-                    setLastUsedMachineId(machineId)
-                    addRecentPath(machineId, trimmedDirectory)
-                    props.onSuccess(resumedSessionId)
+                    await openSession(resumedSessionId)
                     return
                 }
                 setIsImportingCodexSession(false)
@@ -2165,12 +2167,7 @@ export function NewSession(props: {
                 }
                 if (!imported?.hapiSessionId) throw new Error(result.error || t('piImport.failed.body'))
                 const reopened = await props.api.reopenSession(imported.hapiSessionId)
-                haptic.notification('success')
-                savePreferredLaunchSettings(machineId, agent, preferredLaunchSettings)
-                clearNewSessionFormDraft()
-                setLastUsedMachineId(machineId)
-                addRecentPath(machineId, trimmedDirectory)
-                props.onSuccess(reopened.sessionId)
+                await openSession(reopened.sessionId)
                 return
             }
 
@@ -2193,12 +2190,7 @@ export function NewSession(props: {
                 }
                 if (!imported?.hapiSessionId) throw new Error(result.error || t('opencodeSync.failed.body'))
                 const reopened = await props.api.reopenSession(imported.hapiSessionId)
-                haptic.notification('success')
-                savePreferredLaunchSettings(machineId, agent, preferredLaunchSettings)
-                clearNewSessionFormDraft()
-                setLastUsedMachineId(machineId)
-                addRecentPath(machineId, trimmedDirectory)
-                props.onSuccess(reopened.sessionId)
+                await openSession(reopened.sessionId)
                 return
             }
 
@@ -2223,12 +2215,7 @@ export function NewSession(props: {
                 }
                 if (!imported?.hapiSessionId) throw new Error(result.error || t('claudeImport.failed.body'))
                 const reopened = await props.api.reopenSession(imported.hapiSessionId)
-                haptic.notification('success')
-                savePreferredLaunchSettings(machineId, agent, preferredLaunchSettings)
-                clearNewSessionFormDraft()
-                setLastUsedMachineId(machineId)
-                addRecentPath(machineId, trimmedDirectory)
-                props.onSuccess(reopened.sessionId)
+                await openSession(reopened.sessionId)
                 return
             }
 
@@ -2248,18 +2235,13 @@ export function NewSession(props: {
                 }
                 if (!imported?.hapiSessionId) throw new Error(result.error || t('cursorImport.failed.body'))
                 const reopened = await props.api.reopenSession(imported.hapiSessionId)
-                haptic.notification('success')
-                savePreferredLaunchSettings(machineId, agent, preferredLaunchSettings)
-                clearNewSessionFormDraft()
-                setLastUsedMachineId(machineId)
-                addRecentPath(machineId, trimmedDirectory)
-                props.onSuccess(reopened.sessionId)
+                await openSession(reopened.sessionId)
                 return
             }
 
             const result = await spawnSession({
-                machineId,
-                directory: trimmedDirectory,
+                machineId: target.machineId,
+                directory: target.path,
                 agent,
                 model: resolvedModel,
                 effort: resolvedEffort,
@@ -2277,15 +2259,8 @@ export function NewSession(props: {
                 copilotAgentMode: agent === 'copilot' ? copilotAgentMode : undefined,
             })
 
-
             if (result.type === 'success') {
-                haptic.notification('success')
-                savePreferredLaunchSettings(machineId, agent, preferredLaunchSettings)
-                clearNewSessionFormDraft()
-                setLastUsedMachineId(machineId)
-                addRecentPath(machineId, trimmedDirectory)
-                await sendInitialPromptIfNeeded(result.sessionId)
-                props.onSuccess(result.sessionId)
+                await openSession(result.sessionId)
                 return
             }
 
@@ -2298,7 +2273,7 @@ export function NewSession(props: {
             setIsImportingClaudeSession(false)
             setIsImportingCursorSession(false)
             haptic.notification('error')
-            setError(apiErrorMessage(e, 'Failed to create session'))
+            setError(apiErrorMessage(e, t('dialog.error.default')))
         } finally {
             createInFlightRef.current = false
             setIsCreating(false)
@@ -2319,32 +2294,32 @@ export function NewSession(props: {
             && (model !== 'auto' || cursorSelectedBase !== 'auto')
             && cursorModelsState.isLoading)
         || (agent === 'grok'
-            && deferredDirectory !== ''
+            && trimmedDirectory !== ''
             && (model !== 'auto' || effort !== 'auto')
             && (
-                deferredDirectoryExists === undefined
-                || (deferredDirectoryExists === true && grokModelsState.isLoading)
+                directoryExists === undefined
+                || (directoryExists === true && grokModelsState.isLoading)
             ))
         || (agent === 'opencode'
-            && deferredDirectory !== ''
+            && trimmedDirectory !== ''
             && opencodeSelectedModel !== null
             && (
-                deferredDirectoryExists === undefined
-                || (deferredDirectoryExists === true && opencodeModelsState.isLoading)
+                directoryExists === undefined
+                || (directoryExists === true && opencodeModelsState.isLoading)
             ))
         || (opencodeCatalogPending && modelReasoningEffort !== 'default')
         || (agent === 'copilot'
             && model !== 'auto'
             && (
-                deferredDirectoryExists === undefined
-                || (deferredDirectoryExists === true && copilotModelsState.isLoading)
+                directoryExists === undefined
+                || (directoryExists === true && copilotModelsState.isLoading)
             ))
         || (agent === 'kimi'
-            && deferredDirectory !== ''
+            && trimmedDirectory !== ''
             && model !== 'auto'
             && (
-                deferredDirectoryExists === undefined
-                || (deferredDirectoryExists === true && kimiModelsState.isLoading)
+                directoryExists === undefined
+                || (directoryExists === true && kimiModelsState.isLoading)
             ))
         || (agent === 'pi'
             && model !== 'auto'
@@ -2353,7 +2328,7 @@ export function NewSession(props: {
         && serviceTier === 'fast'
         && codexModelsState.isLoading
     const canCreate = Boolean(
-        machineId
+        selectedMachine
         && trimmedDirectory
         && !isFormDisabled
         && !missingWorktreeDirectory
@@ -2366,12 +2341,7 @@ export function NewSession(props: {
         && !hubDefaultsPending
     )
 
-    const selectedMachineTitle = useMemo(() => {
-        if (!selectedMachine) return null
-        if (selectedMachine.metadata?.displayName) return selectedMachine.metadata.displayName
-        if (selectedMachine.metadata?.host) return selectedMachine.metadata.host
-        return selectedMachine.id.slice(0, 8)
-    }, [selectedMachine])
+    const selectedMachineTitle = selectedMachine ? getMachineTitle(selectedMachine) : null
 
     const activeModelDisplayLabel = useMemo(() => {
         if (agent === 'dsh') {
@@ -2428,7 +2398,13 @@ export function NewSession(props: {
         showPiLaunchConfig,
     ])
 
-    const hasAdvancedIndicator = sessionType === 'worktree'
+    const hasAdvancedIndicator = effort !== 'auto'
+        || modelReasoningEffort !== 'default'
+        || (agent === 'codex' && (serviceTier !== 'standard' || collaborationMode !== 'default'))
+        || (agent === 'copilot' && copilotAgentMode !== 'interactive')
+        || (agent === 'grok' && grokPermissionMode !== 'default')
+        || (usesSharedPermissionMode && nativePermissionMode !== resolvePermissionModeForFlavor('default', agent))
+        || sessionType === 'worktree'
         || Boolean(
             selectedCodexImportSession
             || selectedPiImportSession
@@ -2437,18 +2413,79 @@ export function NewSession(props: {
             || selectedCursorImportSession
         )
 
-    const displayedRecentPaths = useMemo(() => {
-        const verifiedRecent = recentPaths.filter((path) => pathExistence[path] !== false)
-        const base = verifiedRecent.length > 0
-            ? verifiedRecent
-            : recentPaths.length > 0
-                ? recentPaths
-                : allPaths.filter((path) => pathExistence[path] !== false)
-        return base.slice(0, 5)
-    }, [allPaths, pathExistence, recentPaths])
+    const recentProjects = useMemo(() => getRecentProjects(
+        props.machines,
+        machineId,
+        sessions,
+        getRecentPaths,
+        (path) => pathExistence[path] === false || outsideWorkspaceRoots.has(path)
+    ), [props.machines, machineId, sessions, getRecentPaths, pathExistence, outsideWorkspaceRoots])
+
+    const suggestedProject = recentProjects.find((folder) => folder.machineId === machineId)
+    useEffect(() => {
+        if (!trimmedDirectory && props.initialDirectory === undefined && suggestedProject) {
+            setDirectory(suggestedProject.path)
+        }
+    }, [props.initialDirectory, suggestedProject, trimmedDirectory])
+
+    // A recent click can change the machine and its entire model/permission catalog.
+    // Validate the target first, then launch from a render with the destination settings.
+    const launchRecent = useEffectEvent((target: ProjectFolder, validation: MachinePathsExistsResponse) => {
+        void handleCreate(target, validation)
+    })
+    const recentPathError = useEffectEvent((cause: unknown) => {
+        setError(apiErrorMessage(cause, t('dialog.error.default')))
+        haptic.notification('error')
+    })
+    useEffect(() => {
+        if (pendingLaunch?.phase !== 'checking' || pendingLaunch.target.machineId !== machineId) return
+        const { target } = pendingLaunch
+        let cancelled = false
+        void checkPathsExists([target.path]).then((validation) => {
+            if (cancelled) return
+            if (validation.exists[target.path] === undefined && !validation.outsideWorkspaceRoots?.includes(target.path)) {
+                setPendingLaunch(null)
+                recentPathError(null)
+                return
+            }
+            setPendingLaunch({ target, phase: 'validated', validation })
+        }, (cause: unknown) => {
+            if (cancelled) return
+            setPendingLaunch(null)
+            recentPathError(cause)
+        })
+        return () => { cancelled = true }
+    }, [pendingLaunch, machineId, checkPathsExists])
+
+    useEffect(() => {
+        if (!pendingLaunch) return
+        const { target } = pendingLaunch
+        if (!selectedMachine || target.machineId !== machineId || target.path !== trimmedDirectory) {
+            setPendingLaunch(null)
+            return
+        }
+        if (pendingLaunch.phase === 'checking') return
+        if (agentAvailability.error || (!agentAvailability.isLoading && availableAgents.length === 0)) {
+            setPendingLaunch(null)
+            return
+        }
+        if (hubDefaultsPending || agentAvailability.isLoading || !selectedAgentAvailable || isFormBusy) return
+        const folderExists = pendingLaunch.validation.exists[target.path]
+            && !pendingLaunch.validation.outsideWorkspaceRoots?.includes(target.path)
+        if (folderExists && (isLaunchPreferenceValidationPending || fastModeSelectionPending)) return
+        if (pendingLaunch.phase === 'validated') {
+            setPendingLaunch({ ...pendingLaunch, phase: 'ready' })
+            return
+        }
+        setPendingLaunch(null)
+        launchRecent(target, pendingLaunch.validation)
+    }, [pendingLaunch, selectedMachine, machineId, trimmedDirectory, agentAvailability.error, agentAvailability.isLoading,
+        availableAgents.length, selectedAgentAvailable, isLaunchPreferenceValidationPending, fastModeSelectionPending,
+        hubDefaultsPending, isFormBusy])
 
     const isSubmitting = Boolean(
-        isCreating
+        pendingLaunch
+        || isCreating
         || isPending
         || isImportingCodexSession
         || isImportingPiSession
@@ -2457,13 +2494,17 @@ export function NewSession(props: {
         || isImportingCursorSession
     )
 
+    const canChooseToStart = Boolean(selectedMachine && !trimmedDirectory && !isFormDisabled && !hubDefaultsPending
+        && !agentAvailability.isLoading && !agentAvailability.error && selectedAgentAvailable)
+    function start() {
+        if (machineId && canCreate) void handleCreate({ machineId, path: trimmedDirectory })
+        else if (canChooseToStart) setFolderPicker({ machineId, focusSearch: true, startOnConfirm: true })
+    }
+
     const handlePromptKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-            event.preventDefault()
-            if (canCreate) {
-                void handleCreate()
-            }
-        }
+        if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+        event.preventDefault()
+        if (!event.repeat) start()
     }
 
     const modelControls = agent === 'dsh' ? (
@@ -2483,7 +2524,7 @@ export function NewSession(props: {
                 ? `${t('newSession.model.loadFailed')}: ${dshModelsState.error}`
                 : null}
             onModelChange={(value) => {
-                editedModelRef.current = true
+                rememberModelChoice(value)
                 setDshSelectedModel(value === 'auto' ? null : value)
             }}
         />
@@ -2497,7 +2538,7 @@ export function NewSession(props: {
             availableModels={agyModelChoices}
             selectedModel={agySelectedModel}
             onModelChange={(modelId) => {
-                editedModelRef.current = true
+                rememberModelChoice(modelId)
                 agyModelPickedByUserRef.current = modelId !== null
                 setAgySelectedModel(modelId)
                 const levels = agyModelChoices.find((choice) => choice.modelId === modelId)?.supportedEfforts ?? []
@@ -2507,7 +2548,7 @@ export function NewSession(props: {
         />
     ) : agent === 'opencode' ? (
         <OpencodeModelSelector
-            cwd={deferredDirectory}
+            cwd={trimmedDirectory}
             machineId={machineId}
             isLoading={opencodeModelsState.isLoading}
             error={opencodeModelsState.error}
@@ -2515,7 +2556,7 @@ export function NewSession(props: {
             currentModelId={opencodeModelsState.currentModelId}
             selectedModel={opencodeSelectedModel}
             onModelChange={(modelId) => {
-                editedModelRef.current = true
+                rememberModelChoice(modelId)
                 setOpencodeSelectedModel(modelId)
             }}
             onRetry={opencodeModelsState.refetch}
@@ -2536,11 +2577,10 @@ export function NewSession(props: {
                         handleCursorBaseChange(value)
                         return
                     }
-                    editedModelRef.current = true
+                    const base = value === 'auto' ? 'auto' : resolveCursorBaseFromWire(value, cursorPicker.catalog)
+                    rememberModelChoice(value, base)
                     setModel(value)
-                    setCursorSelectedBase(
-                        value === 'auto' ? 'auto' : resolveCursorBaseFromWire(value, cursorPicker.catalog)
-                    )
+                    setCursorSelectedBase(base)
                 }}
             />
             {showCursorVariantPicker ? (
@@ -2602,20 +2642,19 @@ export function NewSession(props: {
                                 ? `${t('newSession.model.loadFailed')}: ${piModelsState.error}`
                                 : null}
             onModelChange={(value) => {
-                editedModelRef.current = true
+                rememberModelChoice(value)
                 setModel(value)
             }}
         />
     )
 
     return (
-        <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col items-center justify-center px-4 py-8 sm:py-14">
+        <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col items-center justify-center px-4 py-8 sm:py-14">
             <h1 className="mb-6 text-center text-2xl font-semibold tracking-tight text-[var(--app-fg)] sm:text-3xl">
                 {t('newSession.heroTitle')}
             </h1>
 
-            {/* Unified Composer Card */}
-            <div className="w-full rounded-2xl border border-[var(--app-border)] bg-[var(--app-secondary-bg)]/40 shadow-sm transition-colors focus-within:border-[var(--app-link)]/60">
+            <div className="w-full rounded-2xl border border-[var(--app-border)] bg-[var(--app-secondary-bg)] shadow-md transition-colors focus-within:border-[var(--app-link)]/60">
                 <textarea
                     value={initialPrompt}
                     onChange={(event) => setInitialPrompt(event.target.value)}
@@ -2625,26 +2664,21 @@ export function NewSession(props: {
                     data-testid="initial-prompt-input"
                     disabled={isFormDisabled}
                     rows={3}
-                    className="min-h-[92px] max-h-[240px] w-full resize-none bg-transparent px-4 pt-4 pb-2 text-sm text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:outline-none disabled:opacity-50"
+                    className="min-h-[84px] max-h-[240px] w-full resize-none bg-transparent px-4 pt-4 pb-2 text-base sm:px-5 text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:outline-none disabled:opacity-50"
                 />
-                <div className="px-4 pb-2 text-[11px] text-[var(--app-hint)]">
+                <div className="px-4 pb-3 text-xs sm:px-5 text-[var(--app-hint)]">
                     {t('newSession.promptSubhint')}
                 </div>
 
-                {/* Compact Bottom Control Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--app-divider)]/60 px-3 py-2.5">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        {/* Folder Pill */}
+                <div className="rounded-b-2xl border-t border-[var(--app-divider)] bg-[var(--app-subtle-bg)] px-3 py-2.5">
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 sm:flex">
                         <button
                             type="button"
                             data-testid="folder-picker-trigger"
-                            onClick={() => {
-                                setFolderPickerAutoFocusSearch(false)
-                                setIsFolderPickerOpen(true)
-                            }}
-                            disabled={isFormDisabled}
+                            onClick={() => setFolderPicker({ machineId: defaultPickerMachine, focusSearch: false, startOnConfirm: false })}
+                            disabled={isFormDisabled || !defaultPickerMachine}
                             title={trimmedDirectory || t('newSession.chooseFolder')}
-                            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50"
+                            className="col-span-3 inline-flex min-h-9 min-w-0 max-w-full items-center justify-self-start gap-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50"
                         >
                             <FolderIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                             <span className="max-w-[180px] truncate sm:max-w-[220px]">
@@ -2652,7 +2686,7 @@ export function NewSession(props: {
                                     ? getFriendlyFolderName(trimmedDirectory)
                                     : t('newSession.noFolderSelected')}
                             </span>
-                            {props.machines.length > 1 && selectedMachineTitle ? (
+                            {selectedMachineTitle ? (
                                 <span className="max-w-[100px] truncate rounded bg-[var(--app-subtle-bg)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--app-hint)]">
                                     {selectedMachineTitle}
                                 </span>
@@ -2660,11 +2694,10 @@ export function NewSession(props: {
                             <ChevronDownIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]" />
                         </button>
 
-                        {/* Agent & Model Popover */}
                         <AgentModelPopover
                             agent={agent}
                             agentLabel={getFlavorLabel(agent)}
-                            modelLabel={activeModelDisplayLabel}
+                            modelLabel={activeModelDisplayLabel ?? t('newSession.model.default')}
                             disabled={isFormDisabled}
                         >
                             <AgentSelector
@@ -2676,7 +2709,6 @@ export function NewSession(props: {
                             {modelControls}
                         </AgentModelPopover>
 
-                        {/* Advanced Settings Popover */}
                         <AdvancedSettingsPopover
                             hasIndicator={hasAdvancedIndicator}
                             disabled={isFormDisabled}
@@ -2809,29 +2841,17 @@ export function NewSession(props: {
                                 />
                             ) : null}
                         </AdvancedSettingsPopover>
-                    </div>
-
-                    <div className="ml-auto flex items-center gap-1.5">
-                        <button
-                            type="button"
-                            data-testid="cancel"
-                            onClick={props.onCancel}
-                            disabled={isFormDisabled}
-                            className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] disabled:opacity-50"
-                        >
-                            {t('button.cancel')}
-                        </button>
                         <button
                             type="button"
                             data-testid="create"
-                            onClick={() => void handleCreate()}
-                            disabled={!canCreate}
+                            onClick={start}
+                            disabled={!canCreate && !canChooseToStart}
                             aria-busy={isSubmitting}
-                            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--app-button)] px-4 py-1.5 text-sm font-medium text-[var(--app-button-text)] transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-40"
+                            className="ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-blue-500 transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-40"
                         >
                             {isSubmitting ? (
                                 <>
-                                    <Spinner size="sm" label={null} className="text-[var(--app-button-text)]" />
+                                    <Spinner size="sm" label={null} className="text-white" />
                                     <span>{t('newSession.creating')}</span>
                                 </>
                             ) : (
@@ -2845,48 +2865,56 @@ export function NewSession(props: {
                 </div>
             </div>
 
-            {/* Recent Projects Row */}
-            <div className="mt-4 flex w-full flex-wrap items-center gap-2" data-testid="recent-projects-row">
-                <span className="text-xs font-medium text-[var(--app-hint)]">
-                    {t('newSession.recentProjects')}
-                </span>
-                {displayedRecentPaths.map((path) => {
-                    const isSelected = trimmedDirectory === path
+            <div className="mt-4 flex w-full flex-wrap items-center justify-center gap-2" data-testid="recent-projects-row">
+                {recentProjects.length > 0 && (
+                    <span className="text-xs text-[var(--app-hint)]">{t('newSession.recentProjects')}</span>
+                )}
+                {recentProjects.map((folder) => {
+                    const name = getFriendlyFolderName(folder.path)
+                    const { machineTitle } = folder
+                    const sameNameHere = recentProjects.some((other) => other !== folder && other.machineId === folder.machineId
+                        && getFriendlyFolderName(other.path) === name)
+                    const qualifier = sameNameHere ? getParentDisplayPath(folder.path)
+                        : folder.machineId !== machineId ? machineTitle : null
+                    const isSelected = machineId === folder.machineId && machinePathKey(trimmedDirectory) === machinePathKey(folder.path)
+                    const title = t('newSession.startInFolder', { path: folder.path, machine: machineTitle })
                     return (
                         <button
-                            key={path}
+                            key={JSON.stringify([folder.machineId, folder.path])}
                             type="button"
-                            onClick={() => handlePathClick(path)}
+                            onClick={() => selectProject(folder, true)}
                             disabled={isFormDisabled}
-                            title={path}
-                            aria-pressed={isSelected}
-                            className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50 ${
+                            title={title}
+                            aria-label={title}
+                            className={`inline-flex min-h-8 max-w-[230px] items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors disabled:opacity-50 ${
                                 isSelected
-                                    ? 'border-[var(--app-link)] bg-[var(--app-link)]/10 font-medium text-[var(--app-link)]'
-                                    : 'border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'
+                                    ? 'border-blue-500/60 bg-blue-500/10 text-[var(--app-fg)]'
+                                    : 'border-[var(--app-border)] bg-[var(--app-secondary-bg)] text-[var(--app-fg)] hover:border-[var(--app-link)]'
                             }`}
                         >
                             <FolderIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                            <span className="truncate">{getFriendlyFolderName(path) || path}</span>
+                            <span className="truncate">{name}</span>
+                            {qualifier && <span className="truncate text-[var(--app-hint)]">{qualifier}</span>}
                         </button>
                     )
                 })}
                 <button
                     type="button"
                     data-testid="direct-folder-picker-trigger"
-                    onClick={() => {
-                        setFolderPickerAutoFocusSearch(true)
-                        setIsFolderPickerOpen(true)
-                    }}
-                    disabled={isFormDisabled}
-                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--app-border)] px-2.5 py-1 text-xs text-[var(--app-hint)] transition-colors hover:border-[var(--app-link)] hover:text-[var(--app-link)] disabled:opacity-50"
+                    onClick={() => setFolderPicker({ machineId: defaultPickerMachine, focusSearch: true, startOnConfirm: false })}
+                    disabled={isFormDisabled || !defaultPickerMachine}
+                    className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-dashed border-[var(--app-border)] px-2.5 text-xs text-[var(--app-hint)] transition-colors hover:border-[var(--app-link)] hover:text-[var(--app-link)] disabled:opacity-50"
                 >
-                    <PlusIcon className="h-3 w-3 shrink-0" />
-                    <span>{t('newSession.createProjectDirect')}</span>
+                    <FolderIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t('newSession.chooseFolder')}</span>
                 </button>
             </div>
 
-            {/* Inline Status & Error Feedback (always visible beneath composer) */}
+            {!props.isLoading && !selectedMachine && (
+                <p className="mt-3 text-sm text-[var(--app-hint)]">
+                    {props.machines.length === 0 ? t('misc.noMachines') : requestedMachineId ? t('newSession.machineUnavailable') : null}
+                </p>
+            )}
             {(
                 runnerSpawnError
                 || directoryStatusMessage
@@ -2899,7 +2927,7 @@ export function NewSession(props: {
                 <div className="mt-3 flex w-full flex-col gap-2">
                     {runnerSpawnError ? (
                         <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
-                            Runner last spawn error: {runnerSpawnError}
+                            {t('newSession.runnerLastError', { error: runnerSpawnError })}
                         </div>
                     ) : null}
 
@@ -2945,17 +2973,17 @@ export function NewSession(props: {
             ) : null}
 
             <FolderPickerModal
-                isOpen={isFolderPickerOpen}
+                isOpen={folderPicker !== null}
                 api={props.api}
                 machines={props.machines}
-                machineId={machineId}
-                selectedPath={trimmedDirectory}
-                recentPaths={recentPaths}
-                knownPaths={allPaths}
-                onMachineChange={handleMachineChange}
+                machineId={pickerMachineId}
+                selectedPath={pickerMachineId === machineId ? trimmedDirectory : ''}
+                recentPaths={pickerRecentPaths}
+                knownPaths={pickerKnownPaths}
+                onMachineChange={(id) => setFolderPicker((picker) => picker && { ...picker, machineId: id })}
                 onConfirm={handleFolderPickerConfirm}
-                onClose={() => setIsFolderPickerOpen(false)}
-                autoFocusSearch={folderPickerAutoFocusSearch}
+                onClose={() => setFolderPicker(null)}
+                autoFocusSearch={folderPicker?.focusSearch}
             />
             <CodexSessionSyncDialog
                 isOpen={isCodexImportDialogOpen}
