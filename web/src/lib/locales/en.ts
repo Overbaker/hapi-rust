@@ -656,7 +656,7 @@ export default {
   'newSession.start': 'Start',
   'newSession.recentProjects': 'Recent projects',
   'newSession.chooseFolder': 'Choose another folder…',
-  'newSession.selectFolder': 'Select working folder',
+  'newSession.selectFolder': 'Choose a folder',
   'newSession.confirmFolder': 'Select this folder',
   'newSession.folderSearchPlaceholder': 'Search folders or paste a path…',
   'newSession.createAndUsePath': 'Create & use "{name}"',
