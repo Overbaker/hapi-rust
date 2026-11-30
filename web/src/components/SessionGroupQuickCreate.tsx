@@ -102,9 +102,15 @@ export function SessionGroupQuickCreate(props: {
                                 }}
                                 title={t('sessions.group.quickCreateWith', { agent: getFlavorLabel(agent) })}
                                 aria-label={t('sessions.group.quickCreateWith', { agent: getFlavorLabel(agent) })}
-                                className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-[var(--app-secondary-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:cursor-wait ${props.busyAgent === agent ? 'animate-pulse' : ''}`}
+                                className={`group/agent flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-[var(--app-secondary-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:cursor-wait ${props.busyAgent === agent ? 'animate-pulse' : ''}`}
                             >
-                                <AgentFlavorIcon flavor={agent} className="h-4 w-4" />
+                                {/* Grows a little on hover / keyboard focus; still when disabled or with reduced motion. */}
+                                <span
+                                    data-testid="quick-create-agent-icon"
+                                    className="flex transition-transform duration-150 ease-out group-hover/agent:scale-125 group-focus-visible/agent:scale-125 group-disabled/agent:scale-100 motion-reduce:transition-none motion-reduce:group-hover/agent:scale-100 motion-reduce:group-focus-visible/agent:scale-100"
+                                >
+                                    <AgentFlavorIcon flavor={agent} className="h-4 w-4" />
+                                </span>
                             </button>
                         ))}
                     </div>
