@@ -26,14 +26,12 @@ function GearIcon(props: { className?: string }) {
 export function AdvancedSettingsPopover(props: {
     hasIndicator?: boolean
     disabled?: boolean
-    open?: boolean
-    onOpenChange?: (open: boolean) => void
     children: ReactNode
 }) {
     const { t } = useTranslation()
 
     return (
-        <Popover.Root open={props.open} onOpenChange={props.onOpenChange}>
+        <Popover.Root>
             <Popover.Trigger asChild>
                 <button
                     type="button"
@@ -41,7 +39,7 @@ export function AdvancedSettingsPopover(props: {
                     aria-label={t('newSession.advancedSettings')}
                     title={t('newSession.advancedSettings')}
                     disabled={props.disabled}
-                    className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50"
+                    className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50"
                 >
                     <GearIcon className="h-3.5 w-3.5" />
                     {props.hasIndicator ? (
@@ -54,14 +52,15 @@ export function AdvancedSettingsPopover(props: {
             </Popover.Trigger>
             <Popover.Portal>
                 <Popover.Content
+                    aria-label={t('newSession.advancedSettings')}
                     side="top"
                     align="start"
                     sideOffset={8}
                     collisionPadding={12}
-                    className="z-50 w-[360px] max-w-[calc(100vw-24px)] max-h-[75vh] overflow-y-auto rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] shadow-xl focus:outline-none"
+                    className="z-50 w-[390px] max-w-[calc(100vw-24px)] max-h-[min(75dvh,var(--radix-popover-content-available-height))] overflow-y-auto overscroll-contain rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] shadow-xl focus:outline-none"
                 >
-                    <div className="border-b border-[var(--app-divider)] px-3 py-2.5">
-                        <span className="text-xs font-semibold text-[var(--app-fg)]">
+                    <div className="border-b border-[var(--app-divider)] px-4 py-3">
+                        <span className="text-sm font-semibold text-[var(--app-fg)]">
                             {t('newSession.advancedSettings')}
                         </span>
                     </div>

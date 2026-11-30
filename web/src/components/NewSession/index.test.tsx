@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactElement } from 'react'
 import { ApiError, type ApiClient } from '@/api/client'
-import type { AgentAvailabilityEntry, ClaudeModelSummary, Machine, PiModelSummary } from '@/types/api'
+import type { AgentAvailabilityEntry, ClaudeModelSummary, Machine, PiModelSummary, SessionSummary } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 import { saveNewSessionFormDraft } from './newSessionFormDraft'
 import {
@@ -47,7 +47,9 @@ const mocks = vi.hoisted(() => ({
     nextModelValue: 'gpt-5.6-terra',
     refetchSessions: vi.fn(),
     addToast: vi.fn(),
+    sessions: [] as SessionSummary[],
     recentPaths: [] as string[],
+    recentByMachine: {} as Record<string, string[]>,
     directorySuggestions: [] as string[],
     sendMessage: vi.fn(),
     listMachineDirectory: vi.fn(),
@@ -71,11 +73,11 @@ vi.mock('@/hooks/mutations/useSpawnSession', () => ({
     })
 }))
 vi.mock('@/hooks/queries/useSessions', () => ({
-    useSessions: () => ({ sessions: [], refetch: mocks.refetchSessions })
+    useSessions: () => ({ sessions: mocks.sessions, refetch: mocks.refetchSessions })
 }))
 vi.mock('@/hooks/useRecentPaths', () => ({
     useRecentPaths: () => ({
-        getRecentPaths: () => mocks.recentPaths,
+        getRecentPaths: (id: string | null) => (id && mocks.recentByMachine[id]) || mocks.recentPaths,
         addRecentPath: vi.fn(),
         getLastUsedMachineId: () => null,
         setLastUsedMachineId: vi.fn()
@@ -426,6 +428,8 @@ describe('NewSession launch preferences', () => {
         mocks.refetchSessions.mockReset()
         mocks.refetchSessions.mockResolvedValue(undefined)
         mocks.addToast.mockReset()
+        mocks.sessions = []
+        mocks.recentByMachine = {}
         mocks.recentPaths = []
         mocks.directorySuggestions = []
         mocks.sendMessage.mockReset()
@@ -453,7 +457,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -478,7 +481,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -497,7 +499,6 @@ describe('NewSession launch preferences', () => {
                 api={api}
                 machines={[]}
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -514,7 +515,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -535,7 +535,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -562,7 +561,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -580,7 +578,7 @@ describe('NewSession launch preferences', () => {
     it('remembers fast mode after a successful Codex launch and restores it on the same machine', async () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'fast-session' })
         const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />
         const first = renderWithQuery(form)
         openAdvancedSettingsPopover()
         const fast = await screen.findByRole('combobox', { name: 'newSession.fastMode' })
@@ -602,7 +600,7 @@ describe('NewSession launch preferences', () => {
             modelReasoningEffort: 'default', serviceTier: 'fast'
         })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
         openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
         openAgentModelPopover()
@@ -623,16 +621,39 @@ describe('NewSession launch preferences', () => {
             modelReasoningEffort: 'default', serviceTier: 'fast'
         })
         const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />
         const view = renderWithQuery(form)
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
         openAdvancedSettingsPopover()
         expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).toBeNull()
         mocks.codexModelsLoading = false
         view.rerender(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
         openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
+    })
+
+    it.each(['gpt-5.6-terra', 'auto'])('restores an explicit model pick of %s without launching', async (pickedModel) => {
+        savePreferredLaunchSettings('machine-1', 'codex', {
+            model: 'gpt-5.6-sol', cursorSelectedBase: 'auto', effort: 'auto',
+            modelReasoningEffort: 'high', permissionMode: 'read-only'
+        })
+        const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/project" onSuccess={mocks.onSuccess} />
+        const first = renderWithQuery(form)
+        openAgentModelPopover()
+        mocks.nextModelValue = pickedModel
+        fireEvent.click(screen.getByTestId('model'))
+        first.unmount()
+
+        renderWithQuery(form)
+        openAgentModelPopover()
+        expect(screen.getByTestId('model')).toHaveTextContent(pickedModel)
+        openAdvancedSettingsPopover()
+        expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
+        expect(screen.getByTestId('reasoning')).toHaveTextContent('high')
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+        expect(loadPreferredLaunchSettings('machine-2', 'codex')).toBeNull()
     })
 
     it('remembers an explicit standard choice and does not overwrite preferences on failed launch', async () => {
@@ -643,7 +664,7 @@ describe('NewSession launch preferences', () => {
         mocks.spawnSession.mockResolvedValueOnce({ type: 'error', message: 'failed' })
             .mockResolvedValueOnce({ type: 'success', sessionId: 'standard-session' })
         const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />
         const first = renderWithQuery(form)
         openAdvancedSettingsPopover()
         const fast = await screen.findByRole('combobox', { name: 'newSession.fastMode' })
@@ -673,7 +694,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -697,7 +717,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -720,7 +739,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -749,7 +767,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -771,7 +788,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -806,7 +822,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -843,7 +858,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -882,7 +896,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -915,7 +928,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -945,7 +957,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -979,7 +990,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1014,14 +1024,13 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
     })
 
-    it('saves changed launch settings only after creation succeeds', async () => {
+    it('remembers the model immediately and saves reasoning and permission after creation succeeds', async () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
 
         renderWithQuery(
@@ -1031,7 +1040,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1041,7 +1049,10 @@ describe('NewSession launch preferences', () => {
         openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('reasoning'))
         fireEvent.click(screen.getByTestId('permission-mode'))
-        expect(loadPreferredLaunchSettings('machine-1', 'codex')).toBeNull()
+        expect(loadPreferredLaunchSettings('machine-1', 'codex')).toMatchObject({
+            model: 'gpt-5.6-terra', modelReasoningEffort: 'default'
+        })
+        expect(loadPreferredLaunchSettings('machine-1', 'codex')?.permissionMode).toBeUndefined()
         fireEvent.click(screen.getByTestId('create'))
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
@@ -1063,7 +1074,7 @@ describe('NewSession launch preferences', () => {
             copilotAgentMode: 'interactive', yoloMode: false, nativePermissionMode: 'default',
             grokPermissionMode: 'default', sessionType: 'simple', worktreeName: ''
         })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.6-flash-low'))
     })
@@ -1076,7 +1087,7 @@ describe('NewSession launch preferences', () => {
             copilotAgentMode: 'interactive', yoloMode: false, nativePermissionMode: 'default',
             grokPermissionMode: 'default', sessionType: 'simple', worktreeName: ''
         })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('auto'))
     })
@@ -1086,14 +1097,14 @@ describe('NewSession launch preferences', () => {
         // change while the form is open. A model the user chose is theirs to
         // keep — unlike a restored one, which the two tests above drop.
         savePreferredAgent('agy')
-        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
 
         openAgentModelPopover()
         fireEvent.click(screen.getByTestId('agy-model'))
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.6-flash-low'))
 
         mocks.agyModels = [{ modelId: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)' }]
-        view.rerender(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        view.rerender(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
 
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.6-flash-low'))
@@ -1102,7 +1113,7 @@ describe('NewSession launch preferences', () => {
     it('falls back to Default when a preferred AGY model is no longer advertised', async () => {
         savePreferredAgent('agy')
         savePreferredLaunchSettings('machine-1', 'agy', { model: 'removed-model', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('auto'))
     })
@@ -1111,7 +1122,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('agy')
         savePreferredLaunchSettings('machine-1', 'agy', { model: 'gemini-3.6-flash-low', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
         mocks.agyModelsLoading = true
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
     })
 
@@ -1119,7 +1130,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('dsh')
         savePreferredYoloMode(true)
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('dsh-session'))
@@ -1137,7 +1148,7 @@ describe('NewSession launch preferences', () => {
             { modelId: '["deepseek-official","deepseek-v4-pro"]', name: 'DeepSeek-V4-Pro' },
         ]
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -1159,7 +1170,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('dsh')
         mocks.dshModels = [{ modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' }]
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -1179,7 +1190,7 @@ describe('NewSession launch preferences', () => {
         savePreferredLaunchSettings('machine-1', 'dsh', { model: '["deepseek-official","deepseek-flash"]', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
         mocks.dshModels = [{ modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' }]
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
-        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('deepseek-flash'))
@@ -1188,7 +1199,7 @@ describe('NewSession launch preferences', () => {
         // launch settings (not just the in-form draft) and survive the
         // catalog validation effect.
         view.unmount()
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('deepseek-flash'))
 
@@ -1205,7 +1216,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('dsh')
         savePreferredLaunchSettings('machine-1', 'dsh', { model: '["deepseek-official","removed-model"]', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
         mocks.dshModels = [{ modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' }]
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('auto'))
@@ -1214,7 +1225,7 @@ describe('NewSession launch preferences', () => {
     it('lets Claude create with a chosen permission mode instead of the global YOLO toggle', async () => {
         savePreferredAgent('claude')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'claude-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('permission-mode-plan'))
@@ -1231,7 +1242,7 @@ describe('NewSession launch preferences', () => {
     it('does not carry a permission mode picked under another flavor into the Claude spawn payload', async () => {
         savePreferredAgent('codex')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'claude-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         // Starts as codex; picking the mocked native-select button sets the
         // shared nativePermissionMode state to 'yolo', a value 'claude' does
@@ -1256,7 +1267,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('claude')
         savePreferredYoloMode(true)
 
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         openAdvancedSettingsPopover()
         await waitFor(() => {
@@ -1272,7 +1283,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('cursor')
         savePreferredYoloMode(true)
 
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByDisplayValue('cursor')).toBeChecked())
@@ -1287,7 +1298,7 @@ describe('NewSession launch preferences', () => {
     it('keeps an explicit OpenCode Default selection instead of restoring a concrete model', async () => {
         savePreferredAgent('opencode')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'opencode-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         // The catalog advertises a concrete default; the user picks Default.
         openAgentModelPopover()
         fireEvent.click(screen.getByTestId('opencode-model-default'))
@@ -1304,7 +1315,7 @@ describe('NewSession launch preferences', () => {
     it('uses the probed current model variants for an explicit OpenCode Default selection', async () => {
         savePreferredAgent('opencode')
         mocks.opencodeVariants = { 'provider/current': ['low', 'high'] }
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
 
         openAgentModelPopover()
         fireEvent.click(screen.getByTestId('opencode-model-default'))
@@ -1316,7 +1327,7 @@ describe('NewSession launch preferences', () => {
     it('waits for OpenCode variants before launching a non-default effort', async () => {
         savePreferredAgent('opencode')
         mocks.opencodeVariantsLoading = true
-        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
 
         openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('reasoning'))
@@ -1324,14 +1335,14 @@ describe('NewSession launch preferences', () => {
 
         mocks.opencodeVariantsLoading = false
         mocks.opencodeVariants = { 'provider/current': ['max'] }
-        view.rerender(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        view.rerender(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
     })
 
     it('does not probe OpenCode variants until the working directory is verified', () => {
         savePreferredAgent('opencode')
         mocks.directoryExists = undefined
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
 
         expect(mocks.opencodeVariantsEnabled).toBe(false)
     })
@@ -1340,15 +1351,15 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('opencode')
         savePreferredLaunchSettings('machine-1', 'opencode', { model: 'provider/model', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'high' })
         mocks.opencodeModels = [{ modelId: 'provider/model', name: 'Model' }]
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('opencode-model')).toHaveTextContent('provider/model'))
     })
 
-    it('persists the selected AGY model only after a successful launch', async () => {
+    it('launches with the selected AGY model', async () => {
         savePreferredAgent('agy')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         fireEvent.click(screen.getByTestId('agy-model'))
         fireEvent.click(screen.getByTestId('create'))
@@ -1365,7 +1376,7 @@ describe('NewSession launch preferences', () => {
             { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
         ]
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         fireEvent.change(screen.getByTestId('agy-model-select'), { target: { value: 'gemini-4-argon' } })
         expect(screen.getByRole('option', { name: 'Gemini 4 Argon' })).toBeTruthy()
@@ -1391,7 +1402,7 @@ describe('NewSession launch preferences', () => {
             { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
         ]
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model-select')).toHaveValue('gemini-4-argon'))
         openAdvancedSettingsPopover()
@@ -1406,7 +1417,7 @@ describe('NewSession launch preferences', () => {
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-oss-120b-medium', effort: undefined }))
     })
 
-    it('does not overwrite AGY model preference after a failed launch', async () => {
+    it('remembers an explicit AGY model even if launch fails', async () => {
         savePreferredAgent('agy')
         savePreferredLaunchSettings('machine-1', 'agy', { model: 'gemini-3.5-flash-low', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
         mocks.agyModels = [
@@ -1414,13 +1425,13 @@ describe('NewSession launch preferences', () => {
             { modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }
         ]
         mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'spawn failed' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.5-flash-low'))
         fireEvent.click(screen.getByTestId('agy-model'))
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.notification).toHaveBeenCalledWith('error'))
-        expect(loadPreferredLaunchSettings('machine-1', 'agy')?.model).toBe('gemini-3.5-flash-low')
+        expect(loadPreferredLaunchSettings('machine-1', 'agy')?.model).toBe('gemini-3.6-flash-low')
     })
 
     it('spawns only once when Create is activated twice during directory validation', async () => {
@@ -1437,7 +1448,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1481,7 +1491,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1506,6 +1515,7 @@ describe('NewSession launch preferences', () => {
         savePreferredLaunchSettings('machine-1', 'claude', { model: 'sonnet', cursorSelectedBase: 'auto', effort: 'high', modelReasoningEffort: 'default' })
         const calls: string[] = []
         const claudeApi = {
+            sendMessage: mocks.sendMessage,
             getClaudeSessions: vi.fn().mockResolvedValue({
                 success: true,
                 machineId: 'machine-1',
@@ -1539,7 +1549,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1548,6 +1557,7 @@ describe('NewSession launch preferences', () => {
         fireEvent.click(screen.getByRole('button', { name: 'claudeImport.inline.choose' }))
         await waitFor(() => expect(screen.getByTestId('select-claude-history')).toBeEnabled())
         fireEvent.click(screen.getByTestId('select-claude-history'))
+        fireEvent.change(screen.getByTestId('initial-prompt-input'), { target: { value: 'Continue this task' } })
         fireEvent.click(screen.getByTestId('create'))
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-claude-1'))
@@ -1561,6 +1571,7 @@ describe('NewSession launch preferences', () => {
         })
         expect(calls).toEqual(['import', 'reopen'])
         expect(mocks.spawnSession).not.toHaveBeenCalled()
+        expect(mocks.sendMessage).toHaveBeenCalledWith('hapi-claude-1', 'Continue this task')
     })
 
     it('discards a stale Pi scan after switching machines', async () => {
@@ -1596,7 +1607,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId={machineA.id}
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1605,7 +1615,8 @@ describe('NewSession launch preferences', () => {
         fireEvent.click(screen.getByTestId('close-pi-history'))
         fireEvent.click(screen.getByTestId('folder-picker-trigger'))
         fireEvent.change(screen.getByLabelText('newSession.machine'), { target: { value: machineB.id } })
-        fireEvent.keyDown(window, { key: 'Escape' })
+        await waitFor(() => expect(screen.getByTestId('confirm-folder-btn')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('confirm-folder-btn'))
         openAdvancedSettingsPopover()
         fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
         await act(async () => {
@@ -1672,7 +1683,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1721,7 +1731,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1736,7 +1745,7 @@ describe('NewSession launch preferences', () => {
         })))
     })
 
-    it('does not save changed launch settings when creation fails', async () => {
+    it('does not save changed reasoning effort when creation fails', async () => {
         mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'spawn failed' })
 
         renderWithQuery(
@@ -1746,7 +1755,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1758,7 +1766,7 @@ describe('NewSession launch preferences', () => {
 
         await waitFor(() => expect(mocks.notification).toHaveBeenCalledWith('error'))
         expect(mocks.onSuccess).not.toHaveBeenCalled()
-        expect(loadPreferredLaunchSettings('machine-1', 'codex')).toBeNull()
+        expect(loadPreferredLaunchSettings('machine-1', 'codex')?.modelReasoningEffort).toBe('default')
     })
 
     it('keeps the browse-return draft ahead of the saved launch preference', async () => {
@@ -1793,7 +1801,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1826,7 +1833,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1866,7 +1872,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1900,7 +1905,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1936,7 +1940,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -1971,7 +1974,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -2016,7 +2018,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2059,7 +2060,6 @@ describe('NewSession launch preferences', () => {
             }
             const sharedClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
             if (cached) sharedClient.setQueryData(queryKeys.hubSettings, settings)
-            const onCancel = vi.fn()
             mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
 
             for (const reopen of [false, true]) {
@@ -2081,7 +2081,6 @@ describe('NewSession launch preferences', () => {
                             initialMachineId="machine-1"
                             initialDirectory="C:\\repo"
                             onSuccess={mocks.onSuccess}
-                            onCancel={onCancel}
                         />
                     </QueryClientProvider>
                 )
@@ -2102,8 +2101,6 @@ describe('NewSession launch preferences', () => {
                     expect(screen.getByTestId('create')).toBeEnabled()
                 })
                 if (!reopen) {
-                    fireEvent.click(screen.getByTestId('cancel'))
-                    expect(onCancel).toHaveBeenCalledOnce()
                     expect(mocks.spawnSession).not.toHaveBeenCalled()
                     expect(loadPreferredLaunchSettings('machine-1', agent)).toBeNull()
                     view.unmount()
@@ -2123,7 +2120,7 @@ describe('NewSession launch preferences', () => {
     it('starts Antigravity on request-review and spawns it with the chosen mode', async () => {
         savePreferredAgent('agy')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
         openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByTestId('permission-mode')).toHaveTextContent('request-review'))
 
@@ -2146,7 +2143,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('agy')
         localStorage.setItem('hapi:newSession:yolo', stored)
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
         openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByTestId('permission-mode')).toHaveTextContent(expected))
         fireEvent.click(screen.getByTestId('create'))
@@ -2172,7 +2169,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2201,7 +2197,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2249,7 +2244,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2308,7 +2302,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2362,7 +2355,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2418,7 +2410,6 @@ describe('NewSession launch preferences', () => {
                         initialMachineId="machine-1"
                         initialDirectory="C:\\repo"
                         onSuccess={mocks.onSuccess}
-                        onCancel={() => {}}
                     />
                 </QueryClientProvider>
             )
@@ -2482,7 +2473,6 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -2536,7 +2526,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2581,7 +2570,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2624,7 +2612,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2679,7 +2666,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2741,7 +2727,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2814,7 +2799,6 @@ describe('NewSession launch preferences', () => {
                     initialMachineId="machine-1"
                     initialDirectory="C:\\repo"
                     onSuccess={mocks.onSuccess}
-                    onCancel={() => {}}
                 />
             </QueryClientProvider>
         )
@@ -2851,6 +2835,8 @@ describe('NewSession focused composer UX', () => {
         )
         mocks.codexModelsLoading = false
         mocks.directoryExists = true
+        mocks.sessions = []
+        mocks.recentByMachine = {}
         mocks.recentPaths = []
         mocks.directorySuggestions = []
         mocks.sendMessage.mockReset()
@@ -2863,7 +2849,7 @@ describe('NewSession focused composer UX', () => {
         savePreferredAgent('codex')
     })
 
-    it('renders the focused composer card with recent projects row and lets clicking a recent project switch directory', async () => {
+    it('opens a blank session on the clicked recent project in one step', async () => {
         mocks.recentPaths = ['/root/airhub-wt', 'D:\\Projects\\my-website']
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'recent-session' })
 
@@ -2874,7 +2860,6 @@ describe('NewSession focused composer UX', () => {
                 initialMachineId="machine-1"
                 initialDirectory="/root/airhub-wt"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -2882,14 +2867,125 @@ describe('NewSession focused composer UX', () => {
         expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('airhub-wt')
         expect(screen.getByTestId('recent-projects-row')).toHaveTextContent('newSession.recentProjects')
 
-        fireEvent.click(screen.getByRole('button', { name: 'my-website' }))
+        fireEvent.click(screen.getByText('my-website'))
         expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('my-website')
 
-        fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('recent-session'))
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
+        expect(mocks.spawnSession).toHaveBeenCalledTimes(1)
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
-            directory: 'D:\\Projects\\my-website',
+            machineId: 'machine-1', directory: 'D:\\Projects\\my-website',
         }))
+    })
+
+    it('fills the row from connected machines by session activity and merges Windows path spellings', () => {
+        const second = { id: 'machine-2', metadata: { displayName: 'Work PC' } } as Machine
+        mocks.recentByMachine = { 'machine-1': ['C:/work/Atlas'] }
+        const session = (machineId: string, path: string, lastUserMessageAt: number) => ({
+            id: path, metadata: { machineId, path }, lastUserMessageAt
+        } as SessionSummary)
+        mocks.sessions = [
+            session('machine-2', '/offline-copy', 5),
+            session('machine-1', 'c:\\work\\atlas', 8),
+            session('machine-2', '/old', 2),
+            session('machine-2', '/latest', 12),
+            session('offline', '/archived', 30),
+            session('machine-2', '/previous', 10),
+        ]
+        renderWithQuery(<NewSession api={api} machines={[machine, second]} initialMachineId="machine-1"
+            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />)
+        const buttons = screen.getByTestId('recent-projects-row').querySelectorAll('button')
+        expect(Array.from(buttons).map((button) => button.textContent)).toEqual([
+            'Atlas', 'latestWork PC', 'previousWork PC', 'offline-copyWork PC', 'newSession.chooseFolder'
+        ])
+    })
+
+    it('starts on the clicked machine with its own model, permission and the typed prompt', async () => {
+        mocks.codexModelsLoading = true
+        const secondMachine = { id: 'machine-2', metadata: { displayName: 'Work PC' } } as Machine
+        mocks.recentByMachine = { 'machine-1': ['/home/project'], 'machine-2': ['D:/work/project'] }
+        savePreferredLaunchSettings('machine-2', 'codex', {
+            model: 'gpt-5.6-terra', effort: 'auto', modelReasoningEffort: 'high',
+            cursorSelectedBase: 'auto', permissionMode: 'read-only'
+        })
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'second-machine-session' })
+        const form = <NewSession api={api} machines={[machine, secondMachine]}
+            initialMachineId="machine-1" initialDirectory="/home/project" onSuccess={mocks.onSuccess} />
+        const view = renderWithQuery(form)
+
+        fireEvent.change(screen.getByTestId('initial-prompt-input'), { target: { value: 'Run the build' } })
+        fireEvent.click(screen.getByText('Work PC'))
+        await waitFor(() => expect(screen.getByTestId('create')).toHaveAttribute('aria-busy', 'true'))
+        fireEvent.click(screen.getByTestId('create'))
+        fireEvent.keyDown(screen.getByTestId('initial-prompt-input'), { key: 'Enter' })
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+        mocks.codexModelsLoading = false
+        view.rerender(<NewSession {...form.props} />)
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('second-machine-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            machineId: 'machine-2', directory: 'D:/work/project', model: 'gpt-5.6-terra',
+            modelReasoningEffort: 'high', permissionMode: 'read-only'
+        }))
+        expect(mocks.sendMessage).toHaveBeenCalledWith('second-machine-session', 'Run the build')
+    })
+
+    it('keeps a deep-linked path on its requested machine when only another machine is online', async () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="offline-machine"
+            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />)
+        expect(screen.getByTestId('create')).toBeDisabled()
+        expect(screen.getByText('newSession.machineUnavailable')).toBeVisible()
+        fireEvent.click(screen.getByTestId('folder-picker-trigger'))
+        await waitFor(() => expect(mocks.listMachineDirectory).toHaveBeenCalledWith('machine-1', '/', expect.anything()))
+        await waitFor(() => expect(screen.getByTestId('confirm-folder-btn')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('confirm-folder-btn'))
+        expect(screen.getByTestId('folder-picker-trigger')).not.toHaveTextContent('project')
+        expect(screen.getByTestId('create')).toBeEnabled()
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+    })
+
+    it('allows canceling a change of machine without changing the launch folder', async () => {
+        const machines = [machine, { id: 'machine-2', metadata: { displayName: 'Work PC' } } as Machine]
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'original-machine' })
+        renderWithQuery(<NewSession api={api} machines={machines} initialMachineId="machine-1"
+            initialDirectory="/home/original" onSuccess={mocks.onSuccess} />)
+        fireEvent.click(screen.getByTestId('folder-picker-trigger'))
+        fireEvent.change(screen.getByLabelText('newSession.machine'), { target: { value: 'machine-2' } })
+        fireEvent.click(screen.getByRole('button', { name: 'button.cancel' }))
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('original-machine'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: 'machine-1', directory: '/home/original'
+        }))
+    })
+
+    it('starts after choosing a folder when Enter was pressed without a project', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'first-project' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} onSuccess={mocks.onSuccess} />)
+        const prompt = screen.getByTestId('initial-prompt-input')
+        fireEvent.change(prompt, { target: { value: 'Write a guide' } })
+        fireEvent.keyDown(prompt, { key: 'Enter' })
+        await waitFor(() => expect(screen.getByTestId('confirm-folder-btn')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('confirm-folder-btn'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('first-project'))
+        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            machineId: 'machine-1', directory: '/'
+        }))
+        expect(mocks.sendMessage).toHaveBeenCalledWith('first-project', 'Write a guide')
+    })
+
+    it('keeps the chosen folder and draft when a one-click launch fails', async () => {
+        mocks.recentPaths = ['/home/other-project']
+        mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'Runner disconnected' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />)
+
+        fireEvent.change(screen.getByTestId('initial-prompt-input'), { target: { value: 'Make the change' } })
+        fireEvent.click(screen.getByText('other-project'))
+        await screen.findByText('Runner disconnected')
+        expect(screen.getByTestId('initial-prompt-input')).toHaveValue('Make the change')
+        expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('other-project')
+        expect(screen.getByTestId('create')).toBeEnabled()
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
     })
 
     it('sends an optional initial prompt when pressing Enter and ignores Shift+Enter', async () => {
@@ -2902,13 +2998,15 @@ describe('NewSession focused composer UX', () => {
                 initialMachineId="machine-1"
                 initialDirectory="/root/hapi-rust"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
         const promptInput = screen.getByTestId('initial-prompt-input')
         fireEvent.change(promptInput, { target: { value: 'Fix the failing build' } })
         fireEvent.keyDown(promptInput, { key: 'Enter', shiftKey: true })
+        fireEvent.keyDown(promptInput, { key: 'Enter', isComposing: true })
+        fireEvent.keyDown(promptInput, { key: 'Enter', keyCode: 229 })
+        fireEvent.keyDown(promptInput, { key: 'Enter', repeat: true })
         expect(mocks.spawnSession).not.toHaveBeenCalled()
 
         fireEvent.keyDown(promptInput, { key: 'Enter', shiftKey: false })
@@ -2930,7 +3028,6 @@ describe('NewSession focused composer UX', () => {
                 initialMachineId="machine-1"
                 initialDirectory="/root/hapi-rust"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -2957,7 +3054,6 @@ describe('NewSession focused composer UX', () => {
                 initialMachineId="machine-1"
                 initialDirectory="/root"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
@@ -2982,7 +3078,6 @@ describe('NewSession focused composer UX', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-                onCancel={() => {}}
             />
         )
 
