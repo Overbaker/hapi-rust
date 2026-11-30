@@ -39,10 +39,10 @@ export function AgentModelPopover(props: {
                     type="button"
                     data-testid="agent-model-trigger"
                     disabled={props.disabled}
-                    className="inline-flex min-h-9 min-w-0 max-w-full items-center justify-self-start gap-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50"
+                    className="inline-flex min-h-9 min-w-0 max-w-full items-center justify-self-start gap-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50 sm:gap-1.5 sm:px-2.5"
                 >
                     <AgentFlavorIcon flavor={props.agent} className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{props.agentLabel}</span>
+                    <span className="max-w-[50%] shrink-0 truncate">{props.agentLabel}</span>
                     {props.modelLabel ? (
                         <span className="truncate font-normal text-[var(--app-hint)]">
                             · {props.modelLabel}

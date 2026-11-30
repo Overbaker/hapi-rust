@@ -700,7 +700,7 @@ function OpenFolderPicker(props: FolderPickerModalProps) {
             <DialogContent
                 aria-describedby={undefined}
                 aria-busy={busy}
-                className="flex h-[min(580px,calc(100dvh-24px))] max-w-[660px] flex-col overflow-hidden rounded-2xl border border-[var(--app-border)] p-0"
+                className="flex h-[min(660px,calc(100dvh-24px))] max-w-[660px] flex-col overflow-hidden rounded-2xl border border-[var(--app-border)] p-0 sm:h-[min(580px,calc(100dvh-24px))]"
                 onOpenAutoFocus={(event) => {
                     event.preventDefault()
                     if (document.activeElement instanceof HTMLElement) openerRef.current = document.activeElement
@@ -723,18 +723,18 @@ function OpenFolderPicker(props: FolderPickerModalProps) {
                     }
                 }}
             >
-                <div className="flex shrink-0 items-center gap-2 border-b border-[var(--app-divider)] bg-[var(--app-subtle-bg)] px-4 py-3 pr-12">
+                <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--app-divider)] bg-[var(--app-subtle-bg)] px-4 py-3 pr-12">
                     <DialogTitle tabIndex={-1} ref={headerRef} className="text-sm font-semibold text-[var(--app-fg)] outline-none">
                         {t('newSession.selectFolder')}
                     </DialogTitle>
 
-                    <div className="ml-auto flex min-w-0 max-w-[55%] items-center gap-2">
+                    <div className="ml-auto flex min-w-0 max-w-full items-center gap-2 sm:max-w-[55%]">
                         {machines.length > 1 ? (
                             <SelectControl
                                 aria-label={t('newSession.machine')}
                                 value={machineId ?? ''}
                                 onChange={(e) => onMachineChange(e.target.value)}
-                                className="rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] py-1 pl-2 text-xs text-[var(--app-fg)]"
+                                className="truncate rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] py-1 pl-2 text-xs text-[var(--app-fg)]"
                             >
                                 {machines.map((machine) => (
                                     <option key={machine.id} value={machine.id}>
@@ -1227,9 +1227,9 @@ function OpenFolderPicker(props: FolderPickerModalProps) {
                     </>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--app-divider)] px-4 py-3">
+                <div className="flex shrink-0 flex-col gap-2 border-t border-[var(--app-divider)] px-4 py-3 sm:flex-row sm:items-center">
                     <div
-                        className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--app-hint)]"
+                        className="min-w-0 overflow-x-auto whitespace-nowrap font-mono text-xs text-[var(--app-hint)] sm:flex-1"
                         title={effectiveSelectedPath || undefined}
                         data-testid="folder-picker-selected-path"
                     >
