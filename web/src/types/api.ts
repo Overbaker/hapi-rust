@@ -47,6 +47,7 @@ export type {
     KimiReasoningEffortResponse,
     GrokReasoningEffortOption,
     ListDirectoryResponse,
+    MachineCreateDirectoryResponse,
     MachineDirectoryEntry,
     MachineListDirectoryResponse,
     MachinePathsExistsResponse,

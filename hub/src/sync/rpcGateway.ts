@@ -17,6 +17,7 @@ import {
     ListCodexSessionsRpcResponseSchema,
     ListOpencodeSessionsRpcResponseSchema,
     ListPiSessionsRpcResponseSchema,
+    MachineCreateDirectoryResponseSchema,
     PrepareCursorImportRpcResponseSchema
 } from '@hapi/protocol/apiTypes'
 import type { PrepareCursorImportRpcResponse } from '@hapi/protocol/apiTypes'
@@ -49,6 +50,7 @@ import type {
     KimiReasoningEffortResponse,
     GrokReasoningEffortResponse,
     ListDirectoryResponse,
+    MachineCreateDirectoryResponse,
     ListCodexSessionsRpcResponse,
     ListPiSessionsRpcResponse,
     ListOpencodeSessionsRpcResponse,
@@ -460,6 +462,14 @@ export class RpcGateway {
             return { success: false, error: 'Unexpected list-directory result' }
         }
         return result as RpcListDirectoryResponse
+    }
+
+    async createMachineDirectory(machineId: string, path: string): Promise<MachineCreateDirectoryResponse> {
+        const result = await this.machineRpc(machineId, RPC_METHODS.CreateMachineDirectory, { path })
+        const parsed = MachineCreateDirectoryResponseSchema.safeParse(result)
+        if (parsed.success) return parsed.data
+        const error = result && typeof result === 'object' && 'error' in result ? result.error : null
+        return { success: false, error: typeof error === 'string' && error ? error : 'Unexpected create-directory result' }
     }
 
     async getAgentAvailability(machineId: string): Promise<AgentAvailabilityResponse> {

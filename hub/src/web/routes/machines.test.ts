@@ -29,6 +29,53 @@ function createMachine(overrides?: Partial<Machine>): Machine {
 }
 
 describe('machines routes', () => {
+    function createApp(engine: Partial<SyncEngine>) {
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
+        return app
+    }
+
+    describe('POST /machines/:id/create-directory', () => {
+        function createDirectory(app: Hono<WebAppEnv>, path: string) {
+            return app.request('/api/machines/machine-1/create-directory', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ path })
+            })
+        }
+
+        it('requires a valid body and a machine in the authenticated namespace', async () => {
+            const createMachineDirectory = mock(async (_machineId: string, path: string) => ({ success: true as const, path }))
+            const owned = createApp({ getMachine: () => createMachine(), createMachineDirectory })
+            const other = createApp({ getMachine: () => createMachine({ namespace: 'other' }), createMachineDirectory })
+
+            expect((await createDirectory(owned, '  ')).status).toBe(400)
+            expect((await createDirectory(other, '/work/project')).status).toBe(403)
+            expect(createMachineDirectory).not.toHaveBeenCalled()
+
+            const response = await createDirectory(owned, '/work/project')
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ success: true, path: '/work/project' })
+            expect(createMachineDirectory).toHaveBeenCalledWith('machine-1', '/work/project')
+        })
+
+        it('reports an unavailable runner', async () => {
+            const app = createApp({
+                getMachine: () => createMachine(),
+                createMachineDirectory: async () => {
+                    throw new RpcTargetMissingError('machine-1:create-directory', 'handler-not-registered')
+                }
+            })
+            const response = await createDirectory(app, '/work/project')
+            expect(response.status).toBe(503)
+            expect(await response.json()).toMatchObject({ code: RPC_TARGET_MISSING_ERROR_CODE })
+        })
+    })
+
     describe('usage query routes', () => {
         function createUsageApp(engine: Partial<SyncEngine>, namespace = 'default', machineNamespace = namespace) {
             const usageMachine = createMachine({
@@ -1174,16 +1221,6 @@ describe('machines routes', () => {
     })
 
     describe('PATCH /machines/:id', () => {
-        function createApp(engine: Partial<SyncEngine>) {
-            const app = new Hono<WebAppEnv>()
-            app.use('*', async (c, next) => {
-                c.set('namespace', 'default')
-                await next()
-            })
-            app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
-            return app
-        }
-
         function patch(app: Hono<WebAppEnv>, body: unknown, machineId = 'machine-1') {
             return app.request(`/api/machines/${machineId}`, {
                 method: 'PATCH',

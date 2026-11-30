@@ -23,9 +23,9 @@ export function LocalSessionImportActions(props: {
             <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                     <div className="text-xs font-medium text-[var(--app-hint)]">{props.labels.inlineTitle}</div>
-                    <div className="truncate text-[11px] text-[var(--app-hint)]">
-                        {props.selectedSession ? props.selectedSession.title : props.labels.inlineDescription}
-                    </div>
+                    {props.selectedSession && (
+                        <div className="truncate text-sm">{props.selectedSession.title}</div>
+                    )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                     {props.selectedSession ? (
@@ -35,7 +35,8 @@ export function LocalSessionImportActions(props: {
                     ) : null}
                     <button
                         type="button"
-                        className="rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2 py-1.5 text-xs text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)] disabled:opacity-50"
+                        title={props.labels.inlineDescription}
+                        className="rounded-md px-2 py-1.5 text-xs text-[var(--app-link)] hover:underline disabled:opacity-50"
                         onClick={props.onChooseHistory}
                         disabled={props.isDisabled || props.isLoading}
                     >

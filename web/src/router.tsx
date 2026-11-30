@@ -90,7 +90,7 @@ import SettingsStoragePage from '@/routes/settings/storage'
 import SettingsUsagePage from '@/routes/settings/usage'
 import SharePage from '@/routes/share'
 import { retargetSharePendingTransfer, setSharePendingTransfer } from '@/lib/sharePendingState'
-import { deleteShareTransfer, parseShareSearch } from '@/lib/shareTransfer'
+import { parseShareSearch } from '@/lib/shareTransfer'
 
 
 function BackIcon(props: { className?: string }) {
@@ -1228,16 +1228,6 @@ function NewSessionPage() {
     const { t } = useTranslation()
     const { directory: initialDirectory, machineId: initialMachineId, shareTransferId } = newSessionRoute.useSearch()
 
-    const handleCancel = useCallback(() => {
-        if (shareTransferId) {
-            void deleteShareTransfer(shareTransferId)
-        }
-        navigate({
-            to: '/sessions',
-            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-        })
-    }, [navigate, shareTransferId])
-
     const handleSuccess = useCallback((sessionId: string) => {
         if (shareTransferId) {
             setSharePendingTransfer(shareTransferId, sessionId)
@@ -1259,18 +1249,6 @@ function NewSessionPage() {
         })
     }, [navigate, queryClient, shareTransferId])
 
-    const handleChooseFolder = useCallback((args: { machineId: string | null; directory: string }) => {
-        // Forward the currently-selected machine so /browse opens scoped to
-        // it rather than falling back to `hapi:lastMachineId`, which can
-        // disagree if the user changed machines without yet creating a
-        // session. Preserve shareTransferId so a share-target spawn that
-        // detours through /browse still seeds the composer after success.
-        const search: { machineId?: string; shareTransferId?: string } = {}
-        if (args.machineId) search.machineId = args.machineId
-        if (shareTransferId) search.shareTransferId = shareTransferId
-        navigate({ to: '/browse', search })
-    }, [navigate, shareTransferId])
-
     return (
         <div className="flex h-full min-h-0 flex-col">
             <div className="flex items-center gap-2 border-b border-[var(--app-border)] bg-[var(--app-bg)] p-3 pt-[calc(0.75rem+var(--route-safe-area-top,env(safe-area-inset-top)))]">
@@ -1278,6 +1256,7 @@ function NewSessionPage() {
                     <button
                         type="button"
                         onClick={goBack}
+                        aria-label={t('common.back')}
                         className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
                     >
                         <BackIcon />
@@ -1300,9 +1279,7 @@ function NewSessionPage() {
                     api={api}
                     machines={machines}
                     isLoading={machinesLoading}
-                    onCancel={handleCancel}
                     onSuccess={handleSuccess}
-                    onChooseFolder={handleChooseFolder}
                     initialDirectory={initialDirectory}
                     initialMachineId={initialMachineId}
                 />
