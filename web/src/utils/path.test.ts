@@ -233,4 +233,11 @@ describe('paths entered on a runner', () => {
             'D:/Projects/hpr-cli', 'd:\\projects\\hapi-run',
         ])
     })
+
+    it('finds initials across parent and folder names after matching folder names', () => {
+        const candidates = ['D:/Projects/atlas-web', '/work/project-atlas-web', 'D:/Archive/atlas-web']
+        expect(rankPathSuggestions('prjatw', candidates)).toEqual([
+            '/work/project-atlas-web', 'D:/Projects/atlas-web',
+        ])
+    })
 })
