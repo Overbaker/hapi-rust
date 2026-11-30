@@ -9,6 +9,7 @@
 
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
+import { ensureHubProxyBypass } from '@/utils/proxyEnv'
 
 /** Where the active hub URL came from after initializeApiUrl(). */
 export type ApiUrlSource = 'env' | 'settings' | 'default'
@@ -18,23 +19,24 @@ export type ApiUrlSource = 'env' | 'settings' | 'default'
  * Must be called before any API operations
  */
 export async function initializeApiUrl(): Promise<ApiUrlSource> {
+    let source: ApiUrlSource = 'default'
+
     // 1. Environment variable has highest priority (allows temporary override)
     if (process.env.HAPI_API_URL) {
-        return 'env'
+        source = 'env'
+    } else {
+        // 2. Read from settings file (new name first, then legacy)
+        const settings = await readSettings()
+        if (settings.apiUrl) {
+            configuration._setApiUrl(settings.apiUrl)
+            source = 'settings'
+        } else if (settings.serverUrl) {
+            // Migrate from legacy field name
+            configuration._setApiUrl(settings.serverUrl)
+            source = 'settings'
+        }
     }
 
-    // 2. Read from settings file (new name first, then legacy)
-    const settings = await readSettings()
-    if (settings.apiUrl) {
-        configuration._setApiUrl(settings.apiUrl)
-        return 'settings'
-    }
-    if (settings.serverUrl) {
-        // Migrate from legacy field name
-        configuration._setApiUrl(settings.serverUrl)
-        return 'settings'
-    }
-
-    // 3. Default value already set in configuration constructor
-    return 'default'
+    ensureHubProxyBypass(configuration.apiUrl)
+    return source
 }
