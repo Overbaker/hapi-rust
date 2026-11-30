@@ -1,6 +1,7 @@
 import {
     useCallback,
     useEffect,
+    useEffectEvent,
     useId,
     useMemo,
     useRef,
@@ -14,27 +15,22 @@ import type { Machine, MachineDirectoryEntry } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
 import { SelectControl } from '@/components/ui/select-control'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { CheckIcon, CloseIcon, PlusIcon, RefreshIcon } from '@/components/icons'
+import { getMachineTitle } from '@/hooks/useMachineLabels'
 import {
     getFriendlyFolderName,
     getParentDisplayPath,
     isWindowsPath,
     joinMachinePath,
+    machinePathKey,
+    resolveUserPathInput,
     parentMachinePath,
     parsePathBreadcrumbs,
     rankPathSuggestions,
     sanitizeUserPathInput,
     splitPathForCompletion,
 } from '@/utils/path'
-
-type CreateMachineDirectoryResponse = {
-    success: boolean
-    path?: string
-    error?: string
-}
-
-type ApiClientWithCreateDir = ApiClient & {
-    createMachineDirectory?: (machineId: string, path: string) => Promise<CreateMachineDirectoryResponse>
-}
 
 export type FolderPickerModalProps = {
     isOpen: boolean
@@ -61,41 +57,21 @@ function readShowHidden(): boolean {
     }
 }
 
-function getMachineTitle(machine: Machine): string {
-    if (machine.metadata?.displayName) return machine.metadata.displayName
-    if (machine.metadata?.host) return machine.metadata.host
-    return machine.id.slice(0, 8)
-}
-
-function normalizePathForCompare(path: string): string {
-    const normalized = path.trim().replace(/[\\/]+/g, '/')
-    if (normalized === '/' || /^[A-Za-z]:\/$/.test(normalized)) {
-        return normalized.toLowerCase()
-    }
-    if (/^[A-Za-z]:$/.test(normalized)) {
-        return `${normalized.toLowerCase()}/`
-    }
-    return normalized.replace(/\/+$/, '').toLowerCase()
+function machineOptionLabel(machine: Machine): string {
+    const platform = machine.metadata?.platform
+    const os = platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : platform === 'linux' ? 'Linux' : platform
+    return os ? `${getMachineTitle(machine)} · ${os}` : getMachineTitle(machine)
 }
 
 function isPathWithinRoot(candidate: string, root: string): boolean {
-    const c = normalizePathForCompare(candidate)
-    const r = normalizePathForCompare(root)
+    const c = machinePathKey(candidate)
+    const r = machinePathKey(root)
     if (!c || !r) return false
     return c === r || c.startsWith(r.endsWith('/') ? r : `${r}/`)
 }
 
 function isAbsoluteMachinePath(path: string): boolean {
     return /^(\/|~([\\/]|$)|[A-Za-z]:([\\/]|$)|\\\\)/.test(path.trim())
-}
-
-function isUnsupportedCreateDirError(message: string): boolean {
-    return /\b404\b|not\s+found|unknown\s+rpc|unsupported|not\s+implemented|cannot\s+post/i.test(message)
-}
-
-function isWorkspaceRootRestrictionError(message: string | undefined): boolean {
-    if (!message) return false
-    return /workspace.?root|outside.*root|not\s+allowed/i.test(message)
 }
 
 function deriveDriveShortcutsFromPaths(paths: ReadonlyArray<string | undefined | null>): Array<{ label: string; path: string }> {
@@ -117,7 +93,7 @@ function deriveDriveShortcutsFromPaths(paths: ReadonlyArray<string | undefined |
 function FolderIcon(props: { className?: string }) {
     return (
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+            <path fill="currentColor" d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
         </svg>
     )
 }
@@ -140,15 +116,6 @@ function ArrowUpIcon(props: { className?: string }) {
     )
 }
 
-function RefreshIcon(props: { className?: string }) {
-    return (
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <polyline points="23 4 23 10 17 10" />
-            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-        </svg>
-    )
-}
-
 function ChevronRightIcon(props: { className?: string }) {
     return (
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
@@ -157,51 +124,27 @@ function ChevronRightIcon(props: { className?: string }) {
     )
 }
 
-function CheckIcon(props: { className?: string }) {
-    return (
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <polyline points="20 6 9 17 4 12" />
-        </svg>
-    )
-}
-
-function CloseIcon(props: { className?: string }) {
-    return (
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <line x1="18" y1="6" x2="6" y2="18" />
-            <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
-    )
-}
-
-function PlusIcon(props: { className?: string }) {
-    return (
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-        </svg>
-    )
-}
-
 type SuggestionRow = {
     key: string
-    kind: 'create' | 'use' | 'completion' | 'select'
+    kind: 'create' | 'verify' | 'use' | 'select'
     path: string
     label: string
     sublabel: string
     isGitRepo?: boolean
 }
 
-type CompletionState = {
-    parentDir: string
-    status: 'idle' | 'loading' | 'loaded' | 'error'
-    entries: MachineDirectoryEntry[]
-    error?: string
-}
+type CompletionState =
+    | { status: 'idle' }
+    | { parentDir: string; status: 'loading' }
+    | { parentDir: string; status: 'loaded'; entries: MachineDirectoryEntry[] }
+    | { parentDir: string; status: 'error'; error: string }
 
 export function FolderPickerModal(props: FolderPickerModalProps) {
+    return props.isOpen ? <OpenFolderPicker key={props.machineId} {...props} /> : null
+}
+
+function OpenFolderPicker(props: FolderPickerModalProps) {
     const {
-        isOpen,
         api,
         machines,
         machineId,
@@ -215,17 +158,20 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
     } = props
 
     const { t } = useTranslation()
-    const titleId = useId()
+    const suggestionListId = useId()
+    const openerRef = useRef<HTMLElement | null>(null)
+    const headerRef = useRef<HTMLHeadingElement>(null)
+    const createReqIdRef = useRef(0)
     const searchInputRef = useRef<HTMLInputElement>(null)
     const newFolderInputRef = useRef<HTMLInputElement>(null)
     const browseReqIdRef = useRef(0)
     const completionReqIdRef = useRef(0)
 
     const [query, setQuery] = useState('')
-    const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(0)
+    const [activeKey, setActiveKey] = useState<string | null>(null)
     const [viewMode, setViewMode] = useState<'browse' | 'recent'>('browse')
     const [currentDir, setCurrentDir] = useState<string | null>(null)
-    const [draftSelectedPath, setDraftSelectedPath] = useState(selectedPath)
+    const [draftSelectedPath, setDraftSelectedPath] = useState('')
     const [entries, setEntries] = useState<MachineDirectoryEntry[]>([])
     const [isLoadingDir, setIsLoadingDir] = useState(false)
     const [dirError, setDirError] = useState<string | null>(null)
@@ -233,16 +179,14 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
     const [drives, setDrives] = useState<Array<{ label: string; path: string }>>([])
     const [drivesEndpointSupported, setDrivesEndpointSupported] = useState(false)
 
-    const [completionState, setCompletionState] = useState<CompletionState>({
-        parentDir: '',
-        status: 'idle',
-        entries: [],
-    })
+    const [completionState, setCompletionState] = useState<CompletionState>({ status: 'idle' })
 
     const [isCreatingInline, setIsCreatingInline] = useState(false)
     const [newFolderName, setNewFolderName] = useState('')
-    const [isSubmittingCreate, setIsSubmittingCreate] = useState(false)
+    const [pendingAction, setPendingAction] = useState<'create' | 'verify' | null>(null)
+    const busy = pendingAction !== null
     const [createError, setCreateError] = useState<string | null>(null)
+    const [missingTypedPath, setMissingTypedPath] = useState<string | null>(null)
 
     const selectedMachine = useMemo(
         () => (machineId ? machines.find((m) => m.id === machineId) ?? null : null),
@@ -255,8 +199,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
     )
     const homeDir = selectedMachine?.metadata?.homeDir?.trim() || null
     const isWindowsMachine = useMemo(() => (
-        platform === 'win32'
-        || Boolean(homeDir && isWindowsPath(homeDir))
+        platform ? platform === 'win32' : Boolean(homeDir && isWindowsPath(homeDir))
         || Boolean(selectedPath && isWindowsPath(selectedPath))
         || recentPaths.some(isWindowsPath)
         || workspaceRoots.some(isWindowsPath)
@@ -266,26 +209,27 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
         const seen = new Set<string>()
         const merged: string[] = []
         for (const p of [...recentPaths, ...knownPaths]) {
-            if (!p || seen.has(p)) continue
+            const key = machinePathKey(p)
+            if (!key || seen.has(key)) continue
+            if (!showHidden && /(?:^|[\\/])\.[^./\\]/.test(p)) continue
             if (workspaceRoots.length > 0 && !workspaceRoots.some((root) => isPathWithinRoot(p, root))) {
                 continue
             }
-            seen.add(p)
+            seen.add(key)
             merged.push(p)
         }
         return merged
-    }, [knownPaths, recentPaths, workspaceRoots])
+    }, [knownPaths, recentPaths, showHidden, workspaceRoots])
 
-    const knownPathsNormalizedSet = useMemo(() => {
-        const set = new Set<string>()
-        for (const p of allKnownPaths) {
-            set.add(normalizePathForCompare(p))
-        }
-        return set
-    }, [allKnownPaths])
-
-    const sanitizedQuery = useMemo(() => sanitizeUserPathInput(query), [query])
-    const completion = useMemo(() => splitPathForCompletion(sanitizedQuery), [sanitizedQuery])
+    const inputPath = resolveUserPathInput(query, homeDir)
+    const sanitizedQuery = currentDir && currentDir !== '__drives__' && /[\\/]/.test(inputPath) && !isAbsoluteMachinePath(inputPath)
+        ? joinMachinePath(currentDir, inputPath, platform)
+        : inputPath
+    const invalidMachinePath = (!homeDir && /^~(?:[\\/]|$)/.test(inputPath))
+        || (platform && platform !== 'win32' && /^(?:[a-z]:[\\/]|\\\\)/i.test(inputPath))
+    const absoluteQuery = !invalidMachinePath && isAbsoluteMachinePath(sanitizedQuery)
+    const completion = useMemo(() => invalidMachinePath ? null : splitPathForCompletion(sanitizedQuery),
+        [invalidMachinePath, sanitizedQuery])
 
     const loadDirectory = useCallback(async (
         targetPath: string,
@@ -308,16 +252,16 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                     setEntries(result.entries)
                     setCurrentDir(candidate)
                     setDirError(null)
-                    if (options?.syncDraft && candidate !== '__drives__') {
-                        setDraftSelectedPath(candidate)
+                    if (options?.syncDraft) {
+                        setDraftSelectedPath(candidate === '__drives__' ? '' : candidate)
                     }
                     setIsLoadingDir(false)
                     return
                 }
-                lastError = result.error ?? 'Failed to list directory'
+                lastError = result.error ?? t('files.directories.error.listFailed')
             } catch (e) {
                 if (reqId !== browseReqIdRef.current) return
-                lastError = apiErrorMessage(e, 'Failed to list directory')
+                lastError = apiErrorMessage(e, t('files.directories.error.listFailed'))
             }
         }
 
@@ -325,30 +269,22 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
         setEntries([])
         setDirError(lastError)
         setIsLoadingDir(false)
-    }, [api, machineId, showHidden])
+    }, [api, machineId, showHidden, t])
 
-    // Initialize / reset modal state whenever it opens or machine changes.
-    useEffect(() => {
-        if (!isOpen) return
+    const browseTo = useCallback((path: string) => {
         setQuery('')
-        setActiveSuggestionIndex(0)
         setViewMode('browse')
         setIsCreatingInline(false)
         setNewFolderName('')
         setCreateError(null)
-        setCompletionState({ parentDir: '', status: 'idle', entries: [] })
-        setDraftSelectedPath(selectedPath)
+        void loadDirectory(path, { syncDraft: true })
+    }, [loadDirectory])
 
-        if (!machineId) {
-            setCurrentDir(null)
-            setEntries([])
-            setDirError(null)
-            return
-        }
-
+    const openInitialDirectory = useEffectEvent(() => {
+        if (!machineId) return
         const startCandidates: string[] = []
         if (selectedPath.trim()) {
-            const clean = sanitizeUserPathInput(selectedPath)
+            const clean = resolveUserPathInput(selectedPath, homeDir)
             const allowed = workspaceRoots.length === 0 || workspaceRoots.some((root) => isPathWithinRoot(clean, root))
             if (allowed) {
                 startCandidates.push(clean)
@@ -372,48 +308,26 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
 
         const [first, ...rest] = startCandidates
         if (first) {
-            void loadDirectory(first, { fallbackPaths: rest })
+            void loadDirectory(first, { fallbackPaths: rest, syncDraft: true })
         }
-    // Intentionally reset on open or machine switch; avoid resetting when selectedPath changes externally while browsing.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isOpen, machineId])
+    })
 
-    // Auto-focus search input when modal opens.
     useEffect(() => {
-        if (!isOpen || !autoFocusSearch) return
-        const timer = window.setTimeout(() => {
-            searchInputRef.current?.focus()
-        }, 0)
-        return () => window.clearTimeout(timer)
-    }, [isOpen, autoFocusSearch])
+        openInitialDirectory()
+        return () => {
+            browseReqIdRef.current++
+            createReqIdRef.current++
+        }
+    }, [])
 
-    // Auto-focus inline new folder input when toggled open.
     useEffect(() => {
         if (!isCreatingInline) return
         newFolderInputRef.current?.focus()
     }, [isCreatingInline])
 
-    // Escape key closes inline folder creator first, then modal.
-    useEffect(() => {
-        if (!isOpen) return
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape') return
-            event.preventDefault()
-            if (isCreatingInline) {
-                setIsCreatingInline(false)
-                setNewFolderName('')
-                setCreateError(null)
-                return
-            }
-            onClose()
-        }
-        window.addEventListener('keydown', handleKeyDown)
-        return () => window.removeEventListener('keydown', handleKeyDown)
-    }, [isOpen, isCreatingInline, onClose])
-
     // Fetch Windows drives via '__drives__' (falling back cleanly to derived drive letters on older runners).
     useEffect(() => {
-        if (!isOpen || !machineId || !isWindowsMachine || workspaceRoots.length > 0) {
+        if (!machineId || !isWindowsMachine || workspaceRoots.length > 0) {
             setDrives([])
             setDrivesEndpointSupported(false)
             return
@@ -458,297 +372,190 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
         return () => {
             cancelled = true
         }
-    }, [api, homeDir, isOpen, isWindowsMachine, knownPaths, machineId, recentPaths, selectedPath, workspaceRoots.length])
+    }, [api, homeDir, isWindowsMachine, knownPaths, machineId, recentPaths, selectedPath, workspaceRoots.length])
 
-    // Debounced live filesystem completion when typing/pasting a path.
+    const listErrorMessage = t('files.directories.error.listFailed')
+    const canReuseListing = Boolean(completion && currentDir && !dirError &&
+        machinePathKey(currentDir) === machinePathKey(completion.parentDir))
+    const completionParent = canReuseListing ? undefined : completion?.parentDir
     useEffect(() => {
-        if (!isOpen || !machineId || !completion) {
-            setCompletionState((prev) => (
-                prev.status === 'idle' && prev.parentDir === '' && prev.entries.length === 0
-                    ? prev
-                    : { parentDir: '', status: 'idle', entries: [] }
-            ))
+        if (!machineId || !completionParent || (
+            workspaceRoots.length && !workspaceRoots.some((root) => isPathWithinRoot(completionParent, root))
+        )) {
+            setCompletionState({ status: 'idle' })
             return
         }
-        const targetParent = completion.parentDir
-        if (workspaceRoots.length > 0 && !workspaceRoots.some((root) => isPathWithinRoot(targetParent, root) || isPathWithinRoot(root, targetParent))) {
-            setCompletionState((prev) => (
-                prev.status === 'error' && prev.parentDir === targetParent && prev.error === 'outside workspace roots'
-                    ? prev
-                    : {
-                        parentDir: targetParent,
-                        status: 'error',
-                        entries: [],
-                        error: 'outside workspace roots',
-                    }
-            ))
-            return
-        }
-
         const reqId = ++completionReqIdRef.current
-        setCompletionState((prev) => ({
-            parentDir: targetParent,
-            status: 'loading',
-            entries: prev.parentDir === targetParent ? prev.entries : [],
-        }))
-
-        const timer = window.setTimeout(() => {
-            void api.listMachineDirectory(machineId, targetParent, { includeHidden: showHidden })
-                .then((result) => {
-                    if (reqId !== completionReqIdRef.current) return
-                    if (result.success && result.entries) {
-                        setCompletionState({
-                            parentDir: targetParent,
-                            status: 'loaded',
-                            entries: result.entries.filter((entry) => entry.type === 'directory'),
-                        })
-                    } else {
-                        setCompletionState({
-                            parentDir: targetParent,
-                            status: 'error',
-                            entries: [],
-                            error: result.error,
-                        })
-                    }
-                })
-                .catch((e) => {
-                    if (reqId !== completionReqIdRef.current) return
-                    setCompletionState({
-                        parentDir: targetParent,
-                        status: 'error',
-                        entries: [],
-                        error: apiErrorMessage(e, 'Failed to list directory'),
-                    })
-                })
+        setCompletionState({ parentDir: completionParent, status: 'loading' })
+        const timer = window.setTimeout(async () => {
+            try {
+                const result = await api.listMachineDirectory(machineId, completionParent, { includeHidden: showHidden })
+                if (reqId !== completionReqIdRef.current) return
+                setCompletionState(result.success && result.entries
+                    ? { parentDir: completionParent, status: 'loaded', entries: result.entries }
+                    : { parentDir: completionParent, status: 'error', error: result.error ?? listErrorMessage })
+            } catch (error) {
+                if (reqId !== completionReqIdRef.current) return
+                setCompletionState({ parentDir: completionParent, status: 'error', error: apiErrorMessage(error, listErrorMessage) })
+            }
         }, COMPLETION_DEBOUNCE_MS)
-
-        return () => window.clearTimeout(timer)
-    }, [api, completion?.parentDir, isOpen, machineId, showHidden, workspaceRoots])
-
-    const createDirectoryOnMachine = useCallback(async (targetPath: string): Promise<{
-        ok: boolean
-        path: string
-        fallback?: boolean
-        error?: string
-    }> => {
-        if (!machineId) {
-            return { ok: false, path: targetPath, error: t('newSession.createFolderFailed') }
+        return () => {
+            window.clearTimeout(timer)
+            completionReqIdRef.current++
         }
-        const createFn = (api as ApiClientWithCreateDir).createMachineDirectory
-        if (typeof createFn !== 'function') {
-            return { ok: true, path: targetPath, fallback: true }
-        }
+    }, [api, completionParent, listErrorMessage, machineId, showHidden, workspaceRoots])
+
+    const createDirectoryOnMachine = useCallback(async (targetPath: string) => {
+        if (!machineId) return null
         try {
-            const result = await createFn.call(api, machineId, targetPath)
-            if (result.success) {
-                return { ok: true, path: result.path ?? targetPath }
-            }
-            const errMsg = result.error ?? t('newSession.createFolderFailed')
-            if (isUnsupportedCreateDirError(errMsg)) {
-                return { ok: true, path: targetPath, fallback: true }
-            }
-            return { ok: false, path: targetPath, error: errMsg }
-        } catch (e) {
-            const errMsg = apiErrorMessage(e, t('newSession.createFolderFailed'))
-            if (isUnsupportedCreateDirError(errMsg)) {
-                return { ok: true, path: targetPath, fallback: true }
-            }
-            return { ok: false, path: targetPath, error: errMsg }
+            const result = await api.createMachineDirectory(machineId, targetPath)
+            if (result.success) return result.path
+            setCreateError(result.error)
+        } catch (error) {
+            setCreateError(apiErrorMessage(error, t('newSession.createFolderFailed')))
         }
+        return null
     }, [api, machineId, t])
 
-    const handleCreateAndUsePath = useCallback(async (targetPath: string) => {
-        if (isSubmittingCreate) return
-        setIsSubmittingCreate(true)
+    const handleTypedPath = useCallback(async (targetPath: string, action: 'create' | 'verify') => {
+        if (busy || !machineId) return
+        const reqId = ++createReqIdRef.current
+        setPendingAction(action)
         setCreateError(null)
         try {
-            const outcome = await createDirectoryOnMachine(targetPath)
-            if (outcome.ok) {
-                onConfirm(outcome.path, machineId)
+            if (action === 'create') {
+                const path = await createDirectoryOnMachine(targetPath)
+                if (path && reqId === createReqIdRef.current) onConfirm(path, machineId)
                 return
             }
-            setCreateError(outcome.error ?? t('newSession.createFolderFailed'))
+            const result = await api.listMachineDirectory(machineId, targetPath, { includeHidden: false })
+            if (reqId !== createReqIdRef.current) return
+            if (result.success) {
+                onConfirm(targetPath, machineId)
+            } else if (/ENOENT|no such file/i.test(result.error ?? '')) {
+                setMissingTypedPath(targetPath)
+                setActiveKey('typed-path')
+            } else {
+                setCreateError(result.error ?? listErrorMessage)
+            }
+        } catch (error) {
+            if (reqId === createReqIdRef.current) setCreateError(apiErrorMessage(error, listErrorMessage))
         } finally {
-            setIsSubmittingCreate(false)
+            if (reqId === createReqIdRef.current) setPendingAction(null)
         }
-    }, [createDirectoryOnMachine, isSubmittingCreate, machineId, onConfirm, t])
+    }, [api, createDirectoryOnMachine, busy, listErrorMessage, machineId, onConfirm])
 
     const handleCreateInlineFolder = useCallback(async () => {
-        if (!currentDir || currentDir === '__drives__' || isSubmittingCreate) return
+        if (!currentDir || currentDir === '__drives__' || busy) return
         const trimmedName = newFolderName.trim()
         if (!trimmedName || /[\\/]/.test(trimmedName) || trimmedName === '.' || trimmedName === '..') {
             setCreateError(t('newSession.createFolderFailed'))
             return
         }
         const targetPath = joinMachinePath(currentDir, trimmedName, platform)
-        setIsSubmittingCreate(true)
+        const reqId = ++createReqIdRef.current
+        setPendingAction('create')
         setCreateError(null)
         try {
-            const outcome = await createDirectoryOnMachine(targetPath)
-            if (!outcome.ok) {
-                setCreateError(outcome.error ?? t('newSession.createFolderFailed'))
-                return
-            }
-            setDraftSelectedPath(outcome.path)
+            const path = await createDirectoryOnMachine(targetPath)
+            if (!path || reqId !== createReqIdRef.current) return
+            setDraftSelectedPath(path)
             setNewFolderName('')
             setIsCreatingInline(false)
-            if (!outcome.fallback) {
-                await loadDirectory(currentDir)
-            }
+            await loadDirectory(currentDir)
         } finally {
-            setIsSubmittingCreate(false)
+            if (reqId === createReqIdRef.current) setPendingAction(null)
         }
-    }, [createDirectoryOnMachine, currentDir, isSubmittingCreate, loadDirectory, newFolderName, platform, t])
+    }, [createDirectoryOnMachine, currentDir, busy, loadDirectory, newFolderName, platform, t])
 
     const browseDirectories = useMemo(
         () => entries.filter((entry) => entry.type === 'directory'),
         [entries]
     )
 
-    const isTypedPathOutsideRoots = useMemo(() => {
-        if (!sanitizedQuery || workspaceRoots.length === 0) return false
-        return !workspaceRoots.some((root) => isPathWithinRoot(sanitizedQuery, root))
-    }, [sanitizedQuery, workspaceRoots])
-
-    const suggestionRows = useMemo<SuggestionRow[]>(() => {
-        if (!sanitizedQuery) return []
-
-        if (!completion) {
-            const currentDirChildPaths = currentDir && currentDir !== '__drives__'
-                ? browseDirectories.map((entry) => joinMachinePath(currentDir, entry.name, platform))
-                : []
-            const ranked = rankPathSuggestions(sanitizedQuery, [
-                ...allKnownPaths,
-                ...currentDirChildPaths,
-            ])
-            return ranked.slice(0, 12).map((path) => ({
-                key: `select:${path}`,
-                kind: 'select',
-                path,
-                label: getFriendlyFolderName(path) || path,
-                sublabel: getParentDisplayPath(path) || path,
-            }))
-        }
-
-        const rows: SuggestionRow[] = []
-        const seenPaths = new Set<string>()
-        const parentMatchesState = completionState.parentDir
-            && normalizePathForCompare(completionState.parentDir) === normalizePathForCompare(completion.parentDir)
-        const prefixLower = completion.prefix.toLowerCase()
-
-        const matchingLiveDirs = parentMatchesState
+    const isTypedPathOutsideRoots = absoluteQuery && workspaceRoots.length > 0
+        && !workspaceRoots.some((root) => isPathWithinRoot(sanitizedQuery, root))
+    const completionListing = canReuseListing ? entries
+        : completionState.status === 'loaded' && completionState.parentDir === completion?.parentDir
             ? completionState.entries
-                .filter((entry) => !prefixLower || entry.name.toLowerCase().includes(prefixLower))
-                .sort((a, b) => {
-                    const aStarts = a.name.toLowerCase().startsWith(prefixLower) ? 0 : 1
-                    const bStarts = b.name.toLowerCase().startsWith(prefixLower) ? 0 : 1
-                    if (aStarts !== bStarts) return aStarts - bStarts
-                    return a.name.localeCompare(b.name)
-                })
-            : []
-
-        const normalizedTyped = normalizePathForCompare(sanitizedQuery)
-        const exactEntryExists = Boolean(
-            parentMatchesState
-            && completionState.status === 'loaded'
-            && (
-                completion.prefix === ''
-                || completionState.entries.some((entry) => entry.name.toLowerCase() === prefixLower)
-            )
-        )
-        const knownExists = knownPathsNormalizedSet.has(normalizedTyped)
-            || Boolean(currentDir && normalizePathForCompare(currentDir) === normalizedTyped)
-        const typedPathDefinitelyMissing = Boolean(
-            !isTypedPathOutsideRoots
-            && isAbsoluteMachinePath(sanitizedQuery)
-            && !knownExists
-            && parentMatchesState
-            && (
-                (completionState.status === 'loaded' && !exactEntryExists)
-                || (completionState.status === 'error' && !isWorkspaceRootRestrictionError(completionState.error))
-            )
-        )
-
-        if (isAbsoluteMachinePath(sanitizedQuery) && !isTypedPathOutsideRoots) {
-            if (typedPathDefinitelyMissing) {
-                rows.push({
-                    key: `create:${sanitizedQuery}`,
-                    kind: 'create',
-                    path: sanitizedQuery,
-                    label: t('newSession.createAndUsePath', { name: getFriendlyFolderName(sanitizedQuery) || sanitizedQuery }),
-                    sublabel: sanitizedQuery,
-                })
-            } else {
-                rows.push({
-                    key: `use:${sanitizedQuery}`,
-                    kind: 'use',
-                    path: sanitizedQuery,
-                    label: t('newSession.useTypedPath', { path: sanitizedQuery }),
-                    sublabel: sanitizedQuery,
-                })
-            }
-            seenPaths.add(normalizedTyped)
-        }
-
-        for (const entry of matchingLiveDirs.slice(0, 10)) {
-            const fullPath = joinMachinePath(completion.parentDir, entry.name, platform)
-            const norm = normalizePathForCompare(fullPath)
-            if (workspaceRoots.length > 0 && !workspaceRoots.some((root) => isPathWithinRoot(fullPath, root))) {
-                continue
-            }
-            seenPaths.add(norm)
+            : null
+    const typedKey = machinePathKey(sanitizedQuery)
+    const entryMatchesPath = (parent: string, entry: MachineDirectoryEntry) =>
+        machinePathKey(joinMachinePath(parent, entry.name, platform)) === typedKey
+    const exactEntry = absoluteQuery && (
+        (completion && completionListing?.find((entry) => entryMatchesPath(completion.parentDir, entry)))
+        || (currentDir && entries.find((entry) => entryMatchesPath(currentDir, entry)))
+    )
+    const typedPathIsFile = Boolean(exactEntry && exactEntry.type !== 'directory')
+    const suggestionRows = useMemo<SuggestionRow[]>(() => {
+        if (!sanitizedQuery || !machineId || invalidMachinePath) return []
+        const rows: SuggestionRow[] = []
+        if (absoluteQuery && !isTypedPathOutsideRoots && !typedPathIsFile) {
+            const listed = (exactEntry && exactEntry.type === 'directory')
+                || (completion?.prefix === '' && completionListing !== null)
+                || (currentDir && typedKey === machinePathKey(currentDir))
+            const missingParent = completionState.status === 'error'
+                && completionState.parentDir === completion?.parentDir
+                && /ENOENT|no such file/i.test(completionState.error)
+            const missing = missingTypedPath === sanitizedQuery || missingParent
+                || (completionListing && (showHidden || !completion?.prefix.startsWith('.')))
+            const kind = listed ? 'use' : missing ? 'create' : 'verify'
             rows.push({
-                key: `completion:${fullPath}`,
-                kind: 'completion',
-                path: fullPath,
-                label: entry.name,
-                sublabel: fullPath,
-                isGitRepo: entry.isGitRepo,
+                key: 'typed-path',
+                kind,
+                path: sanitizedQuery,
+                label: kind === 'create'
+                    ? t('newSession.createAndUsePath', { name: getFriendlyFolderName(sanitizedQuery) })
+                    : t('newSession.useTypedPath', { path: sanitizedQuery }),
+                sublabel: kind === 'create' ? sanitizedQuery : '',
             })
         }
 
-        if (matchingLiveDirs.length === 0) {
-            const fallbackMatches = rankPathSuggestions(sanitizedQuery, allKnownPaths)
-            for (const path of fallbackMatches.slice(0, 6)) {
-                const norm = normalizePathForCompare(path)
-                if (seenPaths.has(norm)) continue
-                seenPaths.add(norm)
-                rows.push({
-                    key: `select:${path}`,
-                    kind: 'select',
-                    path,
-                    label: getFriendlyFolderName(path) || path,
-                    sublabel: getParentDisplayPath(path) || path,
-                })
+        const base = completion ? completion.parentDir : currentDir
+        const listing = completion ? completionListing ?? [] : browseDirectories
+        const gitFolders = new Set<string>()
+        const candidates = [...allKnownPaths]
+        if (base && base !== '__drives__') {
+            for (const entry of listing) {
+                if (entry.type !== 'directory') continue
+                const path = joinMachinePath(base, entry.name, platform)
+                candidates.push(path)
+                if (entry.isGitRepo) gitFolders.add(machinePathKey(path))
             }
         }
-
+        const matches = rankPathSuggestions(sanitizedQuery, candidates)
+        for (const path of matches) {
+            const key = machinePathKey(path)
+            if (absoluteQuery && key === typedKey) continue
+            if (workspaceRoots.length && !workspaceRoots.some((root) => isPathWithinRoot(path, root))) continue
+            rows.push({
+                key,
+                kind: 'select',
+                path,
+                label: getFriendlyFolderName(path),
+                sublabel: getParentDisplayPath(path) || path,
+                isGitRepo: gitFolders.has(key),
+            })
+            if (rows.length === 12) break
+        }
         return rows
-    }, [
-        allKnownPaths,
-        browseDirectories,
-        completion,
-        completionState,
-        currentDir,
-        isTypedPathOutsideRoots,
-        knownPathsNormalizedSet,
-        platform,
-        sanitizedQuery,
-        t,
-        workspaceRoots,
-    ])
+    }, [absoluteQuery, allKnownPaths, browseDirectories, completion, completionListing, completionState, currentDir,
+        exactEntry, invalidMachinePath, isTypedPathOutsideRoots, machineId, missingTypedPath, platform, sanitizedQuery, showHidden,
+        t, typedKey, typedPathIsFile, workspaceRoots])
 
+    const activeIndex = Math.max(0, suggestionRows.findIndex((row) => row.key === activeKey))
+    const activeRow = suggestionRows[activeIndex]
     useEffect(() => {
-        setActiveSuggestionIndex(0)
-    }, [sanitizedQuery, suggestionRows.length])
+        if (activeKey) document.getElementById(suggestionListId + '-' + activeIndex)?.scrollIntoView?.({ block: 'nearest' })
+    }, [activeKey, activeIndex, suggestionListId])
 
     const activateSuggestion = useCallback((row: SuggestionRow) => {
-        if (row.kind === 'create') {
-            void handleCreateAndUsePath(row.path)
-            return
+        if (row.kind === 'create' || row.kind === 'verify') {
+            void handleTypedPath(row.path, row.kind)
+        } else {
+            onConfirm(row.path, machineId)
         }
-        onConfirm(row.path, machineId)
-    }, [handleCreateAndUsePath, machineId, onConfirm])
+    }, [handleTypedPath, machineId, onConfirm])
 
     const handleSearchPaste = useCallback((event: ReactClipboardEvent<HTMLInputElement>) => {
         const pasted = event.clipboardData?.getData('text')
@@ -765,45 +572,45 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
             const nextValue = replacesAll
                 ? cleaned
                 : `${input.value.slice(0, start)}${cleaned}${input.value.slice(end)}`
+            setActiveKey(null)
+            setMissingTypedPath(null)
             setQuery(nextValue)
             setCreateError(null)
         }
     }, [])
 
     const handleSearchKeyDown = useCallback((event: ReactKeyboardEvent<HTMLInputElement>) => {
-        if (suggestionRows.length === 0) return
+        if (event.nativeEvent.isComposing || suggestionRows.length === 0 || busy) return
 
         if (event.key === 'ArrowDown') {
             event.preventDefault()
-            setActiveSuggestionIndex((idx) => (idx + 1) % suggestionRows.length)
+            setActiveKey(suggestionRows[(activeIndex + 1) % suggestionRows.length]!.key)
             return
         }
         if (event.key === 'ArrowUp') {
             event.preventDefault()
-            setActiveSuggestionIndex((idx) => (idx - 1 + suggestionRows.length) % suggestionRows.length)
+            setActiveKey(suggestionRows[(activeIndex - 1 + suggestionRows.length) % suggestionRows.length]!.key)
             return
         }
-        if (event.key === 'Tab') {
-            const currentRow = suggestionRows[activeSuggestionIndex]
-            const targetRow = currentRow && (currentRow.kind === 'completion' || currentRow.kind === 'select')
-                ? currentRow
-                : suggestionRows.find((row) => row.kind === 'completion' || row.kind === 'select')
+        if (event.key === 'Tab' && !event.shiftKey && completion?.prefix !== '') {
+            const targetRow = activeRow?.kind === 'select'
+                ? activeRow
+                : suggestionRows.find((row) => row.kind === 'select')
             if (targetRow) {
                 event.preventDefault()
                 const sep = isWindowsPath(targetRow.path) || platform === 'win32' ? '\\' : '/'
                 const filled = targetRow.path.endsWith(sep) ? targetRow.path : `${targetRow.path}${sep}`
+                setActiveKey(null)
+                setMissingTypedPath(null)
                 setQuery(filled)
             }
             return
         }
-        if (event.key === 'Enter') {
-            const row = suggestionRows[activeSuggestionIndex] ?? suggestionRows[0]
-            if (row) {
-                event.preventDefault()
-                activateSuggestion(row)
-            }
+        if (event.key === 'Enter' && activeRow) {
+            event.preventDefault()
+            activateSuggestion(activeRow)
         }
-    }, [activateSuggestion, activeSuggestionIndex, platform, suggestionRows])
+    }, [activateSuggestion, activeIndex, activeRow, completion?.prefix, busy, platform, suggestionRows])
 
     const activeWorkspaceRoot = useMemo(() => {
         if (workspaceRoots.length === 0 || !currentDir) return null
@@ -814,8 +621,8 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
         if (!currentDir || currentDir === '__drives__') return []
         const allCrumbs = parsePathBreadcrumbs(currentDir)
         if (!activeWorkspaceRoot) return allCrumbs
-        const rootNorm = normalizePathForCompare(activeWorkspaceRoot)
-        const startIdx = allCrumbs.findIndex((crumb) => normalizePathForCompare(crumb.path) === rootNorm)
+        const rootNorm = machinePathKey(activeWorkspaceRoot)
+        const startIdx = allCrumbs.findIndex((crumb) => machinePathKey(crumb.path) === rootNorm)
         return startIdx >= 0 ? allCrumbs.slice(startIdx) : allCrumbs
     }, [activeWorkspaceRoot, currentDir])
 
@@ -836,12 +643,12 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
         const parent = parentMachinePath(currentDir)
         if (!parent) {
             if (isWindowsMachine && workspaceRoots.length === 0 && drivesEndpointSupported) {
-                void loadDirectory('__drives__')
+                browseTo('__drives__')
             }
             return
         }
-        void loadDirectory(parent)
-    }, [canGoUp, currentDir, drivesEndpointSupported, isWindowsMachine, loadDirectory, workspaceRoots.length])
+        browseTo(parent)
+    }, [browseTo, canGoUp, currentDir, drivesEndpointSupported, isWindowsMachine, workspaceRoots.length])
 
     const handleToggleHidden = useCallback(() => {
         const next = !showHidden
@@ -857,10 +664,11 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
     }, [currentDir, loadDirectory, showHidden])
 
     const effectiveSelectedPath = useMemo(() => {
+        if (sanitizedQuery) return activeRow?.path ?? ''
         if (draftSelectedPath.trim()) return sanitizeUserPathInput(draftSelectedPath)
         if (currentDir && currentDir !== '__drives__') return currentDir
         return ''
-    }, [currentDir, draftSelectedPath])
+    }, [activeRow, currentDir, draftSelectedPath, sanitizedQuery])
 
     const isEffectivePathOutsideRoots = useMemo(() => {
         if (!effectiveSelectedPath || workspaceRoots.length === 0) return false
@@ -871,7 +679,9 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
         machineId
         && effectiveSelectedPath
         && !isEffectivePathOutsideRoots
-        && !isSubmittingCreate
+        && !busy
+        && !isCreatingInline
+        && (sanitizedQuery || viewMode === 'recent' || (!isLoadingDir && !dirError))
     )
 
     const showHomeShortcut = Boolean(
@@ -879,30 +689,46 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
         && (workspaceRoots.length === 0 || workspaceRoots.some((root) => isPathWithinRoot(homeDir, root)))
     )
 
-    if (!isOpen) return null
-
     const showSuggestions = sanitizedQuery.length > 0
+    const invalidPathMessage = invalidMachinePath ? t('newSession.enterFullMachinePath')
+        : isTypedPathOutsideRoots ? t('newSession.directoryOutsideWorkspaceRoots')
+        : typedPathIsFile ? t('newSession.pathIsFile')
+        : null
 
     return (
-        <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3"
-            onClick={(event) => {
-                if (event.target === event.currentTarget) onClose()
-            }}
-        >
-            <div
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby={titleId}
-                className="flex max-h-[85vh] w-[calc(100vw-24px)] max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--app-border)] bg-[var(--app-dialog-bg,var(--app-bg))] shadow-2xl"
+        <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+            <DialogContent
+                aria-describedby={undefined}
+                aria-busy={busy}
+                className="flex h-[min(580px,calc(100dvh-24px))] max-w-[660px] flex-col overflow-hidden rounded-2xl border border-[var(--app-border)] p-0"
+                onOpenAutoFocus={(event) => {
+                    event.preventDefault()
+                    if (document.activeElement instanceof HTMLElement) openerRef.current = document.activeElement
+                    if (autoFocusSearch) searchInputRef.current?.focus()
+                    else headerRef.current?.focus()
+                }}
+                onCloseAutoFocus={(event) => {
+                    if (openerRef.current?.isConnected && !document.querySelector('[role="dialog"]')) {
+                        event.preventDefault()
+                        openerRef.current.focus()
+                    }
+                }}
+                onEscapeKeyDown={(event) => {
+                    if (isCreatingInline) {
+                        event.preventDefault()
+                        if (busy) return
+                        setIsCreatingInline(false)
+                        setNewFolderName('')
+                        setCreateError(null)
+                    }
+                }}
             >
-                {/* Header */}
-                <div className="flex items-center gap-2 border-b border-[var(--app-divider)] px-4 py-3">
-                    <h2 id={titleId} className="text-sm font-semibold text-[var(--app-fg)]">
+                <div className="flex shrink-0 items-center gap-2 border-b border-[var(--app-divider)] bg-[var(--app-subtle-bg)] px-4 py-3 pr-12">
+                    <DialogTitle tabIndex={-1} ref={headerRef} className="text-sm font-semibold text-[var(--app-fg)] outline-none">
                         {t('newSession.selectFolder')}
-                    </h2>
+                    </DialogTitle>
 
-                    <div className="ml-auto flex items-center gap-2">
+                    <div className="ml-auto flex min-w-0 max-w-[55%] items-center gap-2">
                         {machines.length > 1 ? (
                             <SelectControl
                                 aria-label={t('newSession.machine')}
@@ -912,29 +738,75 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                             >
                                 {machines.map((machine) => (
                                     <option key={machine.id} value={machine.id}>
-                                        {getMachineTitle(machine)}
+                                        {machineOptionLabel(machine)}
                                     </option>
                                 ))}
                             </SelectControl>
                         ) : selectedMachine ? (
                             <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--app-subtle-bg)] px-2.5 py-1 text-xs text-[var(--app-hint)]">
                                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                <span className="max-w-[160px] truncate">{getMachineTitle(selectedMachine)}</span>
+                                <span className="max-w-[160px] truncate">{machineOptionLabel(selectedMachine)}</span>
                             </span>
                         ) : null}
-
-                        <button
-                            type="button"
-                            onClick={onClose}
-                            aria-label={t('button.close')}
-                            className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
-                        >
-                            <CloseIcon className="h-4 w-4" />
-                        </button>
                     </div>
                 </div>
 
-                {/* Unified Search + Direct Path Bar */}
+                <div inert={busy} className="flex flex-wrap items-center gap-1.5 border-b border-[var(--app-divider)] px-4 py-2">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setQuery('')
+                            setIsCreatingInline(false)
+                            setViewMode((mode) => mode === 'recent' ? 'browse' : 'recent')
+                        }}
+                        aria-pressed={viewMode === 'recent'}
+                        className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                            viewMode === 'recent'
+                                ? 'bg-[var(--app-link)]/15 text-[var(--app-link)]'
+                                : 'bg-[var(--app-subtle-bg)] text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)]'
+                        }`}
+                    >
+                        {t('newSession.shortcuts.recent')}
+                    </button>
+
+                    {showHomeShortcut && homeDir ? (
+                        <button
+                            type="button"
+                            onClick={() => browseTo(homeDir)}
+                            className="rounded-md bg-[var(--app-subtle-bg)] px-2.5 py-1.5 text-xs text-[var(--app-fg)] transition-colors hover:bg-[var(--app-secondary-bg)]"
+                            title={homeDir}
+                        >
+                            {t('newSession.shortcuts.home')}
+                        </button>
+                    ) : null}
+
+                    {workspaceRoots.map((root) => (
+                        <button
+                            key={root}
+                            type="button"
+                            onClick={() => browseTo(root)}
+                            className="max-w-[160px] truncate rounded-md bg-[var(--app-subtle-bg)] px-2.5 py-1.5 text-xs text-[var(--app-fg)] transition-colors hover:bg-[var(--app-secondary-bg)]"
+                            title={root}
+                        >
+                            {getFriendlyFolderName(root) || root}
+                        </button>
+                    ))}
+
+                    {workspaceRoots.length === 0 && drives.map((drive) => (
+                        <button
+                            key={drive.path}
+                            type="button"
+                            data-testid={`drive-shortcut-${drive.label}`}
+                            onClick={() => browseTo(drive.path)}
+                            aria-pressed={viewMode === 'browse' && !query && Boolean(currentDir && isPathWithinRoot(currentDir, drive.path))}
+                            className="rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1 font-mono text-xs text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] aria-pressed:border-[var(--app-link)]/40 aria-pressed:bg-[var(--app-link)]/10"
+                            title={drive.path}
+                        >
+                            {drive.label}
+                        </button>
+                    ))}
+                </div>
+
                 <div className="border-b border-[var(--app-divider)] px-4 py-3">
                     <div className="relative flex items-center">
                         <SearchIcon className="pointer-events-none absolute left-3 h-4 w-4 text-[var(--app-hint)]" />
@@ -944,9 +816,20 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                             data-testid="folder-search-input"
                             value={query}
                             onChange={(e) => {
+                                setActiveKey(null)
+                                setMissingTypedPath(null)
                                 setQuery(e.target.value)
                                 setCreateError(null)
                             }}
+                            disabled={busy || isCreatingInline}
+                            autoCapitalize="none"
+                            autoComplete="off"
+                            spellCheck={false}
+                            role="combobox"
+                            aria-autocomplete="list"
+                            aria-expanded={suggestionRows.length > 0}
+                            aria-controls={suggestionRows.length ? suggestionListId : undefined}
+                            aria-activedescendant={showSuggestions && activeRow ? suggestionListId + '-' + activeIndex : undefined}
                             onPaste={handleSearchPaste}
                             onKeyDown={handleSearchKeyDown}
                             placeholder={t('newSession.folderSearchPlaceholder')}
@@ -961,24 +844,21 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                     setCreateError(null)
                                     searchInputRef.current?.focus()
                                 }}
-                                aria-label={t('button.close')}
+                                disabled={busy}
+                                aria-label={t('sessions.search.clear')}
                                 className="absolute right-2 flex h-6 w-6 items-center justify-center rounded-full text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
                             >
                                 <CloseIcon className="h-3.5 w-3.5" />
                             </button>
                         ) : null}
                     </div>
-                    <div className="mt-1.5 text-[11px] text-[var(--app-hint)]">
-                        {t('newSession.pathPasteHint')}
-                    </div>
                 </div>
 
-                {/* Main Content Area: Smart Suggestions OR Shortcuts + Breadcrumbs + Folder List */}
                 {showSuggestions ? (
-                    <div className="flex min-h-[260px] flex-1 flex-col overflow-y-auto px-2 py-2">
-                        {isTypedPathOutsideRoots ? (
+                    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 py-2">
+                        {invalidPathMessage ? (
                             <div className="mx-2 my-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
-                                {t('newSession.directoryOutsideWorkspaceRoots')}
+                                {invalidPathMessage}
                             </div>
                         ) : null}
 
@@ -995,16 +875,18 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                         ) : null}
 
                         {suggestionRows.length > 0 ? (
-                            <div className="flex flex-col gap-0.5" role="listbox">
+                            <div className="flex flex-col gap-0.5" role="listbox" id={suggestionListId} aria-label={t('newSession.selectFolder')}>
                                 {suggestionRows.map((row, index) => {
-                                    const active = index === activeSuggestionIndex
+                                    const active = row === activeRow
                                     const isCreate = row.kind === 'create'
-                                    const isUse = row.kind === 'use'
+                                    const isUse = row.kind === 'use' || row.kind === 'verify'
                                     return (
                                         <button
                                             key={row.key}
                                             type="button"
                                             role="option"
+                                            tabIndex={-1}
+                                            id={suggestionListId + '-' + index}
                                             aria-selected={active}
                                             data-testid={
                                                 isCreate
@@ -1013,8 +895,8 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                         ? 'use-typed-path-btn'
                                                         : 'folder-suggestion-item'
                                             }
-                                            disabled={isSubmittingCreate}
-                                            onMouseEnter={() => setActiveSuggestionIndex(index)}
+                                            disabled={busy}
+                                            onMouseEnter={() => setActiveKey(row.key)}
                                             onClick={() => activateSuggestion(row)}
                                             className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left transition-colors ${
                                                 isCreate
@@ -1042,7 +924,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                 ) : null}
                                             </div>
                                             {row.isGitRepo ? (
-                                                <span className="shrink-0 rounded bg-orange-500/10 px-1.5 py-0.5 text-[10px] font-medium text-orange-500">
+                                                <span className="shrink-0 rounded border border-amber-500/25 bg-orange-500/10 px-1.5 py-0.5 text-[10px] font-medium text-orange-500">
                                                     Git
                                                 </span>
                                             ) : null}
@@ -1050,7 +932,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                     )
                                 })}
                             </div>
-                        ) : !isTypedPathOutsideRoots && completionState.status !== 'loading' ? (
+                        ) : !invalidPathMessage && completionState.status !== 'loading' ? (
                             <div className="flex flex-1 items-center justify-center py-8 text-sm text-[var(--app-hint)]">
                                 {t('newSession.noMatchingFolders')}
                             </div>
@@ -1058,70 +940,9 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                     </div>
                 ) : (
                     <>
-                        {/* Quick-Jump Shortcuts Bar */}
-                        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--app-divider)] px-4 py-2">
-                            <button
-                                type="button"
-                                onClick={() => setViewMode((mode) => (mode === 'recent' ? 'browse' : 'recent'))}
-                                aria-pressed={viewMode === 'recent'}
-                                className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
-                                    viewMode === 'recent'
-                                        ? 'bg-[var(--app-link)]/15 text-[var(--app-link)]'
-                                        : 'bg-[var(--app-subtle-bg)] text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)]'
-                                }`}
-                            >
-                                {t('newSession.shortcuts.recent')}
-                            </button>
 
-                            {showHomeShortcut && homeDir ? (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setViewMode('browse')
-                                        void loadDirectory(homeDir, { syncDraft: true })
-                                    }}
-                                    className="rounded-full bg-[var(--app-subtle-bg)] px-2.5 py-1 text-xs text-[var(--app-fg)] transition-colors hover:bg-[var(--app-secondary-bg)]"
-                                    title={homeDir}
-                                >
-                                    {t('newSession.shortcuts.home')}
-                                </button>
-                            ) : null}
-
-                            {workspaceRoots.map((root) => (
-                                <button
-                                    key={root}
-                                    type="button"
-                                    onClick={() => {
-                                        setViewMode('browse')
-                                        void loadDirectory(root, { syncDraft: true })
-                                    }}
-                                    className="max-w-[160px] truncate rounded-full bg-[var(--app-subtle-bg)] px-2.5 py-1 text-xs text-[var(--app-fg)] transition-colors hover:bg-[var(--app-secondary-bg)]"
-                                    title={root}
-                                >
-                                    {getFriendlyFolderName(root) || root}
-                                </button>
-                            ))}
-
-                            {workspaceRoots.length === 0 && drives.map((drive) => (
-                                <button
-                                    key={drive.path}
-                                    type="button"
-                                    data-testid={`drive-shortcut-${drive.label}`}
-                                    onClick={() => {
-                                        setViewMode('browse')
-                                        void loadDirectory(drive.path, { syncDraft: true })
-                                    }}
-                                    className="rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-0.5 font-mono text-xs text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)]"
-                                    title={drive.path}
-                                >
-                                    {drive.label}
-                                </button>
-                            ))}
-                        </div>
-
-                        {/* Clickable Breadcrumb Bar (Browse Mode) */}
                         {viewMode === 'browse' && currentDir ? (
-                            <div className="flex items-center gap-1 border-b border-[var(--app-divider)] bg-[var(--app-secondary-bg)]/30 px-3 py-1.5 text-xs">
+                            <div inert={busy} className="flex items-center gap-1 border-b border-[var(--app-divider)] bg-[var(--app-secondary-bg)]/30 px-3 py-1.5 text-xs">
                                 <button
                                     type="button"
                                     data-testid="folder-go-up-btn"
@@ -1141,7 +962,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                 type="button"
                                                 disabled={!drivesEndpointSupported}
                                                 onClick={() => {
-                                                    if (drivesEndpointSupported) void loadDirectory('__drives__')
+                                                    if (drivesEndpointSupported) browseTo('__drives__')
                                                 }}
                                                 className="shrink-0 text-[var(--app-hint)] hover:underline disabled:no-underline"
                                             >
@@ -1158,7 +979,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                             {index > 0 ? <span className="text-[var(--app-hint)]">›</span> : null}
                                             <button
                                                 type="button"
-                                                onClick={() => void loadDirectory(crumb.path, { syncDraft: true })}
+                                                onClick={() => browseTo(crumb.path)}
                                                 className={`hover:underline ${
                                                     index === breadcrumbs.length - 1
                                                         ? 'font-medium text-[var(--app-fg)]'
@@ -1201,8 +1022,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                             </div>
                         ) : null}
 
-                        {/* Directory / Recent List */}
-                        <div className="flex min-h-[240px] flex-1 flex-col overflow-y-auto px-2 py-2">
+                        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 py-2">
                             {viewMode === 'recent' ? (
                                 allKnownPaths.length === 0 ? (
                                     <div className="flex flex-1 items-center justify-center py-8 text-sm text-[var(--app-hint)]">
@@ -1211,13 +1031,13 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                 ) : (
                                     <div className="flex flex-col gap-0.5">
                                         {allKnownPaths.slice(0, 30).map((path) => {
-                                            const isSelected = normalizePathForCompare(effectiveSelectedPath) === normalizePathForCompare(path)
+                                            const isSelected = machinePathKey(effectiveSelectedPath) === machinePathKey(path)
                                             return (
                                                 <div
                                                     key={path}
-                                                    className={`flex items-center gap-1 rounded-lg transition-colors ${
+                                                    className={`flex items-center gap-1 rounded-lg border border-transparent transition-colors ${
                                                         isSelected
-                                                            ? 'bg-[var(--app-link)]/10 text-[var(--app-link)]'
+                                                            ? 'border-[var(--app-link)]/40 bg-[var(--app-link)]/10 text-[var(--app-link)]'
                                                             : 'text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'
                                                     }`}
                                                 >
@@ -1225,7 +1045,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                         type="button"
                                                         onClick={() => setDraftSelectedPath(path)}
                                                         onDoubleClick={() => onConfirm(path, machineId)}
-                                                        className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left"
+                                                        className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left"
                                                     >
                                                         <FolderIcon className="h-4 w-4 shrink-0 text-amber-500" />
                                                         <div className="min-w-0 flex-1">
@@ -1241,13 +1061,11 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                     <button
                                                         type="button"
                                                         onClick={() => {
-                                                            setViewMode('browse')
-                                                            setDraftSelectedPath(path)
-                                                            void loadDirectory(path)
+                                                            browseTo(path)
                                                         }}
                                                         aria-label={t('newSession.openFolder')}
                                                         title={t('newSession.openFolder')}
-                                                        className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--app-hint)] hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
+                                                        className="mr-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--app-hint)] hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
                                                     >
                                                         <ChevronRightIcon className="h-4 w-4" />
                                                     </button>
@@ -1273,20 +1091,20 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                             {t('browse.empty')}
                                         </div>
                                     ) : (
-                                        <div className="flex flex-col gap-0.5">
+                                        <div inert={busy} className="flex flex-col gap-0.5">
                                             {browseDirectories.map((entry) => {
                                                 const isDriveEntry = currentDir === '__drives__'
                                                 const fullPath = isDriveEntry
                                                     ? sanitizeUserPathInput(entry.name)
                                                     : joinMachinePath(currentDir ?? '', entry.name, platform)
                                                 const isSelected = !isDriveEntry
-                                                    && normalizePathForCompare(effectiveSelectedPath) === normalizePathForCompare(fullPath)
+                                                    && machinePathKey(effectiveSelectedPath) === machinePathKey(fullPath)
                                                 return (
                                                     <div
                                                         key={entry.name}
-                                                        className={`flex items-center gap-1 rounded-lg transition-colors ${
+                                                        className={`flex items-center gap-1 rounded-lg border border-transparent transition-colors ${
                                                             isSelected
-                                                                ? 'bg-[var(--app-link)]/10 text-[var(--app-link)]'
+                                                                ? 'border-[var(--app-link)]/40 bg-[var(--app-link)]/10 text-[var(--app-link)]'
                                                                 : 'text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'
                                                         }`}
                                                     >
@@ -1294,35 +1112,35 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                             type="button"
                                                             onClick={() => {
                                                                 if (isDriveEntry) {
-                                                                    void loadDirectory(fullPath, { syncDraft: true })
+                                                                    browseTo(fullPath)
                                                                     return
                                                                 }
                                                                 setDraftSelectedPath(fullPath)
                                                             }}
                                                             onDoubleClick={() => {
-                                                                void loadDirectory(fullPath, { syncDraft: true })
+                                                                browseTo(fullPath)
                                                             }}
-                                                            className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left"
+                                                            className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left"
                                                         >
                                                             <FolderIcon className="h-4 w-4 shrink-0 text-amber-500" />
-                                                            <span className="min-w-0 flex-1 truncate text-sm">
+                                                            <span className="min-w-0 truncate text-sm">
                                                                 {entry.name}
                                                             </span>
                                                             {entry.isGitRepo ? (
-                                                                <span className="shrink-0 rounded bg-orange-500/10 px-1.5 py-0.5 text-[10px] font-medium text-orange-500">
+                                                                <span className="shrink-0 rounded border border-amber-500/25 bg-orange-500/10 px-1.5 py-0.5 text-[10px] font-medium text-orange-500">
                                                                     Git
                                                                 </span>
                                                             ) : null}
                                                             {isSelected ? (
-                                                                <CheckIcon className="h-4 w-4 shrink-0 text-[var(--app-link)]" />
+                                                                <CheckIcon className="ml-auto h-4 w-4 shrink-0 text-[var(--app-link)]" />
                                                             ) : null}
                                                         </button>
                                                         <button
                                                             type="button"
-                                                            onClick={() => void loadDirectory(fullPath, { syncDraft: true })}
+                                                            onClick={() => browseTo(fullPath)}
                                                             aria-label={t('newSession.openFolder')}
                                                             title={t('newSession.openFolder')}
-                                                            className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--app-hint)] hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
+                                                            className="mr-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[var(--app-hint)] hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
                                                         >
                                                             <ChevronRightIcon className="h-4 w-4" />
                                                         </button>
@@ -1332,9 +1150,8 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                         </div>
                                     )}
 
-                                    {/* Inline + New folder here… */}
                                     {currentDir && currentDir !== '__drives__' && !dirError ? (
-                                        <div className="mt-2 border-t border-[var(--app-divider)] pt-2">
+                                        <div className="mt-2">
                                             {isCreatingInline ? (
                                                 <div className="flex flex-col gap-1.5 px-2 py-1">
                                                     <div className="flex items-center gap-1.5">
@@ -1353,7 +1170,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                                     void handleCreateInlineFolder()
                                                                 }
                                                             }}
-                                                            disabled={isSubmittingCreate}
+                                                            disabled={busy}
                                                             placeholder={t('newSession.newFolderPlaceholder')}
                                                             className="min-w-0 flex-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-sm text-[var(--app-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--app-link)]"
                                                         />
@@ -1361,10 +1178,10 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                             type="button"
                                                             size="sm"
                                                             data-testid="create-folder-submit-btn"
-                                                            disabled={isSubmittingCreate || !newFolderName.trim()}
+                                                            disabled={busy || !newFolderName.trim()}
                                                             onClick={() => void handleCreateInlineFolder()}
                                                         >
-                                                            {isSubmittingCreate
+                                                            {busy
                                                                 ? t('newSession.creatingFolder')
                                                                 : t('newSession.createFolder')}
                                                         </Button>
@@ -1372,7 +1189,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                             type="button"
                                                             size="sm"
                                                             variant="secondary"
-                                                            disabled={isSubmittingCreate}
+                                                            disabled={busy}
                                                             onClick={() => {
                                                                 setIsCreatingInline(false)
                                                                 setNewFolderName('')
@@ -1396,7 +1213,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                                                         setCreateError(null)
                                                         setIsCreatingInline(true)
                                                     }}
-                                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--app-link)] transition-colors hover:bg-[var(--app-subtle-bg)]"
+                                                    className="flex w-full items-center gap-2 rounded-lg border border-dashed border-[var(--app-border)] px-2.5 py-2.5 text-left text-xs font-medium text-[var(--app-link)] transition-colors hover:bg-[var(--app-subtle-bg)]"
                                                 >
                                                     <PlusIcon className="h-3.5 w-3.5 shrink-0" />
                                                     <span>{t('newSession.newFolderHere')}</span>
@@ -1410,7 +1227,6 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                     </>
                 )}
 
-                {/* Footer */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--app-divider)] px-4 py-3">
                     <div
                         className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--app-hint)]"
@@ -1419,7 +1235,7 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                     >
                         {effectiveSelectedPath || t('newSession.noFolderSelected')}
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="ml-auto flex shrink-0 items-center gap-2">
                         <Button type="button" variant="secondary" size="sm" onClick={onClose}>
                             {t('button.cancel')}
                         </Button>
@@ -1429,14 +1245,19 @@ export function FolderPickerModal(props: FolderPickerModalProps) {
                             data-testid="confirm-folder-btn"
                             disabled={!canConfirm}
                             onClick={() => {
-                                if (canConfirm) onConfirm(effectiveSelectedPath, machineId)
+                                if (!canConfirm) return
+                                if (showSuggestions && activeRow) activateSuggestion(activeRow)
+                                else onConfirm(effectiveSelectedPath, machineId)
                             }}
                         >
-                            {t('newSession.confirmFolder')}
+                            {pendingAction === 'verify' ? t('newSession.searchingPaths')
+                                : pendingAction === 'create' ? t('newSession.creatingFolder')
+                                : activeRow?.kind === 'create' ? t('newSession.createFolder')
+                                : t('newSession.confirmFolder')}
                         </Button>
                     </div>
                 </div>
-            </div>
-        </div>
+            </DialogContent>
+        </Dialog>
     )
 }

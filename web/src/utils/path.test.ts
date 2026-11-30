@@ -8,6 +8,8 @@ import {
     parentMachinePath,
     parsePathBreadcrumbs,
     rankPathSuggestions,
+    resolveUserPathInput,
+    machinePathKey,
     sanitizeUserPathInput,
     splitPathForCompletion,
 } from './path'
@@ -204,6 +206,31 @@ describe('rankPathSuggestions', () => {
         expect(rankPathSuggestions('app', candidates)).toEqual([
             '/root/app-beta',
             '/root/app-alpha',
+        ])
+    })
+})
+
+describe('paths entered on a runner', () => {
+    it('expands home and pastes quoted paths using the runner separators', () => {
+        expect(resolveUserPathInput('~/work', '/home/alex')).toBe('/home/alex/work')
+        expect(resolveUserPathInput('~/', '/')).toBe('/')
+        expect(resolveUserPathInput('~/', 'C:\\Users\\dev')).toBe('C:\\Users\\dev\\')
+        expect(resolveUserPathInput('"D:/Projects/My Site"')).toBe('D:\\Projects\\My Site')
+        expect(resolveUserPathInput('~alice', '/root')).toBe('~alice')
+    })
+
+    it('respects POSIX case and Windows aliases when comparing paths', () => {
+        expect(machinePathKey('/work/Team')).not.toBe(machinePathKey('/work/team'))
+        expect(machinePathKey('D:/Team/../Projects/')).toBe(machinePathKey('d:\\projects'))
+        expect(machinePathKey('\\\\host\\share\\..\\branch')).toBe('//host/share/branch')
+    })
+
+    it('ranks prefixes and substrings above nonconsecutive letters', () => {
+        expect(rankPathSuggestions('hpr', ['/x/hapi-run', '/x/our-hpr', '/x/hpr-docs', '/x/hello'])).toEqual([
+            '/x/hpr-docs', '/x/our-hpr', '/x/hapi-run',
+        ])
+        expect(rankPathSuggestions('D:/Projects/hpr', ['D:/Other/hpr', 'd:\\projects\\hapi-run', 'D:/Projects/hpr-cli'])).toEqual([
+            'D:/Projects/hpr-cli', 'd:\\projects\\hapi-run',
         ])
     })
 })

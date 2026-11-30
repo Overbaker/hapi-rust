@@ -15,7 +15,7 @@ vi.mock('@/lib/use-translation', () => ({
 
 type MockApi = ApiClient & {
     listMachineDirectory: ReturnType<typeof vi.fn>
-    createMachineDirectory?: ReturnType<typeof vi.fn>
+    createMachineDirectory: ReturnType<typeof vi.fn>
 }
 
 function createMockApi(overrides?: {
@@ -28,20 +28,16 @@ function createMockApi(overrides?: {
         machineId: string,
         path: string
     ) => Promise<{ success: boolean; path?: string; error?: string }>
-    omitCreateMachineDirectory?: boolean
 }): MockApi {
     const listMachineDirectory = vi.fn(
         overrides?.listMachineDirectory ?? (async () => ({ success: true, entries: [] }))
     )
-    const api: Record<string, unknown> = {
+    return {
         listMachineDirectory,
-    }
-    if (!overrides?.omitCreateMachineDirectory) {
-        api.createMachineDirectory = vi.fn(
+        createMachineDirectory: vi.fn(
             overrides?.createMachineDirectory ?? (async (_machineId: string, path: string) => ({ success: true, path }))
-        )
-    }
-    return api as unknown as MockApi
+        ),
+    } as unknown as MockApi
 }
 
 const linuxMachine: Machine = {
@@ -164,7 +160,7 @@ describe('FolderPickerModal', () => {
         const items = screen.getAllByTestId('folder-suggestion-item')
         expect(items.map((el) => el.textContent)).toEqual([
             'hapi/root',
-            'hapi-cli/root',
+            'hapi-cli/rootGit',
             'my-hapi/root',
             'notes/work/hapi-docs',
         ])
@@ -370,10 +366,10 @@ describe('FolderPickerModal', () => {
         await waitFor(() => expect(screen.getByText('Users')).toBeInTheDocument())
     })
 
-    it('falls back cleanly when createMachineDirectory is unavailable on an older runner', async () => {
+    it('keeps the picker open when a machine disappears during creation', async () => {
         const onConfirm = vi.fn()
         const api = createMockApi({
-            omitCreateMachineDirectory: true,
+            createMachineDirectory: async () => ({ success: false, error: 'Machine not found' }),
             listMachineDirectory: async () => ({
                 success: true,
                 entries: [{ name: 'existing', type: 'directory' }],
@@ -403,7 +399,8 @@ describe('FolderPickerModal', () => {
             fireEvent.click(createBtn)
         })
 
-        expect(onConfirm).toHaveBeenCalledWith('/root/new-on-old-runner', linuxMachine.id)
+        expect(await screen.findByText('Machine not found')).toBeInTheDocument()
+        expect(onConfirm).not.toHaveBeenCalled()
     })
 
     it('closes on Escape and shows machine selector when multiple machines exist', async () => {
@@ -430,8 +427,160 @@ describe('FolderPickerModal', () => {
         fireEvent.change(machineSelect, { target: { value: windowsMachine.id } })
         expect(onMachineChange).toHaveBeenCalledWith(windowsMachine.id)
 
-        fireEvent.keyDown(window, { key: 'Escape' })
+        fireEvent.keyDown(machineSelect, { key: 'Escape' })
         expect(onClose).toHaveBeenCalledOnce()
+    })
+
+    it('merges fuzzy machine matches and recent paths under the typed parent, retaining live Git badges', async () => {
+        const api = createMockApi({
+            listMachineDirectory: async (_id, path) => ({
+                success: true,
+                entries: path === 'D:\\Projects' ? [
+                    { name: 'my-personal-page', type: 'directory', isGitRepo: true },
+                    { name: 'other', type: 'directory' },
+                ] : [],
+            }),
+        })
+        const onConfirm = vi.fn()
+        render(
+            <FolderPickerModal isOpen api={api} machines={[windowsMachine]} machineId={windowsMachine.id}
+                selectedPath="" recentPaths={['D:/Projects/mpp-docs', 'd:/projects/my-personal-page', 'C:/mpp']}
+                knownPaths={[]} onMachineChange={vi.fn()} onConfirm={onConfirm} onClose={vi.fn()} />
+        )
+        const input = screen.getByRole('combobox')
+        fireEvent.change(input, { target: { value: 'D:/Projects/mpp' } })
+        await waitFor(() => expect(screen.getByRole('option', { name: /my-personal-page.*Git/ })).toBeInTheDocument())
+        expect(screen.getAllByTestId('folder-suggestion-item').map((el) => el.textContent)).toEqual([
+            'mpp-docsD:\\Projects', 'my-personal-paged:\\projectsGit',
+        ])
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        fireEvent.click(screen.getByTestId('confirm-folder-btn'))
+        expect(onConfirm).toHaveBeenCalledWith('D:/Projects/mpp-docs', windowsMachine.id)
+    })
+
+    it('checks an unknown path read-only and creates it from the footer only after the user chooses Create', async () => {
+        const api = createMockApi({
+            listMachineDirectory: async (_id, path) => path.startsWith('/root/notes')
+                ? { success: false, error: 'ENOENT: no such file or directory' }
+                : { success: true, entries: [] },
+        })
+        const onConfirm = vi.fn()
+        render(
+            <FolderPickerModal isOpen api={api} machines={[linuxMachine]} machineId={linuxMachine.id}
+                selectedPath="/root" recentPaths={[]} knownPaths={[]}
+                onMachineChange={vi.fn()} onConfirm={onConfirm} onClose={vi.fn()} />
+        )
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: '~/notes/April' } })
+        fireEvent.click(screen.getByTestId('confirm-folder-btn'))
+        expect(await screen.findByTestId('create-and-use-path-btn')).toBeInTheDocument()
+        expect(api.createMachineDirectory).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByTestId('confirm-folder-btn'))
+        await waitFor(() => expect(onConfirm).toHaveBeenCalledWith('/root/notes/April', linuxMachine.id))
+        expect(api.createMachineDirectory).toHaveBeenCalledWith(linuxMachine.id, '/root/notes/April')
+    })
+
+    it('selects a pasted existing folder immediately through a read-only check', async () => {
+        const api = createMockApi()
+        const onConfirm = vi.fn()
+        render(
+            <FolderPickerModal isOpen api={api} machines={[linuxMachine]} machineId={linuxMachine.id}
+                selectedPath="/root" recentPaths={[]} knownPaths={[]}
+                onMachineChange={vi.fn()} onConfirm={onConfirm} onClose={vi.fn()} />
+        )
+        const input = screen.getByRole('combobox')
+        fireEvent.change(input, { target: { value: '~/docs/existing' } })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        await waitFor(() => expect(onConfirm).toHaveBeenCalledWith('/root/docs/existing', linuxMachine.id))
+        expect(api.createMachineDirectory).not.toHaveBeenCalled()
+    })
+
+    it('keeps known files and paths for another OS out of directory creation', async () => {
+        const api = createMockApi({
+            listMachineDirectory: async () => ({ success: true, entries: [{ name: 'notes.md', type: 'file' }] }),
+        })
+        render(
+            <FolderPickerModal isOpen api={api} machines={[linuxMachine]} machineId={linuxMachine.id}
+                selectedPath="/root" recentPaths={[]} knownPaths={[]}
+                onMachineChange={vi.fn()} onConfirm={vi.fn()} onClose={vi.fn()} />
+        )
+        await screen.findByRole('button', { name: 'root' })
+        const input = screen.getByRole('combobox')
+        fireEvent.change(input, { target: { value: '/root/notes.md' } })
+        expect(screen.getByText('newSession.pathIsFile')).toBeInTheDocument()
+        expect(screen.getByTestId('confirm-folder-btn')).toBeDisabled()
+        fireEvent.change(input, { target: { value: 'D:/Projects/new' } })
+        expect(screen.getByText('newSession.enterFullMachinePath')).toBeInTheDocument()
+        expect(screen.getByTestId('confirm-folder-btn')).toBeDisabled()
+        expect(api.createMachineDirectory).not.toHaveBeenCalled()
+    })
+
+    it('limits shortcuts, search, and breadcrumbs to the machine workspace roots', async () => {
+        const machine = { ...linuxMachine, metadata: { ...linuxMachine.metadata!, workspaceRoots: ['/work/Team'] } }
+        const api = createMockApi({
+            listMachineDirectory: async () => ({ success: true, entries: [{ name: 'hapi-live', type: 'directory' }] }),
+        })
+        render(
+            <FolderPickerModal isOpen api={api} machines={[machine]} machineId={machine.id} selectedPath="/work/Team"
+                recentPaths={['/work/team/hapi-private', '/work/Team/hapi-recent']} knownPaths={[]}
+                onMachineChange={vi.fn()} onConfirm={vi.fn()} onClose={vi.fn()} />
+        )
+        await screen.findByText('hapi-live')
+        expect(screen.queryByRole('button', { name: 'work' })).toBeNull()
+        expect(screen.getByTestId('folder-go-up-btn')).toBeDisabled()
+        expect(screen.queryByRole('button', { name: 'newSession.shortcuts.home' })).toBeNull()
+        const input = screen.getByRole('combobox')
+        fireEvent.change(input, { target: { value: 'hapi' } })
+        expect(screen.queryByText('newSession.directoryOutsideWorkspaceRoots')).toBeNull()
+        expect(screen.queryByText('hapi-private')).toBeNull()
+        expect(screen.getByText('hapi-recent')).toBeInTheDocument()
+        fireEvent.change(input, { target: { value: '/work/Team/../private/project' } })
+        expect(screen.getByText('newSession.directoryOutsideWorkspaceRoots')).toBeInTheDocument()
+        expect(screen.getByTestId('confirm-folder-btn')).toBeDisabled()
+        expect(api.listMachineDirectory.mock.calls.every(([, path]) => path === '/work/Team')).toBe(true)
+    })
+
+    it('keeps the latest directory suggestions when a previous lookup finishes later', async () => {
+        let finishFirst!: (result: MachineListDirectoryResponse) => void
+        const api = createMockApi({
+            listMachineDirectory: async (_id, path) => {
+                if (path === '/first') return new Promise((resolve) => { finishFirst = resolve })
+                return { success: true, entries: path === '/second' ? [{ name: 'notes', type: 'directory' }] : [] }
+            },
+        })
+        render(
+            <FolderPickerModal isOpen api={api} machines={[linuxMachine]} machineId={linuxMachine.id}
+                selectedPath="/root" recentPaths={[]} knownPaths={[]}
+                onMachineChange={vi.fn()} onConfirm={vi.fn()} onClose={vi.fn()} />
+        )
+        const input = screen.getByRole('combobox')
+        fireEvent.change(input, { target: { value: '/first/no' } })
+        await waitFor(() => expect(api.listMachineDirectory).toHaveBeenCalledWith(linuxMachine.id, '/first', { includeHidden: false }))
+        fireEvent.change(input, { target: { value: '/second/no' } })
+        expect(await screen.findByRole('option', { name: /notes/ })).toBeInTheDocument()
+        await act(async () => finishFirst({ success: true, entries: [{ name: 'novel', type: 'directory' }] }))
+        expect(screen.getByRole('option', { name: /notes/ })).toBeInTheDocument()
+        expect(screen.queryByText('novel')).toBeNull()
+    })
+
+    it('discards pending directory creation after switching machines', async () => {
+        let finish!: (result: { success: boolean; path: string }) => void
+        const api = createMockApi({
+            createMachineDirectory: () => new Promise((resolve) => { finish = resolve }),
+        })
+        const props = {
+            isOpen: true, api, machines: [linuxMachine, windowsMachine], selectedPath: '', recentPaths: [], knownPaths: [],
+            onMachineChange: vi.fn(), onConfirm: vi.fn(), onClose: vi.fn(),
+        }
+        const { rerender } = render(<FolderPickerModal {...props} machineId={linuxMachine.id} />)
+        await screen.findByRole('button', { name: 'root' })
+        fireEvent.change(screen.getByTestId('folder-search-input'), { target: { value: '/root/new' } })
+        await screen.findByTestId('create-and-use-path-btn')
+        fireEvent.keyDown(screen.getByTestId('folder-search-input'), { key: 'Enter' })
+        expect(api.createMachineDirectory).toHaveBeenCalledWith(linuxMachine.id, '/root/new')
+        rerender(<FolderPickerModal {...props} machineId={windowsMachine.id} />)
+        await act(async () => finish({ success: true, path: '/root/new' }))
+        expect(props.onConfirm).not.toHaveBeenCalled()
+        expect(screen.getByTestId('folder-search-input')).toHaveValue('')
     })
 
     it('surfaces an error message if inline folder creation fails', async () => {
