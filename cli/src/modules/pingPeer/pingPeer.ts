@@ -63,6 +63,8 @@ function assertPeerToolsEnabled(): void {
 }
 
 export type PingPeerSessionSummary = {
+    namespace?: string
+    foreignPeer?: boolean
     id: string
     active: boolean
     thinking?: boolean
@@ -291,7 +293,7 @@ async function listSessions(
     const response = await http.get(
         `${apiUrl}/api/sessions`,
         {
-            headers: authHeaders(jwt),
+            headers: options.order ? { ...authHeaders(jwt), 'X-Hapi-Peer-List': '1' } : authHeaders(jwt),
             // Omit params when unbounded so ping/inspect keep full-namespace resolution.
             ...(Object.keys(params).length > 0 ? { params } : {}),
             timeout: 15_000,
@@ -669,9 +671,13 @@ export function formatPeerSessionsList(
         const machine = session.machineLabel ?? meta?.machineId?.slice(0, 8) ?? '?'
         const sameCwd = sameMachine && Boolean(callerPath) && meta?.path === callerPath
         const marks = [sameMachine ? 'same-machine' : null, sameCwd ? 'same-cwd' : null].filter(Boolean)
-        return `  ${session.id}  ${state}  flavor=${flavor}  machine=${machine}  cwd=${meta?.path ?? '?'}`
+        const target = session.foreignPeer ? session.id + '@' + session.namespace : session.id
+        return `  ${target}  ${session.namespace ? 'namespace=' + session.namespace + '  ' : ''}${state}  flavor=${flavor}  machine=${machine}  cwd=${meta?.path ?? '?'}`
             + `${marks.length > 0 ? `  [${marks.join(', ')}]` : ''}  ${name}`
     })
+    if (sorted.slice(0, maxRows).some(session => session.foreignPeer)) {
+        rows.push('For team peers, pass the full id@namespace shown above to inspect_peer or ping_peer. Messages queue only while online.')
+    }
     const omitted = sorted.length - rows.length
     if (options.hasMore) {
         rows.push('  … more sessions available (narrow with inspect_peer / ping_peer by id)')
@@ -743,6 +749,12 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
     const onProgress = options.onProgress
 
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
+    const team = teamPeerUrl(apiUrl, prefix)
+    if (team) {
+        if (options.wake || requestedDeliveryMode === 'steer') throw new PingPeerError('bad_args', 'Team peers support online queued messages only')
+        const response = await http.post(team, { message }, { headers: authHeaders(jwt), timeout: 20_000 })
+        return response.data
+    }
     const matched = knownSessionId
         ? await getSession(apiUrl, jwt, knownSessionId, http)
         : resolveSessionByPrefix(await listSessions(apiUrl, jwt, http), prefix)
@@ -872,6 +884,8 @@ export type InspectPeerMessage = {
 }
 
 export type InspectPeerResult = {
+    namespace?: string
+    foreignPeer?: boolean
     sessionId: string
     name: string
     active: boolean
@@ -996,6 +1010,17 @@ async function fetchSessionMessages(
  * Resolve a peer by id/prefix and return metadata + recent text messages.
  * Read-only: never resumes inactive sessions (unlike `pingPeer`).
  */
+function teamPeerUrl(apiUrl: string, target: string): string | null {
+    const separator = target.indexOf('@')
+    if (separator < 1) return null
+    const id = target.slice(0, separator)
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) || separator === target.length - 1) {
+        throw new PingPeerError('bad_args', 'Use the full session UUID@namespace from list_peers')
+    }
+    return apiUrl + '/api/team-peers/' + id
+        + '?namespace=' + encodeURIComponent(target.slice(separator + 1))
+}
+
 export async function inspectPeer(options: InspectPeerOptions): Promise<InspectPeerResult> {
     assertPeerToolsEnabled()
     const prefix = normalizeSessionIdPrefix(options.sessionIdPrefix ?? '')
@@ -1009,6 +1034,11 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
     const http = options.http ?? axios
 
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
+    const team = teamPeerUrl(apiUrl, prefix)
+    if (team) {
+        const response = await http.get(team, { headers: authHeaders(jwt), params: { limit: messageLimit }, timeout: 20_000 })
+        return response.data
+    }
     const sessions = await listSessions(apiUrl, jwt, http)
     const matched = resolveSessionByPrefix(sessions, prefix)
     const live = await getSession(apiUrl, jwt, matched.id, http)
@@ -1019,6 +1049,7 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
     ])
 
     return {
+        ...(live.namespace ? { namespace: live.namespace } : {}),
         sessionId: matched.id,
         name: resolvePeerSessionLabel({ ...matched, metadata: meta ?? matched.metadata ?? null }),
         active: live.active,
@@ -1039,8 +1070,9 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
 /** Human/agent-readable report for MCP tool results and CLI stdout. */
 export function formatInspectPeerReport(result: InspectPeerResult): string {
     const lines: string[] = [
+        ...(result.namespace ? [`namespace: ${result.namespace}`] : []),
         `sessionId: ${result.sessionId}`,
-        `path: /sessions/${result.sessionId}`,
+        result.foreignPeer ? `peer target: ${result.sessionId}@${result.namespace}` : `path: /sessions/${result.sessionId}`,
         `name: ${result.name}`,
         `flavor: ${result.flavor ?? '(unknown)'}`,
         `active: ${result.active}`,
@@ -1131,6 +1163,7 @@ export async function setPeerPermissionMode(options: SetPeerPermissionModeOption
     }
 
     return {
+        ...(live.namespace ? { namespace: live.namespace } : {}),
         sessionId: matched.id,
         name: resolvePeerSessionLabel({ ...matched, metadata: live.metadata ?? matched.metadata ?? null }),
         flavor,

@@ -18,7 +18,7 @@ export const SESSION_REFERENCE_STEER_SUFFIX =
  * negative constraint), not for humans.
  */
 export const INSPECT_PEER_TOOL_DESCRIPTION =
-    'Read another HAPI session (metadata + recent message text) on the same hub/namespace. ' +
+    'Read another HAPI session (metadata + recent message text) on the same hub in your namespace or a configured team namespace. ' +
     'Fires when the user cites a peer via markdown [title](/sessions/<id>), Copy-reference prose ' +
     'See session "…" (/sessions/<id>) for context, or a bare /sessions/<id>. ' +
     'Extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT Grep, Glob, or Read it as a local filesystem path. ' +
@@ -79,7 +79,7 @@ export const LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION =
 
 /** MCP `list_peers` tool description. */
 export const LIST_PEERS_TOOL_DESCRIPTION =
-    'Find a specific peer HAPI session on the same hub/namespace: id, active, busy/idle, flavor, machine, cwd, name. ' +
+    'Find peers in your namespace and configured team namespaces on this hub: id, active, busy/idle, flavor, machine, cwd, name. ' +
     'Active sessions only unless includeInactive. Uses this session\'s hub credentials - works from runner-spawned agents without being on the hub host. ' +
     'Prefer this over shelling `hapi ping-peer --list`. This is a directory, not a recipient list: ' +
     PEER_CONTACT_RULE
@@ -99,7 +99,7 @@ export const PEER_DELIVERY_MODE_DESCRIPTION =
 
 /** MCP `ping_peer` tool description (same citation forms as inspect_peer). */
 export const PING_PEER_TOOL_DESCRIPTION =
-    'Send a message to another HAPI session (peer handoff / nudge). Resolves by session id prefix, then POSTs on the same hub/namespace. ' +
+    'Send a message to another HAPI session (peer handoff / nudge). Resolves by session id prefix, then POSTs on the same hub in your namespace or a configured team namespace. ' +
     'When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session "…" (/sessions/<id>) for context, or a bare /sessions/<id>, ' +
     'extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. ' +
     'Prefer this (or `hapi ping-peer`) over reinventing JWT+curl. Targets another session - not the current chat. ' +
@@ -111,7 +111,7 @@ export const PING_PEER_TOOL_DESCRIPTION =
 export const SESSION_ID_PREFIX_PARAM_DESCRIPTION =
     'Target HAPI session id or unique prefix (not this chat). ' +
     'Prefer full UUID from [title](/sessions/<id>) or Copy-reference. ' +
-    'UUID only - no invented titles.'
+    'For a shared team peer, copy the full UUID@namespace from list_peers.'
 
 /**
  * Hub session ids have no dots. Reject dotted tails so source paths like
