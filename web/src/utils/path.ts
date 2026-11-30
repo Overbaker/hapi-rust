@@ -52,6 +52,39 @@ export function sanitizeUserPathInput(raw: string): string {
     return trimmed
 }
 
+/** Resolve a pasted path using the runner's home and native Windows separators. */
+export function resolveUserPathInput(raw: string, homeDir?: string | null): string {
+    const input = sanitizeUserPathInput(raw)
+    let path = input
+    if (homeDir && /^~(?:[\\/]|$)/.test(input)) {
+        path = joinMachinePath(homeDir, input.slice(2))
+        if (input.length > 1 && /[\\/]$/.test(input) && !/[\\/]$/.test(path)) {
+            path += isWindowsPath(homeDir) ? '\\' : '/'
+        }
+    }
+    return isWindowsPath(path) ? path.replace(/\//g, '\\') : path
+}
+
+/** Compare paths on the runner, preserving case on POSIX and folding it on Windows. */
+export function machinePathKey(path: string): string {
+    const windows = isWindowsPath(path)
+    const normalized = windows ? path.replace(/\\/g, '/').toLowerCase() : path
+    const prefix = windows && normalized.startsWith('//') ? '//' : normalized.startsWith('/') ? '/' : ''
+    const minimumDepth = prefix === '//' ? 2 : /^[a-z]:/.test(normalized) ? 1 : 0
+    const parts: string[] = []
+    for (const part of normalized.split('/')) {
+        if (!part || part === '.') continue
+        if (part !== '..') {
+            parts.push(part)
+        } else if (parts.length > minimumDepth && parts[parts.length - 1] !== '..') {
+            parts.pop()
+        } else if (!prefix && !minimumDepth) {
+            parts.push(part)
+        }
+    }
+    return prefix + parts.join('/')
+}
+
 /** Detect whether a path uses Windows drive or backslash syntax. */
 export function isWindowsPath(path: string): boolean {
     return /^[A-Za-z]:([\\/]|$)/.test(path) || path.includes('\\')
@@ -240,45 +273,45 @@ export function splitPathForCompletion(input: string): { parentDir: string; pref
     return { parentDir, prefix }
 }
 
-/**
- * Rank candidate paths against a query:
- * exact folder-name match > folder-name prefix > folder-name substring > full-path substring.
- * Case-insensitive, treating `/` and `\` equivalently.
- */
+/** Lower scores indicate better matches. A subsequence can skip characters in a folder name. */
+function pathMatchScore(query: string, name: string, fullPath: string): number | null {
+    if (name === query || fullPath === query) return 0
+    if (name.startsWith(query) || fullPath.startsWith(query)) return 1
+    if (name.includes(query)) return 2
+    if (fullPath.includes(query)) return 3
+
+    let index = -1
+    for (const char of query) {
+        index = name.indexOf(char, index + 1)
+        if (index === -1) return null
+    }
+    return 4
+}
+
 export function rankPathSuggestions(query: string, candidates: readonly string[]): string[] {
-    const deduped: string[] = []
+    const needle = sanitizeUserPathInput(query).replace(/\\/g, '/').toLowerCase()
+    const parentEnd = needle.lastIndexOf('/') + 1
+    const parent = needle.slice(0, parentEnd)
+    const absoluteParent = parent.startsWith('/') || /^[a-z]:\//.test(parent)
+    const leaf = needle.slice(parentEnd)
+    const ranked: Array<{ path: string; score: number }> = []
     const seen = new Set<string>()
-    for (const candidate of candidates) {
-        if (!candidate || seen.has(candidate)) continue
-        seen.add(candidate)
-        deduped.push(candidate)
-    }
-
-    const normalizedQuery = sanitizeUserPathInput(query).replace(/\\/g, '/').toLowerCase()
-    if (!normalizedQuery) return deduped
-
-    const ranked: Array<{ path: string; tier: number; index: number }> = []
-    for (let index = 0; index < deduped.length; index += 1) {
-        const candidate = deduped[index]!
-        const folder = getFriendlyFolderName(candidate).replace(/\\/g, '/').toLowerCase()
-        const full = candidate.replace(/\\/g, '/').toLowerCase()
-
-        let tier: number | null = null
-        if (folder === normalizedQuery) {
-            tier = 0
-        } else if (folder.startsWith(normalizedQuery)) {
-            tier = 1
-        } else if (folder.includes(normalizedQuery)) {
-            tier = 2
-        } else if (full.includes(normalizedQuery)) {
-            tier = 3
+    for (const path of candidates) {
+        const key = machinePathKey(path)
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        const full = path.replace(/\\/g, '/').toLowerCase()
+        const name = getFriendlyFolderName(path).toLowerCase()
+        let score: number | null
+        if (absoluteParent) {
+            if (!full.startsWith(parent)) continue
+            const relative = full.slice(parent.length)
+            score = pathMatchScore(leaf, name, relative)
+        } else {
+            score = pathMatchScore(needle, name, full)
         }
-
-        if (tier !== null) {
-            ranked.push({ path: candidate, tier, index })
-        }
+        if (score !== null) ranked.push({ path, score })
     }
-
-    ranked.sort((a, b) => (a.tier - b.tier) || (a.index - b.index))
+    ranked.sort((a, b) => a.score - b.score)
     return ranked.map((item) => item.path)
 }
