@@ -605,6 +605,8 @@ export default {
   'newSession.placeholder': '/path/to/project',
   'newSession.browse': '浏览',
   'sessions.group.quickCreate': '创建新会话',
+  'sessions.group.quickCreateWith': '创建 {agent} 会话',
+  'sessions.group.quickCreateAgents': '用指定 Agent 创建',
   'sessions.group.quickCreating': '正在创建会话…',
   'sessions.group.quickCreate.error': '无法创建会话',
   'newSession.recent': '最近路径',

@@ -485,6 +485,8 @@ export default {
   'newSession.placeholder': '/путь/к/проекту',
   'newSession.browse': 'Обзор',
   'sessions.group.quickCreate': 'Создать новую сессию',
+  'sessions.group.quickCreateWith': 'Создать сессию {agent}',
+  'sessions.group.quickCreateAgents': 'Создать с выбранным агентом',
   'sessions.group.quickCreating': 'Создание сессии…',
   'sessions.group.quickCreate.error': 'Не удалось создать сессию',
   'newSession.recent': 'Недавние пути',

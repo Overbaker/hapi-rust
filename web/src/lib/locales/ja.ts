@@ -555,6 +555,8 @@ export default {
   'newSession.placeholder': '/path/to/project',
   'newSession.browse': '参照',
   'sessions.group.quickCreate': '新しいセッションを作成',
+  'sessions.group.quickCreateWith': '{agent} セッションを作成',
+  'sessions.group.quickCreateAgents': 'エージェントを指定して作成',
   'sessions.group.quickCreating': 'セッションを作成中…',
   'sessions.group.quickCreate.error': 'セッションを作成できませんでした',
   'newSession.recent': '最近のパス',

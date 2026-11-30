@@ -605,6 +605,8 @@ export default {
   'newSession.placeholder': '/path/to/project',
   'newSession.browse': '瀏覽',
   'sessions.group.quickCreate': '建立新工作階段',
+  'sessions.group.quickCreateWith': '建立 {agent} 工作階段',
+  'sessions.group.quickCreateAgents': '使用指定 Agent 建立',
   'sessions.group.quickCreating': '正在建立工作階段…',
   'sessions.group.quickCreate.error': '無法建立工作階段',
   'newSession.recent': '最近路徑',
