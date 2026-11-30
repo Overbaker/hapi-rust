@@ -1,17 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { Machine, MachineDirectoryEntry } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
 import { SelectControl } from '@/components/ui/select-control'
-import {
-    isWindowsPath,
-    joinMachinePath,
-    parentMachinePath,
-    parsePathBreadcrumbs,
-    sanitizeUserPathInput,
-} from '@/utils/path'
 
 function FolderIcon(props: { className?: string }) {
     return (
@@ -114,6 +107,14 @@ function denormalizePath(path: string, sample: string): string {
         : path
 }
 
+function joinPath(base: string, name: string): string {
+    const normalizedBase = normalizePathForComparison(base)
+    const joined = normalizedBase === '/' || /^[A-Za-z]:\/$/.test(normalizedBase)
+        ? `${normalizedBase}${name}`
+        : `${normalizedBase}/${name}`
+    return denormalizePath(joined, base)
+}
+
 function parentPath(path: string): string {
     const normalizedPath = normalizePathForComparison(path)
     if (normalizedPath === '/' || /^[A-Za-z]:\/$/.test(normalizedPath)) {
@@ -157,11 +158,6 @@ function buildBreadcrumbs(currentPath: string, root: string): { label: string; p
     return crumbs
 }
 
-function isWorkspaceRootDisabledError(message: string | null): boolean {
-    if (!message) return false
-    return /workspace.?root|browsing.*disabled|not configured/i.test(message)
-}
-
 const SHOW_HIDDEN_STORAGE_KEY = 'hapi:workspaceBrowserShowHidden'
 
 function readShowHidden(): boolean {
@@ -190,7 +186,6 @@ export function WorkspaceBrowser(props: {
     const [isLoading, setIsLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [showHidden, setShowHidden] = useState<boolean>(readShowHidden)
-    const initialLoadMachineRef = useRef<string | null>(null)
 
     useEffect(() => {
         if (machines.length === 0) {
@@ -221,45 +216,25 @@ export function WorkspaceBrowser(props: {
         () => selectedMachine?.metadata?.workspaceRoots ?? [],
         [selectedMachine?.metadata?.workspaceRoots]
     )
-    const isWindowsMachine = useMemo(() => (
-        selectedMachine?.metadata?.platform === 'win32'
-        || Boolean(selectedMachine?.metadata?.homeDir && isWindowsPath(selectedMachine.metadata.homeDir))
-        || workspaceRoots.some(isWindowsPath)
-    ), [selectedMachine?.metadata?.homeDir, selectedMachine?.metadata?.platform, workspaceRoots])
 
-    const loadDirectory = useCallback(async (
-        path: string,
-        includeHiddenOverride?: boolean,
-        fallbackPaths?: string[]
-    ) => {
+    const loadDirectory = useCallback(async (path: string, includeHiddenOverride?: boolean) => {
         if (!machineId) return
         setIsLoading(true)
         setError(null)
-        const candidates = [path, ...(fallbackPaths ?? [])]
-        let lastError: string | null = null
         try {
-            for (const candidate of candidates) {
-                try {
-                    const result = await api.listMachineDirectory(
-                        machineId,
-                        candidate,
-                        { includeHidden: includeHiddenOverride ?? showHidden }
-                    )
-                    if (result.success && result.entries) {
-                        setEntries(result.entries)
-                        setCurrentPath(candidate)
-                        setError(null)
-                        return
-                    }
-                    lastError = result.error ?? 'Failed to list directory'
-                } catch (e) {
-                    lastError = e instanceof Error ? e.message : 'Failed to list directory'
-                }
+            const result = await api.listMachineDirectory(machineId, path, { includeHidden: includeHiddenOverride ?? showHidden })
+            if (result.success && result.entries) {
+                setEntries(result.entries)
+                setCurrentPath(path)
+            } else {
+                setError(result.error ?? 'Failed to list directory')
+                // CLI may have just pushed new metadata (e.g. workspaceRoots)
+                // that we haven't picked up yet — refetch so the UI can
+                // transition out of the no-root state if applicable.
+                void queryClient.invalidateQueries({ queryKey: queryKeys.machines })
             }
-            setError(lastError ?? 'Failed to list directory')
-            // CLI may have just pushed new metadata (e.g. workspaceRoots)
-            // that we haven't picked up yet — refetch so the UI can
-            // transition out of the no-root state if applicable.
+        } catch (e) {
+            setError(e instanceof Error ? e.message : 'Failed to list directory')
             void queryClient.invalidateQueries({ queryKey: queryKeys.machines })
         } finally {
             setIsLoading(false)
@@ -275,31 +250,16 @@ export function WorkspaceBrowser(props: {
         setSelectedRoot(workspaceRoots[0] ?? null)
     }, [workspaceRoots, selectedRoot])
 
-    // Auto-load selected root when workspaceRoots are configured, or start from
-    // homeDir / filesystem root when the runner allows unrestricted browsing.
+    // Auto-load selected root when a machine/root is selected
     useEffect(() => {
-        if (!machineId || !selectedMachine) return
-        if (selectedRoot) {
-            if (currentPath && isPathWithin(currentPath, selectedRoot)) return
-            initialLoadMachineRef.current = machineId
-            void loadDirectory(selectedRoot)
-            return
-        }
-        if (workspaceRoots.length > 0) return
-        if (currentPath || initialLoadMachineRef.current === machineId) return
-        initialLoadMachineRef.current = machineId
-        const homeDir = selectedMachine.metadata?.homeDir?.trim()
-        const primary = homeDir || (isWindowsMachine ? '__drives__' : '/')
-        const fallbacks = homeDir
-            ? (isWindowsMachine ? ['__drives__', 'C:\\'] : ['/'])
-            : (isWindowsMachine ? ['C:\\'] : [])
-        void loadDirectory(primary, undefined, fallbacks)
-    }, [machineId, selectedMachine, selectedRoot, workspaceRoots.length, currentPath, isWindowsMachine, loadDirectory])
+        if (!machineId || !selectedRoot) return
+        if (currentPath && isPathWithin(currentPath, selectedRoot)) return
+        void loadDirectory(selectedRoot)
+    }, [machineId, selectedRoot, currentPath, loadDirectory])
 
     // 切换机器时才重置浏览状态；workspaceRoots 的刷新由上面的 effect
     // 只做 root 有效性校正，避免 metadata 更新时清空用户当前浏览位置。
     useEffect(() => {
-        initialLoadMachineRef.current = null
         setSelectedRoot(workspaceRoots[0] ?? null)
         setCurrentPath(null)
         setEntries([])
@@ -308,29 +268,16 @@ export function WorkspaceBrowser(props: {
 
     const handleEntryClick = useCallback((entry: MachineDirectoryEntry) => {
         if (entry.type !== 'directory' || !currentPath) return
-        if (currentPath === '__drives__') {
-            void loadDirectory(sanitizeUserPathInput(entry.name))
-            return
-        }
-        void loadDirectory(joinMachinePath(currentPath, entry.name, selectedMachine?.metadata?.platform))
-    }, [currentPath, loadDirectory, selectedMachine?.metadata?.platform])
+        void loadDirectory(joinPath(currentPath, entry.name))
+    }, [currentPath, loadDirectory])
 
     const handleGoUp = useCallback(() => {
-        if (!currentPath || currentPath === '__drives__') return
-        if (selectedRoot) {
-            if (normalizePathForComparison(currentPath) === normalizePathForComparison(selectedRoot)) return
-            const parent = parentPath(currentPath)
-            if (!isPathWithin(parent, selectedRoot)) return
-            void loadDirectory(parent)
-            return
-        }
-        const parent = parentMachinePath(currentPath)
-        if (parent) {
-            void loadDirectory(parent)
-        } else if (isWindowsMachine) {
-            void loadDirectory('__drives__')
-        }
-    }, [currentPath, selectedRoot, isWindowsMachine, loadDirectory])
+        if (!currentPath || !selectedRoot) return
+        if (normalizePathForComparison(currentPath) === normalizePathForComparison(selectedRoot)) return
+        const parent = parentPath(currentPath)
+        if (!isPathWithin(parent, selectedRoot)) return
+        void loadDirectory(parent)
+    }, [currentPath, selectedRoot, loadDirectory])
 
     const handleRefresh = useCallback(() => {
         if (currentPath) void loadDirectory(currentPath)
@@ -347,27 +294,17 @@ export function WorkspaceBrowser(props: {
     }, [showHidden, currentPath, loadDirectory])
 
     const handleStartSession = useCallback(() => {
-        if (!machineId || !currentPath || currentPath === '__drives__') return
+        if (!machineId || !currentPath) return
         props.onStartSession(machineId, currentPath)
     }, [machineId, currentPath, props])
 
     const breadcrumbs = useMemo(() => {
-        if (!currentPath) return []
-        if (currentPath === '__drives__') {
-            return [{ label: t('newSession.shortcuts.thisPc'), path: '__drives__' }]
-        }
-        if (selectedRoot) {
-            return buildBreadcrumbs(currentPath, selectedRoot)
-        }
-        return parsePathBreadcrumbs(currentPath)
-    }, [currentPath, selectedRoot, t])
+        if (!currentPath || !selectedRoot) return []
+        return buildBreadcrumbs(currentPath, selectedRoot)
+    }, [currentPath, selectedRoot])
 
     const directories = useMemo(() => entries.filter(e => e.type === 'directory'), [entries])
-    const atRoot = !currentPath
-        || currentPath === '__drives__'
-        || (selectedRoot
-            ? normalizePathForComparison(currentPath) === normalizePathForComparison(selectedRoot)
-            : parentMachinePath(currentPath) === null && !isWindowsMachine)
+    const atRoot = !!(currentPath && selectedRoot && normalizePathForComparison(currentPath) === normalizePathForComparison(selectedRoot))
 
     const machineSelector = (
         <div className="flex items-center gap-2">
@@ -404,9 +341,9 @@ export function WorkspaceBrowser(props: {
         )
     }
 
-    // Show the workspace-root guidance only when listing actually failed due to
-    // an explicit workspace-root restriction on the runner.
-    if (selectedMachine && workspaceRoots.length === 0 && isWorkspaceRootDisabledError(error)) {
+    // Selected machine hasn't reported workspace roots — show an info state.
+    // Browsing is opt-in, triggered by `--workspace-root`.
+    if (selectedMachine && workspaceRoots.length === 0) {
         return (
             <div className="flex flex-col h-full">
                 <div className="px-3 py-2 border-b border-[var(--app-divider)]">{machineSelector}</div>
@@ -533,16 +470,13 @@ export function WorkspaceBrowser(props: {
             {currentPath && (
                 <div className="px-3 py-2 border-t border-[var(--app-divider)]">
                     <div className="flex items-center gap-2">
-                        <div
-                            className="flex-1 text-xs text-[var(--app-hint)] truncate"
-                            title={currentPath === '__drives__' ? t('newSession.shortcuts.thisPc') : currentPath}
-                        >
-                            {currentPath === '__drives__' ? t('newSession.shortcuts.thisPc') : currentPath}
+                        <div className="flex-1 text-xs text-[var(--app-hint)] truncate" title={currentPath}>
+                            {currentPath}
                         </div>
                         <button
                             type="button"
                             onClick={handleStartSession}
-                            disabled={!machineId || !currentPath || currentPath === '__drives__'}
+                            disabled={!machineId || !currentPath}
                             className="px-4 py-1.5 text-sm rounded-lg bg-[var(--app-button)] text-[var(--app-button-text)] font-medium disabled:opacity-50 transition-colors hover:opacity-90"
                         >
                             {t('browse.startSession')}
