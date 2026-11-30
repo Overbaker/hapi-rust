@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { useLocation, useNavigate, useRouter } from '@tanstack/react-router'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
+import { deleteShareTransfer } from '@/lib/shareTransfer'
 
 export function getSettingsBackTarget(pathname: string): string | null {
     if (pathname === '/settings') return '/sessions'
@@ -33,6 +34,9 @@ export function useAppGoBack(): () => void {
     return useCallback(() => {
         // Use explicit path navigation for consistent behavior across all environments
         if (pathname === '/sessions/new') {
+            if ('shareTransferId' in search && typeof search.shareTransferId === 'string') {
+                void deleteShareTransfer(search.shareTransferId)
+            }
             navigate({
                 to: '/sessions',
                 ...PRESERVE_SESSION_SIDEBAR_SCROLL,

@@ -1,4 +1,5 @@
 import type { AgentEvent } from '@/chat/types'
+import type { Locale } from '@/lib/use-translation'
 
 function normalizeTimestamp(value: number): Date {
     const ms = value < 1_000_000_000_000 ? value * 1000 : value
@@ -45,7 +46,7 @@ export function formatMessageTimestamp(date: Date, now: Date = new Date()): stri
 
 export function formatOutlineTimestamp(
     date: Date,
-    locale: 'en' | 'zh-CN' | 'ru' | 'ja',
+    locale: Locale,
     now: Date = new Date()
 ): string {
     const sameDay = date.getFullYear() === now.getFullYear()
@@ -62,7 +63,7 @@ export function formatOutlineTimestamp(
     const day = String(date.getDate()).padStart(2, '0')
     const sameYear = date.getFullYear() === now.getFullYear()
 
-    if (locale === 'zh-CN') {
+    if (locale === 'zh-CN' || locale === 'zh-TW') {
         const dateLabel = sameYear ? `${month}月${day}日` : `${year}年${month}月${day}日`
         return `${dateLabel} ${time}`
     }

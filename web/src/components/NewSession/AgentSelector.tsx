@@ -45,7 +45,9 @@ export function AgentSelector(props: {
         return (
             <label
                 key={entry.agent}
-                className={`flex items-center gap-1.5 ${entry.available ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}
+                className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-sm has-focus-visible:ring-2 has-focus-visible:ring-[var(--app-link)] ${props.agent === entry.agent
+                    ? 'border-blue-500/70 bg-blue-500/10 font-medium'
+                    : 'border-[var(--app-border)] bg-[var(--app-subtle-bg)]'} ${entry.available ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}
                 title={unavailableReason ?? undefined}
             >
                 <input
@@ -56,7 +58,7 @@ export function AgentSelector(props: {
                     onChange={() => props.onAgentChange(entry.agent as AgentType)}
                     disabled={props.isDisabled || !entry.available}
                     aria-label={unavailableReason ? `${label} (${unavailableReason})` : label}
-                    className="accent-[var(--app-link)]"
+                    className="sr-only"
                 />
                 <AgentFlavorIcon flavor={entry.agent} className="h-4 w-4 shrink-0" />
                 <span className="text-sm">{label}</span>
@@ -72,7 +74,7 @@ export function AgentSelector(props: {
             <label className="text-xs font-medium text-[var(--app-hint)]">
                 {t('newSession.agent')}
             </label>
-            <div className="flex flex-wrap gap-x-3 gap-y-2">
+            <div className="flex flex-wrap gap-1.5">
                 {availableAgents.map(renderAgent)}
                 {unavailableAgents.length > 0 ? (
                     <button

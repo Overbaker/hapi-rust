@@ -18,6 +18,7 @@ export const RPC_METHODS = {
     InspectWorker: 'inspect-worker',
     StopRunner: 'stop-runner',
     ListMachineDirectory: 'list-directory',
+    CreateMachineDirectory: 'create-directory',
     PathExists: 'path-exists',
     AgentAvailability: 'agent-availability',
     AgentQuotas: 'agent-quotas',

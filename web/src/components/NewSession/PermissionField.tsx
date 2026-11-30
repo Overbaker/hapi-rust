@@ -1,6 +1,5 @@
 import {
     getAgentConfigDescriptor,
-    getPermissionModeLabel,
     getPermissionModesForFlavor,
     resolveHapiYoloPermissionMode,
     usesNativePermissionSelect,
@@ -68,6 +67,7 @@ export function PermissionField(props: PermissionFieldProps) {
                     {t('misc.permissionMode')}
                 </label>
                 <SelectControl
+                    aria-label={t('misc.permissionMode')}
                     value={props.nativeValue}
                     onChange={(event) => props.onNativeChange(event.target.value as PermissionMode)}
                     disabled={props.isDisabled}
@@ -78,7 +78,7 @@ export function PermissionField(props: PermissionFieldProps) {
                             && props.autoPermissionModeSupported === false
                         return (
                             <option key={mode} value={mode} disabled={unavailable}>
-                                {getPermissionModeLabel(mode)}{unavailable ? ` (${t('newSession.grokAutoUnavailable')})` : ''}
+                                {t(`newSession.permissionMode.${mode}`)}{unavailable ? ` (${t('newSession.grokAutoUnavailable')})` : ''}
                             </option>
                         )
                     })}
@@ -101,7 +101,7 @@ export function PermissionField(props: PermissionFieldProps) {
             yoloMode={props.yoloMode}
             isDisabled={props.isDisabled}
             onToggle={props.onYoloToggle}
-            nativeHint={nativeHint ? getPermissionModeLabel(nativeHint) : undefined}
+            nativeHint={nativeHint ? t(`newSession.permissionMode.${nativeHint}`) : undefined}
         />
     )
 }

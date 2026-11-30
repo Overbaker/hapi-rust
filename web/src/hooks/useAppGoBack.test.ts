@@ -4,9 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const routerMocks = vi.hoisted(() => ({
     navigate: vi.fn(),
     historyBack: vi.fn(),
+    deleteShareTransfer: vi.fn(),
     pathname: '/sessions',
     search: {} as unknown,
 }))
+
+vi.mock('@/lib/shareTransfer', () => ({ deleteShareTransfer: routerMocks.deleteShareTransfer }))
 
 vi.mock('@tanstack/react-router', () => ({
     useNavigate: () => routerMocks.navigate,
@@ -21,6 +24,7 @@ import { getSessionFilesBackSearch, getSettingsBackTarget, useAppGoBack } from '
 beforeEach(() => {
     routerMocks.navigate.mockReset()
     routerMocks.historyBack.mockReset()
+    routerMocks.deleteShareTransfer.mockReset()
     routerMocks.pathname = '/sessions'
     routerMocks.search = {}
 })
@@ -62,7 +66,18 @@ describe('getSessionFilesBackSearch', () => {
     })
 })
 
-describe('useAppGoBack file preview navigation', () => {
+describe('useAppGoBack', () => {
+    it('discards the pending share when leaving a new task', () => {
+        routerMocks.pathname = '/sessions/new'
+        routerMocks.search = { shareTransferId: 'share-1' }
+        const { result } = renderHook(() => useAppGoBack())
+
+        act(() => result.current())
+
+        expect(routerMocks.deleteShareTransfer).toHaveBeenCalledWith('share-1')
+        expect(routerMocks.navigate).toHaveBeenCalledWith({ to: '/sessions', resetScroll: false })
+    })
+
     it('returns directly to chat when the preview was opened from a chat link', () => {
         routerMocks.pathname = '/sessions/session-1/file'
         routerMocks.search = { path: 'encoded-path', origin: 'chat' }

@@ -168,7 +168,7 @@ export function loadPreferredLaunchSettings(
 export function savePreferredLaunchSettings(
     machineId: string,
     agent: AgentType,
-    settings: PreferredLaunchSettings
+    settings: Pick<PreferredLaunchSettings, 'model'> & Partial<PreferredLaunchSettings>
 ): void {
     try {
         localStorage.setItem(
