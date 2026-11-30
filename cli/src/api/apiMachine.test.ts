@@ -1116,7 +1116,7 @@ describe('ApiMachineClient create-directory handler', () => {
         }
     })
 
-    it('rejects empty or whitespace-only paths', async () => {
+    it('requires an absolute path to avoid creating a folder relative to the runner', async () => {
         const machine = makeMachine('machine-mkdir-empty')
         const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
 
@@ -1125,6 +1125,8 @@ describe('ApiMachineClient create-directory handler', () => {
                 .toEqual({ success: false, error: 'Path is required' })
             expect(await callCreateDirectory(client, machine.id, { path: '   ' }))
                 .toEqual({ success: false, error: 'Path is required' })
+            expect(await callCreateDirectory(client, machine.id, { path: 'relative/project' }))
+                .toEqual({ success: false, error: 'Path must be absolute' })
         } finally {
             client.shutdown()
         }

@@ -1001,7 +1001,7 @@ export const MachineListDirectoryRequestSchema = z.object({
 export type MachineListDirectoryRequest = z.infer<typeof MachineListDirectoryRequestSchema>
 
 export const MachineCreateDirectoryRequestSchema = z.object({
-    path: z.string().min(1)
+    path: z.string().trim().min(1)
 })
 
 export type MachineCreateDirectoryRequest = z.infer<typeof MachineCreateDirectoryRequestSchema>
@@ -1256,11 +1256,12 @@ export type MachineListDirectoryResponse = {
     error?: string
 }
 
-export type MachineCreateDirectoryResponse = {
-    success: boolean
-    path?: string
-    error?: string
-}
+export const MachineCreateDirectoryResponseSchema = z.discriminatedUnion('success', [
+    z.object({ success: z.literal(true), path: z.string().min(1) }),
+    z.object({ success: z.literal(false), error: z.string().min(1) })
+])
+
+export type MachineCreateDirectoryResponse = z.infer<typeof MachineCreateDirectoryResponseSchema>
 
 export type PathExistsResponse = {
     exists: Record<string, boolean>

@@ -4,7 +4,7 @@ import { getGenerationKillMethod, getSessionStopPreparationMethod, PERMISSION_RE
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { PermissionRequestNotFoundError, RpcGateway, RpcTargetMissingError } from './rpcGateway'
 
-function createGateway() {
+function createGateway(reply?: () => unknown) {
     const timeouts: number[] = []
     const calls: Array<{ method: string; params: string }> = []
     const socket = {
@@ -13,6 +13,7 @@ function createGateway() {
             return {
                 async emitWithAck(_event: string, payload: { method: string; params: string }) {
                     calls.push(payload)
+                    if (reply) return reply()
                     if (payload.method.endsWith(':stop-session')) return JSON.stringify({ status: 'already_gone' })
                     if (payload.method.endsWith(':cursor-chat-store-status')) {
                         return JSON.stringify({ onDisk: false, store: null })
@@ -352,7 +353,8 @@ describe('RpcGateway preview boundary error surfacing', () => {
 
 describe('RpcGateway createMachineDirectory', () => {
     it('calls the machine-scoped create-directory RPC with the default timeout', async () => {
-        const { gateway, calls, timeouts } = createGateway()
+        const response = { success: true, path: '/workspace/new-dir' } as const
+        const { gateway, calls, timeouts } = createGateway(() => JSON.stringify(response))
 
         const result = await gateway.createMachineDirectory('machine-1', '/workspace/new-dir')
 
@@ -361,38 +363,19 @@ describe('RpcGateway createMachineDirectory', () => {
             params: JSON.stringify({ path: '/workspace/new-dir' })
         }])
         expect(timeouts).toEqual([30_000])
-        expect(result.success).toBe(true)
+        expect(result).toEqual(response)
     })
 
-    it('normalizes non-object or error-envelope responses cleanly', async () => {
-        const responses: unknown[] = [
-            null,
-            JSON.stringify({ error: 'EACCES: permission denied' })
-        ]
-        let idx = 0
-        const socket = {
-            timeout() {
-                return {
-                    async emitWithAck() {
-                        return responses[idx++]
-                    }
-                }
-            }
-        }
-        const io = {
-            of() {
-                return { sockets: { get() { return socket } } }
-            }
-        } as unknown as Server
-        const rpcRegistry = {
-            getSocketIdForMethod() { return 'socket-1' }
-        } as unknown as RpcRegistry
-        const gateway = new RpcGateway(io, rpcRegistry)
-
-        expect(await gateway.createMachineDirectory('machine-1', '/workspace/a'))
-            .toEqual({ success: false, error: 'Unexpected create-directory result' })
-        expect(await gateway.createMachineDirectory('machine-1', '/workspace/b'))
-            .toEqual({ success: false, error: 'EACCES: permission denied' })
+    it.each([
+        [null, 'Unexpected create-directory result'],
+        [{ success: true }, 'Unexpected create-directory result'],
+        [{ success: true, path: 17 }, 'Unexpected create-directory result'],
+        [{ error: 'Method not found' }, 'Method not found'],
+        [{ success: false, error: 'Path is outside workspace roots' }, 'Path is outside workspace roots']
+    ] as const)('returns a failure for %j', async (reply, error) => {
+        const { gateway } = createGateway(() => JSON.stringify(reply))
+        expect(await gateway.createMachineDirectory('machine-1', '/workspace/project'))
+            .toEqual({ success: false, error })
     })
 
     it('throws RpcTargetMissingError when the machine has no create-directory handler', async () => {

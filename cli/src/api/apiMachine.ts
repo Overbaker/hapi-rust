@@ -4,7 +4,7 @@
 
 import { io, type Socket } from 'socket.io-client'
 import { mkdir, readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { logger } from '@/ui/logger'
 import { ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
 import { configuration } from '@/configuration'
@@ -14,6 +14,7 @@ import {
     ListCodexSessionsRpcRequestSchema,
     ListOpencodeSessionsRpcRequestSchema,
     ListPiSessionsRpcRequestSchema,
+    MachineCreateDirectoryRequestSchema,
     PrepareCursorImportRpcRequestSchema,
     type ArchiveCodexSessionRpcResponse,
     type AgentAvailabilityResponse,
@@ -22,7 +23,6 @@ import {
     type ListCodexSessionsRpcResponse,
     type ListOpencodeSessionsRpcResponse,
     type ListPiSessionsRpcResponse,
-    type MachineCreateDirectoryRequest,
     type MachineCreateDirectoryResponse,
     type MachineDirectoryEntry,
     type MachineListDirectoryResponse,
@@ -404,13 +404,15 @@ export class ApiMachineClient {
             }
         })
 
-        this.rpcHandlerManager.registerHandler<MachineCreateDirectoryRequest, MachineCreateDirectoryResponse>(RPC_METHODS.CreateMachineDirectory, async (params) => {
-            const rawPath = typeof params?.path === 'string' ? params.path.trim() : ''
-            if (!rawPath) {
+        this.rpcHandlerManager.registerHandler<unknown, MachineCreateDirectoryResponse>(RPC_METHODS.CreateMachineDirectory, async (params) => {
+            const parsed = MachineCreateDirectoryRequestSchema.safeParse(params)
+            if (!parsed.success) {
                 return { success: false, error: 'Path is required' }
             }
-
-            const targetPath = await this.pathPolicy.resolveForCheck(rawPath)
+            if (!isAbsolute(parsed.data.path)) {
+                return { success: false, error: 'Path must be absolute' }
+            }
+            const targetPath = await this.pathPolicy.resolveForCheck(parsed.data.path)
             if (!this.pathPolicy.isWithinBrowseRoots(targetPath)) {
                 return { success: false, error: 'Path is outside workspace roots' }
             }
