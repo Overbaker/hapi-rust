@@ -20,6 +20,7 @@ export function CopilotAgentModeSelector(props: {
                 {t('newSession.copilotAgentMode')}
             </label>
             <select
+                aria-label={t('newSession.copilotAgentMode')}
                 value={props.value}
                 onChange={(event) => props.onChange(event.target.value as CopilotAgentMode)}
                 disabled={props.isDisabled}
@@ -27,7 +28,7 @@ export function CopilotAgentModeSelector(props: {
             >
                 {getCopilotAgentModeOptions().map((option) => (
                     <option key={option.mode} value={option.mode}>
-                        {option.label}
+                        {t(`newSession.mode.${option.mode}`)}
                     </option>
                 ))}
             </select>

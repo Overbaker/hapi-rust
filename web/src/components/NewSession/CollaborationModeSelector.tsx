@@ -22,6 +22,7 @@ export function CollaborationModeSelector(props: {
                 <span className="font-normal">({t('newSession.model.optional')})</span>
             </label>
             <SelectControl
+                aria-label={t('newSession.collaborationMode')}
                 value={props.value}
                 onChange={(e) => props.onChange(e.target.value as CodexCollaborationMode)}
                 disabled={props.isDisabled}
@@ -29,7 +30,7 @@ export function CollaborationModeSelector(props: {
             >
                 {getCodexCollaborationModeOptions().map((option) => (
                     <option key={option.mode} value={option.mode}>
-                        {option.label}
+                        {t(option.mode === 'default' ? 'newSession.model.default' : 'newSession.mode.plan')}
                     </option>
                 ))}
             </SelectControl>
