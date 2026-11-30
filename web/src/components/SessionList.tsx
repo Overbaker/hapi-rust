@@ -2050,6 +2050,8 @@ export function SessionList(props: {
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
     onNewSession: () => void
     onNewSessionInDirectory?: (args: { machineId: string | null; directory: string }) => void
+    /** One-click create in a group's folder with default settings (dashed "+ Create new session" row). */
+    onQuickCreateInDirectory?: (args: { machineId: string | null; directory: string }) => Promise<void>
     onBrowse?: () => void
     onRefresh: () => Promise<unknown> | void
     isLoading: boolean
@@ -2071,9 +2073,12 @@ export function SessionList(props: {
         selectedSessionId,
         machineLabelsById = {},
         machinesById = {},
-        onNewSessionInDirectory
+        onNewSessionInDirectory,
+        onQuickCreateInDirectory
     } = props
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
+    const [quickCreatingKey, setQuickCreatingKey] = useState<string | null>(null)
+    const [quickCreateError, setQuickCreateError] = useState<{ key: string; message: string } | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const hasJobs = useMemo(() => props.sessions.some(hasRunningAttachedJob), [props.sessions])
@@ -3099,6 +3104,43 @@ export function SessionList(props: {
         />
     )
 
+    // First row of every folder group: a dashed "+ Create new session" box that
+    // creates a session in that folder right away (Auto, other defaults).
+    const renderQuickCreateRow = (group: SessionGroup) => {
+        if (!onQuickCreateInDirectory || group.directory === 'Other') return null
+        const busy = quickCreatingKey === group.key
+        const error = quickCreateError?.key === group.key ? quickCreateError.message : null
+        return (
+            <div className="pb-1">
+                <button
+                    type="button"
+                    data-testid="session-group-quick-create"
+                    disabled={quickCreatingKey !== null}
+                    onClick={(event) => {
+                        event.stopPropagation()
+                        setQuickCreatingKey(group.key)
+                        setQuickCreateError(null)
+                        void onQuickCreateInDirectory({ machineId: group.machineId, directory: group.directory })
+                            .catch((err: unknown) => setQuickCreateError({
+                                key: group.key,
+                                message: err instanceof Error && err.message ? err.message : t('sessions.group.quickCreate.error'),
+                            }))
+                            .finally(() => setQuickCreatingKey(null))
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg border border-dashed border-[var(--app-border)] px-3 py-2 text-left text-sm text-[var(--app-hint)] transition-colors hover:border-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:cursor-wait disabled:opacity-60"
+                >
+                    <PlusIcon className={`h-4 w-4 shrink-0 ${busy ? 'animate-pulse' : ''}`} />
+                    <span className="truncate">{busy ? t('sessions.group.quickCreating') : t('sessions.group.quickCreate')}</span>
+                </button>
+                {error ? (
+                    <div className="px-1 pt-1 text-xs text-red-600" role="alert">
+                        {t('sessions.group.quickCreate.error')}: {error}
+                    </div>
+                ) : null}
+            </div>
+        )
+    }
+
     const renderDirectoryGroup = (group: SessionGroup) => {
         const isCollapsed = isGroupCollapsed(group)
         const lineage = lineageByGroupKey.get(group.key) ?? buildGroupLineage(group.sessions)
@@ -3161,6 +3203,7 @@ export function SessionList(props: {
                 <div className="flex flex-col ml-3 pl-1" data-open={!isCollapsed || undefined}>
                     <CollapsiblePanel open={!isCollapsed}>
                         <div className="h-1" />
+                        {renderQuickCreateRow(group)}
                     </CollapsiblePanel>
                     {visibleRoots.map((s, index) => {
                         const descendants = lineage.descendantsByRootId.get(s.id) ?? []
