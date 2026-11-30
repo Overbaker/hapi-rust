@@ -37,7 +37,9 @@ const session = makeSession({
     metadata: { path: '/home/ubuntu/project', machineId: 'machine-1', name: 'Greeting', flavor: 'codex' }
 })
 
-function renderWith(onQuickCreateInDirectory?: (args: { machineId: string | null; directory: string }) => Promise<void>) {
+type QuickCreate = (args: { machineId: string | null; directory: string; agent?: string }) => Promise<void>
+
+function renderWith(onQuickCreateInDirectory?: QuickCreate, api: unknown = null) {
     return renderList(
         <SessionList
             sessions={[session]}
@@ -49,7 +51,7 @@ function renderWith(onQuickCreateInDirectory?: (args: { machineId: string | null
             onRefresh={vi.fn()}
             isLoading={false}
             renderHeader={false}
-            api={null}
+            api={api as never}
         />
     )
 }
@@ -62,13 +64,14 @@ describe('SessionList quick create row', () => {
 
         const row = screen.getByTestId('session-group-quick-create')
         expect(row).toHaveTextContent('Create new session')
-        expect(row.className).toContain('border-dashed')
+        expect(screen.getByTestId('session-group-quick-create-box').className).toContain('border-dashed')
         // First entry of the group: before the existing session row.
         const sessionRow = screen.getByText('Greeting')
         expect(row.compareDocumentPosition(sessionRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
         fireEvent.click(row)
-        expect(onQuickCreate).toHaveBeenCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project' })
+        // No login information (no api): the hub default agent decides.
+        expect(onQuickCreate).toHaveBeenCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project', agent: undefined })
         expect(row).toBeDisabled()
         expect(row).toHaveTextContent('Creating session…')
         resolve()
@@ -84,5 +87,46 @@ describe('SessionList quick create row', () => {
     it('is absent when quick create is not wired', () => {
         renderWith(undefined)
         expect(screen.queryByTestId('session-group-quick-create')).toBeNull()
+    })
+
+    type Status = 'ok' | 'custom_provider' | 'unauthenticated' | 'unavailable' | 'error'
+    function apiWithLogins(logins: Partial<Record<'codex' | 'claude' | 'agy', Status>>) {
+        const accounts = Object.entries(logins).map(([agent, status]) => ({
+            agent, available: status !== 'unavailable', status, buckets: [], updatedAt: 0
+        }))
+        return { getMachineAgentQuotas: vi.fn(async () => ({ accounts, fetchedAt: 0 })) }
+    }
+    const icons = () => screen.queryAllByTestId(/^session-group-quick-create-(?!box$)/)
+        .map((el) => el.getAttribute('data-testid')!.replace('session-group-quick-create-', ''))
+
+    it.each([
+        ['only Codex signed in', { codex: 'ok', claude: 'unauthenticated', agy: 'unavailable' }, ['codex']],
+        ['Codex and Claude signed in', { codex: 'ok', claude: 'ok', agy: 'unauthenticated' }, ['codex', 'claude']],
+        ['only Antigravity signed in', { codex: 'unauthenticated', claude: 'unavailable', agy: 'ok' }, ['agy']],
+        ['Codex through a custom API gateway', { codex: 'custom_provider', claude: 'error' }, ['codex']],
+    ] as const)('shows icons only for signed-in agents: %s', async (_label, logins, expected) => {
+        renderWith(vi.fn(async () => {}), apiWithLogins(logins))
+        await screen.findByTestId(`session-group-quick-create-${expected[0]}`)
+        expect(icons()).toEqual(expected)
+    })
+
+    it('creates with the clicked agent; the box uses Codex when it is signed in', async () => {
+        const onQuickCreate = vi.fn(async () => {})
+        renderWith(onQuickCreate, apiWithLogins({ codex: 'ok', claude: 'ok' }))
+        const claude = await screen.findByTestId('session-group-quick-create-claude')
+        expect(claude).toHaveAttribute('aria-label', 'Create Claude session')
+        fireEvent.click(claude)
+        expect(onQuickCreate).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project', agent: 'claude' })
+        await waitFor(() => expect(screen.getByTestId('session-group-quick-create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('session-group-quick-create'))
+        expect(onQuickCreate).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project', agent: 'codex' })
+    })
+
+    it('uses the only signed-in agent for the box when Codex is not signed in', async () => {
+        const onQuickCreate = vi.fn(async () => {})
+        renderWith(onQuickCreate, apiWithLogins({ codex: 'unauthenticated', agy: 'ok' }))
+        await screen.findByTestId('session-group-quick-create-agy')
+        fireEvent.click(screen.getByTestId('session-group-quick-create'))
+        expect(onQuickCreate).toHaveBeenCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project', agent: 'agy' })
     })
 })

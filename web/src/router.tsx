@@ -32,7 +32,7 @@ import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { getAutoPermissionModeForFlavor } from '@/lib/autoPermissionMode'
-import { getPermissionModesForFlavor } from '@hapi/protocol'
+import { getPermissionModesForFlavor, type AgentFlavor } from '@hapi/protocol'
 import {
     SESSION_FILES_PANEL_RESIZE,
     SessionFilesPanelProvider,
@@ -291,10 +291,10 @@ function SessionsPage() {
         })
     }, [navigate])
     // Session list "+ Create new session": spawn straight away in the group's
-    // folder with the hub's default agent in its Auto permission mode (other
-    // options stay at their defaults), then open the new session.
+    // folder with the chosen agent in its Auto permission mode (other options
+    // stay at their defaults), then open the new session.
     const queryClient = useQueryClient()
-    const handleQuickCreateInDirectory = useCallback(async (args: { machineId: string | null; directory: string }) => {
+    const handleQuickCreateInDirectory = useCallback(async (args: { machineId: string | null; directory: string; agent?: AgentFlavor }) => {
         if (!api || !args.machineId) {
             handleNewSessionInDirectory(args)
             return
@@ -304,7 +304,9 @@ function SessionsPage() {
             queryFn: async () => api.getHubSettings(),
             staleTime: 30_000,
         })
-        const agent = settings.peerSpawnDefaults.agent
+        // The row picks the agent (Codex by default, or a clicked agent icon);
+        // without one (Codex missing on that machine) use the hub default agent.
+        const agent = args.agent ?? settings.peerSpawnDefaults.agent
         const launchModes = getPermissionModesForFlavor(agent)
         const permissionMode = getAutoPermissionModeForFlavor(agent)
             ?? (launchModes.includes('default') ? 'default' : undefined)
