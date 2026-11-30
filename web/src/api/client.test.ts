@@ -251,6 +251,31 @@ describe('ApiClient error mapping', () => {
         expect(fetchMock.mock.calls[1][0]).toContain('/api/machines/machine-1/agy-models?refresh=true')
     })
 
+    it('creates a directory on a machine via POST /api/machines/:id/create-directory', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, path: '/workspace/new-dir' }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ success: false, error: 'Path is outside workspace roots' }), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await expect(api.createMachineDirectory('machine /?#', '/workspace/new-dir')).resolves.toEqual({
+            success: true,
+            path: '/workspace/new-dir'
+        })
+
+        const [url, init] = fetchMock.mock.calls[0] ?? []
+        expect(url).toBe('/api/machines/machine%20%2F%3F%23/create-directory')
+        expect(init).toMatchObject({
+            method: 'POST',
+            body: JSON.stringify({ path: '/workspace/new-dir' })
+        })
+        expect(new Headers(init?.headers).get('content-type')).toBe('application/json')
+
+        await expect(api.createMachineDirectory('machine-1', '/etc/nope')).resolves.toEqual({
+            success: false,
+            error: 'Path is outside workspace roots'
+        })
+    })
+
     it('sends chunked upload init, raw binary chunk, finalize, and abort requests', async () => {
         fetchMock
             .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, uploadId: 'u-1', chunkSize: 4 }), { status: 200 }))

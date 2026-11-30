@@ -49,6 +49,7 @@ import type {
     KimiReasoningEffortResponse,
     GrokReasoningEffortResponse,
     ListDirectoryResponse,
+    MachineCreateDirectoryResponse,
     ListCodexSessionsRpcResponse,
     ListPiSessionsRpcResponse,
     ListOpencodeSessionsRpcResponse,
@@ -460,6 +461,21 @@ export class RpcGateway {
             return { success: false, error: 'Unexpected list-directory result' }
         }
         return result as RpcListDirectoryResponse
+    }
+
+    async createMachineDirectory(machineId: string, path: string): Promise<MachineCreateDirectoryResponse> {
+        const result = await this.machineRpc(machineId, RPC_METHODS.CreateMachineDirectory, { path }) as MachineCreateDirectoryResponse | unknown
+        if (!result || typeof result !== 'object') {
+            return { success: false, error: 'Unexpected create-directory result' }
+        }
+        const record = result as Record<string, unknown>
+        if (typeof record.success !== 'boolean') {
+            return {
+                success: false,
+                error: typeof record.error === 'string' && record.error ? record.error : 'Unexpected create-directory result'
+            }
+        }
+        return result as MachineCreateDirectoryResponse
     }
 
     async getAgentAvailability(machineId: string): Promise<AgentAvailabilityResponse> {

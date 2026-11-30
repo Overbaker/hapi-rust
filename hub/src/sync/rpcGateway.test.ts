@@ -349,3 +349,64 @@ describe('RpcGateway preview boundary error surfacing', () => {
             .resolves.toEqual({ nativeTurnId: 'turn-2', cutBeforeLocalId: 'u2' })
     })
 })
+
+describe('RpcGateway createMachineDirectory', () => {
+    it('calls the machine-scoped create-directory RPC with the default timeout', async () => {
+        const { gateway, calls, timeouts } = createGateway()
+
+        const result = await gateway.createMachineDirectory('machine-1', '/workspace/new-dir')
+
+        expect(calls).toEqual([{
+            method: 'machine-1:create-directory',
+            params: JSON.stringify({ path: '/workspace/new-dir' })
+        }])
+        expect(timeouts).toEqual([30_000])
+        expect(result.success).toBe(true)
+    })
+
+    it('normalizes non-object or error-envelope responses cleanly', async () => {
+        const responses: unknown[] = [
+            null,
+            JSON.stringify({ error: 'EACCES: permission denied' })
+        ]
+        let idx = 0
+        const socket = {
+            timeout() {
+                return {
+                    async emitWithAck() {
+                        return responses[idx++]
+                    }
+                }
+            }
+        }
+        const io = {
+            of() {
+                return { sockets: { get() { return socket } } }
+            }
+        } as unknown as Server
+        const rpcRegistry = {
+            getSocketIdForMethod() { return 'socket-1' }
+        } as unknown as RpcRegistry
+        const gateway = new RpcGateway(io, rpcRegistry)
+
+        expect(await gateway.createMachineDirectory('machine-1', '/workspace/a'))
+            .toEqual({ success: false, error: 'Unexpected create-directory result' })
+        expect(await gateway.createMachineDirectory('machine-1', '/workspace/b'))
+            .toEqual({ success: false, error: 'EACCES: permission denied' })
+    })
+
+    it('throws RpcTargetMissingError when the machine has no create-directory handler', async () => {
+        const io = {
+            of() {
+                return { sockets: { get() { return undefined } } }
+            }
+        } as unknown as Server
+        const rpcRegistry = {
+            getSocketIdForMethod() { return undefined }
+        } as unknown as RpcRegistry
+        const gateway = new RpcGateway(io, rpcRegistry)
+
+        await expect(gateway.createMachineDirectory('machine-1', '/workspace/new-dir'))
+            .rejects.toBeInstanceOf(RpcTargetMissingError)
+    })
+})
