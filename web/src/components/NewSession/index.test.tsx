@@ -46,7 +46,12 @@ const mocks = vi.hoisted(() => ({
     claudeModels: [] as ClaudeModelSummary[],
     nextModelValue: 'gpt-5.6-terra',
     refetchSessions: vi.fn(),
-    addToast: vi.fn()
+    addToast: vi.fn(),
+    recentPaths: [] as string[],
+    directorySuggestions: [] as string[],
+    sendMessage: vi.fn(),
+    listMachineDirectory: vi.fn(),
+    createMachineDirectory: vi.fn()
 }))
 
 vi.mock('@/lib/use-translation', () => ({
@@ -70,7 +75,7 @@ vi.mock('@/hooks/queries/useSessions', () => ({
 }))
 vi.mock('@/hooks/useRecentPaths', () => ({
     useRecentPaths: () => ({
-        getRecentPaths: () => [],
+        getRecentPaths: () => mocks.recentPaths,
         addRecentPath: vi.fn(),
         getLastUsedMachineId: () => null,
         setLastUsedMachineId: vi.fn()
@@ -94,10 +99,7 @@ vi.mock('@/hooks/queries/useAgentAvailability', () => ({
     })
 }))
 vi.mock('@/hooks/useDirectorySuggestions', () => ({
-    useDirectorySuggestions: () => []
-}))
-vi.mock('@/hooks/useActiveSuggestions', () => ({
-    useActiveSuggestions: () => [[], -1, vi.fn(), vi.fn(), vi.fn()]
+    useDirectorySuggestions: () => mocks.directorySuggestions
 }))
 vi.mock('@/hooks/queries/useCodexModels', () => ({
     useCodexModels: () => ({
@@ -232,20 +234,22 @@ vi.mock('@/components/ClaudeSessionImportDialog', () => ({
         </button>
     ) : null
 }))
-vi.mock('./DirectorySection', () => ({ DirectorySection: () => null }))
-vi.mock('./MachineSelector', () => ({
-    MachineSelector: (props: { machines: Machine[]; machineId: string | null; isDisabled: boolean; onChange: (machineId: string) => void }) => (
-        <select
-            aria-label="machine-selector"
-            value={props.machineId ?? ''}
-            disabled={props.isDisabled}
-            onChange={(event) => props.onChange(event.target.value)}
-        >
-            {props.machines.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.id}</option>)}
-        </select>
+vi.mock('./SessionTypeSelector', () => ({
+    SessionTypeSelector: (props: {
+        sessionType: 'simple' | 'worktree'
+        onSessionTypeChange: (value: 'simple' | 'worktree') => void
+    }) => (
+        <div data-testid="session-type-selector">
+            <button type="button" data-testid="session-type-simple" onClick={() => props.onSessionTypeChange('simple')}>
+                simple
+            </button>
+            <button type="button" data-testid="session-type-worktree" onClick={() => props.onSessionTypeChange('worktree')}>
+                worktree
+            </button>
+            <span data-testid="session-type-value">{props.sessionType}</span>
+        </div>
     )
 }))
-vi.mock('./SessionTypeSelector', () => ({ SessionTypeSelector: () => null }))
 vi.mock('./PermissionField', () => ({
     PermissionField: (props: {
         agent: string
@@ -323,17 +327,22 @@ vi.mock('./ModelSelector', () => ({
         </>
     )
 }))
-vi.mock('./ActionButtons', () => ({
-    ActionButtons: (props: { onCreate: () => void; onCancel: () => void; onChooseFolder?: () => void; canCreate: boolean }) => (
-        <>
-            <button type="button" data-testid="create" disabled={!props.canCreate} onClick={props.onCreate}>create</button>
-            <button type="button" data-testid="cancel" onClick={props.onCancel}>cancel</button>
-            {props.onChooseFolder ? <button type="button" data-testid="browse" onClick={props.onChooseFolder}>browse</button> : null}
-        </>
-    )
-}))
-
 import { NewSession } from './index'
+import { clearDraft, getDraft } from '@/lib/composer-drafts'
+
+function openAgentModelPopover() {
+    const trigger = screen.getByTestId('agent-model-trigger')
+    if (trigger.getAttribute('aria-expanded') !== 'true') {
+        fireEvent.click(trigger)
+    }
+}
+
+function openAdvancedSettingsPopover() {
+    const trigger = screen.getByTestId('advanced-settings-trigger')
+    if (trigger.getAttribute('aria-expanded') !== 'true') {
+        fireEvent.click(trigger)
+    }
+}
 
 const machine = { id: 'machine-1' } as Machine
 const api = {
@@ -347,7 +356,10 @@ const api = {
             permissionMode: 'default',
             models: { claude: 'sonnet' }
         }
-    })
+    }),
+    sendMessage: mocks.sendMessage,
+    listMachineDirectory: mocks.listMachineDirectory,
+    createMachineDirectory: mocks.createMachineDirectory,
 } as unknown as ApiClient
 
 function renderWithQuery(ui: ReactElement) {
@@ -414,6 +426,15 @@ describe('NewSession launch preferences', () => {
         mocks.refetchSessions.mockReset()
         mocks.refetchSessions.mockResolvedValue(undefined)
         mocks.addToast.mockReset()
+        mocks.recentPaths = []
+        mocks.directorySuggestions = []
+        mocks.sendMessage.mockReset()
+        mocks.sendMessage.mockResolvedValue(undefined)
+        mocks.listMachineDirectory.mockReset()
+        mocks.listMachineDirectory.mockResolvedValue({ success: true, entries: [] })
+        mocks.createMachineDirectory.mockReset()
+        mocks.createMachineDirectory.mockImplementation(async (_id: string, path: string) => ({ success: true, path }))
+        clearDraft('session-prompt-fail')
         savePreferredAgent('codex')
     })
 
@@ -436,6 +457,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByDisplayValue('codex')).toBeChecked())
         expect(screen.queryByDisplayValue('claude')).not.toBeInTheDocument()
     })
@@ -460,6 +482,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         expect(screen.queryByDisplayValue('agy')).not.toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'newSession.moreAgents' }))
         await waitFor(() => expect(screen.getByDisplayValue('agy')).toBeDisabled())
@@ -543,8 +566,12 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('gpt-5.6-sol')
+        })
+        openAdvancedSettingsPopover()
+        await waitFor(() => {
             expect(screen.getByTestId('reasoning')).toHaveTextContent('xhigh')
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
         })
@@ -555,6 +582,7 @@ describe('NewSession launch preferences', () => {
         const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
             initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
         const first = renderWithQuery(form)
+        openAdvancedSettingsPopover()
         const fast = await screen.findByRole('combobox', { name: 'newSession.fastMode' })
         expect(fast).toHaveValue('standard')
         fireEvent.change(fast, { target: { value: 'fast' } })
@@ -564,6 +592,7 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(loadPreferredLaunchSettings('machine-1', 'codex')?.serviceTier).toBe('fast'))
         first.unmount()
         renderWithQuery(form)
+        openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
     })
 
@@ -574,11 +603,16 @@ describe('NewSession launch preferences', () => {
         })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
             initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
+        openAgentModelPopover()
         fireEvent.click(screen.getByTestId('model'))
+        openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).toBeNull())
         mocks.nextModelValue = 'gpt-5.6-sol'
+        openAgentModelPopover()
         fireEvent.click(screen.getByTestId('model'))
+        openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('standard'))
     })
 
@@ -592,10 +626,12 @@ describe('NewSession launch preferences', () => {
             initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
         const view = renderWithQuery(form)
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
+        openAdvancedSettingsPopover()
         expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).toBeNull()
         mocks.codexModelsLoading = false
         view.rerender(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
             initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
     })
 
@@ -609,6 +645,7 @@ describe('NewSession launch preferences', () => {
         const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
             initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
         const first = renderWithQuery(form)
+        openAdvancedSettingsPopover()
         const fast = await screen.findByRole('combobox', { name: 'newSession.fastMode' })
         await waitFor(() => expect(fast).toHaveValue('fast'))
         fireEvent.change(fast, { target: { value: 'standard' } })
@@ -621,6 +658,7 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(loadPreferredLaunchSettings('machine-1', 'codex')?.serviceTier).toBe('standard'))
         first.unmount()
         renderWithQuery(form)
+        openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('standard'))
     })
 
@@ -639,8 +677,10 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         fireEvent.click(screen.getByDisplayValue('codex'))
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
         })
@@ -661,6 +701,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('yolo')
         })
@@ -683,6 +724,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         fireEvent.click(screen.getByLabelText('Copilot'))
 
         await waitFor(() => {
@@ -733,6 +775,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         fireEvent.click(screen.getByDisplayValue('kimi'))
 
         await waitFor(() => {
@@ -767,6 +810,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('claude-opus-4-1')
         })
@@ -803,13 +847,18 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('launch-effort')).toHaveTextContent('xhigh')
         })
+        openAgentModelPopover()
         fireEvent.click(screen.getByTestId('model'))
 
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('haiku')
+        })
+        openAdvancedSettingsPopover()
+        await waitFor(() => {
             expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
         })
     })
@@ -837,8 +886,12 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('haiku')
+        })
+        openAdvancedSettingsPopover()
+        await waitFor(() => {
             expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
         })
     })
@@ -866,6 +919,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('GLM-5.3-flash')
             expect(screen.getByTestId('create')).toBeEnabled()
@@ -895,6 +949,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('auto')
         })
@@ -981,7 +1036,9 @@ describe('NewSession launch preferences', () => {
         )
 
         expect(loadPreferredLaunchSettings('machine-1', 'codex')).toBeNull()
+        openAgentModelPopover()
         fireEvent.click(screen.getByTestId('model'))
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('reasoning'))
         fireEvent.click(screen.getByTestId('permission-mode'))
         expect(loadPreferredLaunchSettings('machine-1', 'codex')).toBeNull()
@@ -1007,6 +1064,7 @@ describe('NewSession launch preferences', () => {
             grokPermissionMode: 'default', sessionType: 'simple', worktreeName: ''
         })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.6-flash-low'))
     })
 
@@ -1019,6 +1077,7 @@ describe('NewSession launch preferences', () => {
             grokPermissionMode: 'default', sessionType: 'simple', worktreeName: ''
         })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('auto'))
     })
 
@@ -1029,12 +1088,14 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('agy')
         const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAgentModelPopover()
         fireEvent.click(screen.getByTestId('agy-model'))
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.6-flash-low'))
 
         mocks.agyModels = [{ modelId: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)' }]
         view.rerender(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.6-flash-low'))
     })
 
@@ -1042,6 +1103,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('agy')
         savePreferredLaunchSettings('machine-1', 'agy', { model: 'removed-model', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('auto'))
     })
 
@@ -1077,6 +1139,7 @@ describe('NewSession launch preferences', () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model-options')).toHaveTextContent('DeepSeek-V4-Pro')
         })
@@ -1098,6 +1161,7 @@ describe('NewSession launch preferences', () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model-options')).toHaveTextContent('DeepSeek-V41-Flash')
         })
@@ -1117,6 +1181,7 @@ describe('NewSession launch preferences', () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
         const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('deepseek-flash'))
 
         // Remount: the remembered tuple must come back from the preferred
@@ -1124,6 +1189,7 @@ describe('NewSession launch preferences', () => {
         // catalog validation effect.
         view.unmount()
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('deepseek-flash'))
 
         fireEvent.click(screen.getByTestId('create'))
@@ -1141,6 +1207,7 @@ describe('NewSession launch preferences', () => {
         mocks.dshModels = [{ modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' }]
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('auto'))
     })
 
@@ -1149,6 +1216,7 @@ describe('NewSession launch preferences', () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'claude-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('permission-mode-plan'))
         fireEvent.click(screen.getByTestId('create'))
 
@@ -1168,8 +1236,11 @@ describe('NewSession launch preferences', () => {
         // Starts as codex; picking the mocked native-select button sets the
         // shared nativePermissionMode state to 'yolo', a value 'claude' does
         // not carry in its own permission catalog.
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByDisplayValue('codex')).toBeChecked())
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('permission-mode'))
+        openAgentModelPopover()
         fireEvent.click(screen.getByDisplayValue('claude'))
         await waitFor(() => expect(screen.getByDisplayValue('claude')).toBeChecked())
         fireEvent.click(screen.getByTestId('create'))
@@ -1187,6 +1258,7 @@ describe('NewSession launch preferences', () => {
 
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('bypassPermissions')
         })
@@ -1202,9 +1274,11 @@ describe('NewSession launch preferences', () => {
 
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByDisplayValue('cursor')).toBeChecked())
         fireEvent.click(screen.getByDisplayValue('claude'))
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
         })
@@ -1215,6 +1289,7 @@ describe('NewSession launch preferences', () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'opencode-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
         // The catalog advertises a concrete default; the user picks Default.
+        openAgentModelPopover()
         fireEvent.click(screen.getByTestId('opencode-model-default'))
         await waitFor(() => expect(screen.getByTestId('opencode-model')).toHaveTextContent('default'))
         await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
@@ -1222,6 +1297,7 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('opencode-session'))
         // Spawn omits model and the explicit Default choice sticks.
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'opencode', model: undefined }))
+        openAgentModelPopover()
         expect(screen.getByTestId('opencode-model')).toHaveTextContent('default')
     })
 
@@ -1230,7 +1306,9 @@ describe('NewSession launch preferences', () => {
         mocks.opencodeVariants = { 'provider/current': ['low', 'high'] }
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAgentModelPopover()
         fireEvent.click(screen.getByTestId('opencode-model-default'))
+        openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByTestId('opencode-variants')).toHaveTextContent('low,high'))
         expect(mocks.opencodeVariantsEnabled).toBe(true)
     })
@@ -1240,6 +1318,7 @@ describe('NewSession launch preferences', () => {
         mocks.opencodeVariantsLoading = true
         const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('reasoning'))
         expect(screen.getByTestId('create')).toBeDisabled()
 
@@ -1262,6 +1341,7 @@ describe('NewSession launch preferences', () => {
         savePreferredLaunchSettings('machine-1', 'opencode', { model: 'provider/model', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'high' })
         mocks.opencodeModels = [{ modelId: 'provider/model', name: 'Model' }]
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('opencode-model')).toHaveTextContent('provider/model'))
     })
 
@@ -1269,6 +1349,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('agy')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAgentModelPopover()
         fireEvent.click(screen.getByTestId('agy-model'))
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
@@ -1285,9 +1366,11 @@ describe('NewSession launch preferences', () => {
         ]
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAgentModelPopover()
         fireEvent.change(screen.getByTestId('agy-model-select'), { target: { value: 'gemini-4-argon' } })
         expect(screen.getByRole('option', { name: 'Gemini 4 Argon' })).toBeTruthy()
         expect(screen.queryByRole('option', { name: 'Gemini 4 Argon (High)' })).toBeNull()
+        openAdvancedSettingsPopover()
         fireEvent.change(screen.getByTestId('agy-effort-options'), { target: { value: 'high' } })
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
@@ -1309,9 +1392,13 @@ describe('NewSession launch preferences', () => {
         ]
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model-select')).toHaveValue('gemini-4-argon'))
+        openAdvancedSettingsPopover()
         expect(screen.getByTestId('agy-effort-options')).toHaveValue(expectedEffort)
+        openAgentModelPopover()
         fireEvent.change(screen.getByTestId('agy-model-select'), { target: { value: 'gpt-oss-120b-medium' } })
+        openAdvancedSettingsPopover()
         expect(screen.queryByTestId('agy-effort-options')).toBeNull()
         expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
         fireEvent.click(screen.getByTestId('create'))
@@ -1328,6 +1415,7 @@ describe('NewSession launch preferences', () => {
         ]
         mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'spawn failed' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.5-flash-low'))
         fireEvent.click(screen.getByTestId('agy-model'))
         fireEvent.click(screen.getByTestId('create'))
@@ -1397,6 +1485,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
         await waitFor(() => expect(screen.getByTestId('select-pi-history')).toBeEnabled())
         fireEvent.click(screen.getByTestId('select-pi-history'))
@@ -1454,6 +1543,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('permission-mode-plan'))
         fireEvent.click(screen.getByRole('button', { name: 'claudeImport.inline.choose' }))
         await waitFor(() => expect(screen.getByTestId('select-claude-history')).toBeEnabled())
@@ -1487,6 +1577,7 @@ describe('NewSession launch preferences', () => {
             resolveMachineB = resolve
         })
         const piApi = {
+            listMachineDirectory: vi.fn().mockResolvedValue({ success: true, entries: [] }),
             getPiSessions: vi.fn((_cwd: string | null, selectedMachineId: string) => (
                 selectedMachineId === machineA.id ? machineAScan : machineBScan
             )),
@@ -1509,9 +1600,13 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
         fireEvent.click(screen.getByTestId('close-pi-history'))
-        fireEvent.change(screen.getByLabelText('machine-selector'), { target: { value: machineB.id } })
+        fireEvent.click(screen.getByTestId('folder-picker-trigger'))
+        fireEvent.change(screen.getByLabelText('newSession.machine'), { target: { value: machineB.id } })
+        fireEvent.keyDown(window, { key: 'Escape' })
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
         await act(async () => {
             resolveMachineB({
@@ -1581,6 +1676,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
         await waitFor(() => expect(screen.getByTestId('select-pi-history')).toBeEnabled())
         fireEvent.click(screen.getByTestId('select-pi-history'))
@@ -1629,6 +1725,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
         await waitFor(() => expect(screen.getByTestId('select-pi-history')).toBeEnabled())
         fireEvent.click(screen.getByTestId('select-pi-history'))
@@ -1653,7 +1750,9 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         fireEvent.click(screen.getByTestId('model'))
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('reasoning'))
         fireEvent.click(screen.getByTestId('create'))
 
@@ -1698,8 +1797,12 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('gpt-5.6-terra')
+        })
+        openAdvancedSettingsPopover()
+        await waitFor(() => {
             expect(screen.getByTestId('reasoning')).toHaveTextContent('max')
         })
     })
@@ -1727,8 +1830,12 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('auto')
+        })
+        openAdvancedSettingsPopover()
+        await waitFor(() => {
             expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
         })
     })
@@ -1763,6 +1870,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
         })
@@ -1796,8 +1904,12 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('openai-codex/gpt-5.6-sol')
+        })
+        openAdvancedSettingsPopover()
+        await waitFor(() => {
             expect(screen.getByTestId('launch-effort')).toHaveTextContent('xhigh')
         })
     })
@@ -1828,6 +1940,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
         })
@@ -1862,6 +1975,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             // Provider-qualified options surfaced through the unified ModelSelector.
             expect(screen.getByTestId('model-options')).toHaveTextContent('GPT-5.6 Sol')
@@ -1922,6 +2036,7 @@ describe('NewSession launch preferences', () => {
             await deferred
         })
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
         })
@@ -1977,8 +2092,12 @@ describe('NewSession launch preferences', () => {
                         await deferred
                     })
                 }
+                openAgentModelPopover()
                 await waitFor(() => {
                     expect(screen.getByDisplayValue(agent)).toBeChecked()
+                })
+                openAdvancedSettingsPopover()
+                await waitFor(() => {
                     expect(screen.getByTestId('permission-mode')).toHaveTextContent(permissionMode)
                     expect(screen.getByTestId('create')).toBeEnabled()
                 })
@@ -2005,6 +2124,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('agy')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByTestId('permission-mode')).toHaveTextContent('request-review'))
 
         fireEvent.click(screen.getByTestId('permission-mode-plan'))
@@ -2027,6 +2147,7 @@ describe('NewSession launch preferences', () => {
         localStorage.setItem('hapi:newSession:yolo', stored)
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByTestId('permission-mode')).toHaveTextContent(expected))
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -2086,6 +2207,7 @@ describe('NewSession launch preferences', () => {
         )
 
         // Explicit Default (same value as mount default) must still count as an edit.
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('permission-mode-default'))
         expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
 
@@ -2102,6 +2224,7 @@ describe('NewSession launch preferences', () => {
             await deferred
         })
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
         })
@@ -2131,7 +2254,9 @@ describe('NewSession launch preferences', () => {
             </QueryClientProvider>
         )
 
+        openAgentModelPopover()
         fireEvent.click(screen.getByDisplayValue('cursor'))
+        openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('permission-mode-plan'))
         expect(screen.getByTestId('permission-mode')).toHaveTextContent('plan')
 
@@ -2148,6 +2273,7 @@ describe('NewSession launch preferences', () => {
             await deferred
         })
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('plan')
         })
@@ -2200,6 +2326,7 @@ describe('NewSession launch preferences', () => {
             await deferred
         })
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('plan')
         })
@@ -2240,6 +2367,7 @@ describe('NewSession launch preferences', () => {
             </QueryClientProvider>
         )
 
+        openAdvancedSettingsPopover()
         expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
 
         await act(async () => {
@@ -2255,9 +2383,11 @@ describe('NewSession launch preferences', () => {
             await deferred
         })
 
+        openAdvancedSettingsPopover()
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
         })
+        openAgentModelPopover()
         expect(screen.getByDisplayValue('codex')).toBeChecked()
     })
 
@@ -2293,6 +2423,7 @@ describe('NewSession launch preferences', () => {
                 </QueryClientProvider>
             )
 
+            openAgentModelPopover()
             expect(screen.getByDisplayValue('dsh')).toBeChecked()
             expect(screen.getByTestId('model')).toHaveTextContent('auto')
             if (selection !== 'untouched') {
@@ -2317,6 +2448,7 @@ describe('NewSession launch preferences', () => {
             const expectedModel = selection === 'untouched'
                 ? hubModel
                 : selection === 'concrete' ? pickedModel : undefined
+            openAgentModelPopover()
             await waitFor(() => {
                 expect(screen.getByDisplayValue('dsh')).toBeChecked()
                 expect(screen.getByTestId('model')).toHaveTextContent(expectedModel ?? 'auto')
@@ -2354,6 +2486,7 @@ describe('NewSession launch preferences', () => {
             />
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('model')).toHaveTextContent('auto')
         })
@@ -2408,6 +2541,7 @@ describe('NewSession launch preferences', () => {
             </QueryClientProvider>
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('opencode-model')).toHaveTextContent('provider/hub-model')
         })
@@ -2452,8 +2586,12 @@ describe('NewSession launch preferences', () => {
             </QueryClientProvider>
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByDisplayValue('cursor')).toBeChecked()
+        })
+        openAdvancedSettingsPopover()
+        await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
         })
         await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
@@ -2491,8 +2629,10 @@ describe('NewSession launch preferences', () => {
             </QueryClientProvider>
         )
 
+        openAgentModelPopover()
         fireEvent.click(screen.getByDisplayValue('codex'))
         await waitFor(() => expect(screen.getByDisplayValue('codex')).toBeChecked())
+        openAdvancedSettingsPopover()
         expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
 
         await act(async () => {
@@ -2508,8 +2648,12 @@ describe('NewSession launch preferences', () => {
             await deferred
         })
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByDisplayValue('codex')).toBeChecked()
+        })
+        openAdvancedSettingsPopover()
+        await waitFor(() => {
             // Hub read-only — not Cursor sticky YOLO → yolo
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
         })
@@ -2540,6 +2684,7 @@ describe('NewSession launch preferences', () => {
             </QueryClientProvider>
         )
 
+        openAgentModelPopover()
         expect(screen.getByDisplayValue('claude')).toBeChecked()
         fireEvent.click(screen.getByTestId('model'))
         expect(screen.getByTestId('model')).toHaveTextContent(mocks.nextModelValue)
@@ -2557,6 +2702,7 @@ describe('NewSession launch preferences', () => {
             await deferred
         })
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByDisplayValue('claude')).toBeChecked()
             expect(screen.getByTestId('model')).toHaveTextContent(mocks.nextModelValue)
@@ -2600,6 +2746,7 @@ describe('NewSession launch preferences', () => {
             </QueryClientProvider>
         )
 
+        openAgentModelPopover()
         fireEvent.click(screen.getByDisplayValue('opencode'))
         fireEvent.click(screen.getByTestId('opencode-model-default'))
         expect(screen.getByTestId('opencode-model')).toHaveTextContent('default')
@@ -2617,6 +2764,7 @@ describe('NewSession launch preferences', () => {
             await deferred
         })
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('opencode-model')).toHaveTextContent('default')
         })
@@ -2671,6 +2819,7 @@ describe('NewSession launch preferences', () => {
             </QueryClientProvider>
         )
 
+        openAgentModelPopover()
         await waitFor(() => {
             expect(screen.getByTestId('agy-model')).toHaveTextContent('hub-agy-model')
         })
@@ -2681,5 +2830,174 @@ describe('NewSession launch preferences', () => {
             agent: 'agy',
             model: 'hub-agy-model'
         }))
+    })
+})
+
+describe('NewSession focused composer UX', () => {
+    beforeEach(() => {
+        localStorage.clear()
+        sessionStorage.clear()
+        mocks.spawnSession.mockReset()
+        mocks.onSuccess.mockReset()
+        mocks.notification.mockReset()
+        mocks.checkPathsExists.mockReset()
+        mocks.checkPathsExists.mockImplementation(async (paths: string[]) => ({
+            exists: Object.fromEntries(paths.map((p) => [p, true])),
+        }))
+        mocks.availableAgents.splice(
+            0,
+            mocks.availableAgents.length,
+            ...['claude', 'codex', 'grok'].map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[]
+        )
+        mocks.codexModelsLoading = false
+        mocks.directoryExists = true
+        mocks.recentPaths = []
+        mocks.directorySuggestions = []
+        mocks.sendMessage.mockReset()
+        mocks.sendMessage.mockResolvedValue(undefined)
+        mocks.listMachineDirectory.mockReset()
+        mocks.listMachineDirectory.mockResolvedValue({ success: true, entries: [] })
+        mocks.createMachineDirectory.mockReset()
+        mocks.createMachineDirectory.mockImplementation(async (_id: string, path: string) => ({ success: true, path }))
+        clearDraft('session-prompt-fail')
+        savePreferredAgent('codex')
+    })
+
+    it('renders the focused composer card with recent projects row and lets clicking a recent project switch directory', async () => {
+        mocks.recentPaths = ['/root/airhub-wt', 'D:\\Projects\\my-website']
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'recent-session' })
+
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="/root/airhub-wt"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        expect(screen.getByRole('heading', { name: 'newSession.heroTitle' })).toBeInTheDocument()
+        expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('airhub-wt')
+        expect(screen.getByTestId('recent-projects-row')).toHaveTextContent('newSession.recentProjects')
+
+        fireEvent.click(screen.getByRole('button', { name: 'my-website' }))
+        expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('my-website')
+
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('recent-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            directory: 'D:\\Projects\\my-website',
+        }))
+    })
+
+    it('sends an optional initial prompt when pressing Enter and ignores Shift+Enter', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'prompt-session' })
+
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="/root/hapi-rust"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        const promptInput = screen.getByTestId('initial-prompt-input')
+        fireEvent.change(promptInput, { target: { value: 'Fix the failing build' } })
+        fireEvent.keyDown(promptInput, { key: 'Enter', shiftKey: true })
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+
+        fireEvent.keyDown(promptInput, { key: 'Enter', shiftKey: false })
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('prompt-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            directory: '/root/hapi-rust',
+        }))
+        expect(mocks.sendMessage).toHaveBeenCalledWith('prompt-session', 'Fix the failing build')
+    })
+
+    it('saves the initial prompt as a draft if sendMessage fails and still opens the session', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-prompt-fail' })
+        mocks.sendMessage.mockRejectedValueOnce(new Error('network blip'))
+
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="/root/hapi-rust"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        fireEvent.change(screen.getByTestId('initial-prompt-input'), {
+            target: { value: 'Do not lose this prompt' }
+        })
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-prompt-fail'))
+        expect(getDraft('session-prompt-fail')).toBe('Do not lose this prompt')
+        expect(mocks.addToast).toHaveBeenCalled()
+    })
+
+    it('opens FolderPickerModal from the direct create button and selects a newly created folder', async () => {
+        mocks.listMachineDirectory.mockResolvedValue({
+            success: true,
+            entries: [{ name: 'existing-app', type: 'directory' }],
+        })
+
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="/root"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        fireEvent.click(screen.getByTestId('direct-folder-picker-trigger'))
+        const searchInput = await screen.findByTestId('folder-search-input')
+        fireEvent.change(searchInput, { target: { value: '/root/fresh-project' } })
+
+        const createAndUseBtn = await screen.findByTestId('create-and-use-path-btn')
+        fireEvent.click(createAndUseBtn)
+
+        await waitFor(() => {
+            expect(mocks.createMachineDirectory).toHaveBeenCalledWith('machine-1', '/root/fresh-project')
+            expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('fresh-project')
+        })
+    })
+
+    it('reveals agent/model controls in AgentModelPopover and effort/permission/sessionType in AdvancedSettingsPopover with indicator dot', async () => {
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="C:\\repo"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        expect(screen.queryByTestId('advanced-settings-indicator')).not.toBeInTheDocument()
+
+        openAgentModelPopover()
+        expect(screen.getByDisplayValue('codex')).toBeChecked()
+        expect(screen.getByTestId('model')).toBeInTheDocument()
+
+        openAdvancedSettingsPopover()
+        expect(screen.getByTestId('reasoning')).toBeInTheDocument()
+        expect(screen.getByTestId('permission-mode')).toBeInTheDocument()
+        expect(screen.getByTestId('session-type-selector')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByTestId('session-type-worktree'))
+        expect(screen.getByTestId('advanced-settings-indicator')).toBeInTheDocument()
     })
 })

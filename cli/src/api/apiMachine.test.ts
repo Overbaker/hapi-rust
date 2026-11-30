@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, rmSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, mkdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -1014,6 +1014,160 @@ describe('ApiMachineClient list-directory handler', () => {
             const result = await callListDirectory(client, machine.id, { path: workspaceRoot, includeHidden: true })
             expect((result as { success: boolean }).success).toBe(true)
             expect(entryNames(result)).toEqual(['.hidden-dir', '.hidden-file', 'plain.txt', 'visible-dir'])
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('lists configured workspace roots for the __drives__ sentinel', async () => {
+        const secondRoot = mkdtempSync(join(tmpdir(), 'hapi-machine-ls-2-'))
+        const machine = makeMachine('machine-ls-drives-roots')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot, secondRoot])
+
+        try {
+            const result = await callListDirectory(client, machine.id, { path: '__drives__' })
+            expect(result).toEqual({
+                success: true,
+                entries: [
+                    { name: realpathSync.native(workspaceRoot), type: 'directory' },
+                    { name: realpathSync.native(secondRoot), type: 'directory' }
+                ]
+            })
+        } finally {
+            client.shutdown()
+            rmSync(secondRoot, { recursive: true, force: true })
+        }
+    })
+
+    it('lists POSIX root for the __drives__ sentinel when no workspace roots are configured', async () => {
+        const machine = makeMachine('machine-ls-drives-unrestricted')
+        const client = new ApiMachineClient('cli-token', machine)
+
+        try {
+            const result = await callListDirectory(client, machine.id, { path: '__drives__' }) as {
+                success: boolean
+                entries?: Array<{ name: string; type: string }>
+            }
+            expect(result.success).toBe(true)
+            if (process.platform === 'win32') {
+                expect(result.entries?.length).toBeGreaterThan(0)
+                expect(result.entries?.every((entry) => /^[A-Z]:\\$/.test(entry.name) && entry.type === 'directory')).toBe(true)
+            } else {
+                expect(result.entries).toEqual([{ name: '/', type: 'directory' }])
+            }
+        } finally {
+            client.shutdown()
+        }
+    })
+})
+
+describe('ApiMachineClient create-directory handler', () => {
+    let workspaceRoot: string
+
+    beforeEach(() => {
+        ioMock.mockReset()
+        workspaceRoot = mkdtempSync(join(tmpdir(), 'hapi-machine-mkdir-'))
+    })
+
+    afterEach(() => {
+        rmSync(workspaceRoot, { recursive: true, force: true })
+    })
+
+    async function callCreateDirectory(client: ApiMachineClient, machineId: string, params: { path?: string }): Promise<unknown> {
+        const manager = (client as unknown as { rpcHandlerManager: { handleRequest: (req: { method: string; params: string }) => Promise<string> } }).rpcHandlerManager
+        const raw = await manager.handleRequest({
+            method: `${machineId}:create-directory`,
+            params: JSON.stringify(params)
+        })
+        return JSON.parse(raw) as unknown
+    }
+
+    it('creates nested directories inside configured workspace roots', async () => {
+        const machine = makeMachine('machine-mkdir-allowed')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+        const target = join(workspaceRoot, 'nested', 'deep', 'project')
+
+        try {
+            const result = await callCreateDirectory(client, machine.id, { path: `  ${target}  ` })
+            expect(result).toEqual({
+                success: true,
+                path: realpathSync.native(target)
+            })
+            expect(statSync(target).isDirectory()).toBe(true)
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('creates nested directories when unrestricted (no workspace roots)', async () => {
+        const machine = makeMachine('machine-mkdir-unrestricted')
+        const client = new ApiMachineClient('cli-token', machine)
+        const target = join(workspaceRoot, 'unrestricted', 'sub')
+
+        try {
+            const result = await callCreateDirectory(client, machine.id, { path: target })
+            expect(result).toEqual({
+                success: true,
+                path: realpathSync.native(target)
+            })
+            expect(statSync(target).isDirectory()).toBe(true)
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('rejects empty or whitespace-only paths', async () => {
+        const machine = makeMachine('machine-mkdir-empty')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+
+        try {
+            expect(await callCreateDirectory(client, machine.id, { path: '' }))
+                .toEqual({ success: false, error: 'Path is required' })
+            expect(await callCreateDirectory(client, machine.id, { path: '   ' }))
+                .toEqual({ success: false, error: 'Path is required' })
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('rejects directory creation outside configured workspace roots and through escaping symlinks', async () => {
+        const outsideRoot = mkdtempSync(join(tmpdir(), 'hapi-machine-mkdir-outside-'))
+        const outsideTarget = join(outsideRoot, 'forbidden', 'child')
+        const escapeLink = join(workspaceRoot, 'escape')
+        symlinkSync(outsideRoot, escapeLink, 'dir')
+
+        const machine = makeMachine('machine-mkdir-outside')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+
+        try {
+            expect(await callCreateDirectory(client, machine.id, { path: outsideTarget }))
+                .toEqual({ success: false, error: 'Path is outside workspace roots' })
+            expect(existsSync(outsideTarget)).toBe(false)
+
+            const symlinkEscapeTarget = join(escapeLink, 'escaped-child')
+            expect(await callCreateDirectory(client, machine.id, { path: symlinkEscapeTarget }))
+                .toEqual({ success: false, error: 'Path is outside workspace roots' })
+            expect(existsSync(join(outsideRoot, 'escaped-child'))).toBe(false)
+        } finally {
+            client.shutdown()
+            rmSync(outsideRoot, { recursive: true, force: true })
+        }
+    })
+
+    it('returns an error when the target path collides with an existing file', async () => {
+        const filePath = join(workspaceRoot, 'existing.txt')
+        writeFileSync(filePath, 'hello')
+        const machine = makeMachine('machine-mkdir-file')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+
+        try {
+            const result = await callCreateDirectory(client, machine.id, { path: filePath }) as {
+                success: boolean
+                error?: string
+            }
+            expect(result.success).toBe(false)
+            expect(typeof result.error).toBe('string')
+            expect(result.error!.length).toBeGreaterThan(0)
         } finally {
             client.shutdown()
         }

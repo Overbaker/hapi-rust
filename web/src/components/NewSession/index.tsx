@@ -2,8 +2,8 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, ty
 import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
-import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, OpencodeLocalSessionSummary, PiLocalSessionSummary } from '@/types/api'
-import { CREATABLE_AGENT_FLAVORS, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
+import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine } from '@/types/api'
+import { CREATABLE_AGENT_FLAVORS, getFlavorLabel, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
 import { usePlatform } from '@/hooks/usePlatform'
@@ -24,12 +24,13 @@ import { useKimiModelsForCwd } from '@/hooks/queries/useKimiModelsForCwd'
 import { usePiModelsForMachine } from '@/hooks/queries/usePiModelsForMachine'
 import { useAgentAvailability } from '@/hooks/queries/useAgentAvailability'
 import { useSessions } from '@/hooks/queries/useSessions'
-import { useActiveSuggestions, type Suggestion } from '@/hooks/useActiveSuggestions'
 import { useDirectorySuggestions } from '@/hooks/useDirectorySuggestions'
 import { useRecentPaths } from '@/hooks/useRecentPaths'
 import { useTranslation } from '@/lib/use-translation'
 import { queryKeys } from '@/lib/query-keys'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
+import { saveDraft } from '@/lib/composer-drafts'
+import { getFriendlyFolderName, sanitizeUserPathInput } from '@/utils/path'
 import {
     buildNewSessionCursorModelCatalog,
     buildNewSessionCursorPickerState,
@@ -45,13 +46,14 @@ import {
     clearNewSessionFormDraft,
     loadNewSessionFormDraft,
     newSessionDraftMatchesMachine,
-    saveNewSessionFormDraft,
     shouldRestoreNewSessionFormDraft
 } from './newSessionFormDraft'
-import { isOpencodeReasoningEffortValid } from './types'
+import { isOpencodeReasoningEffortValid, MODEL_OPTIONS } from './types'
 import type { AgentType, LaunchEffort, CodexReasoningEffort, NewSessionServiceTier, SessionType } from './types'
-import { ActionButtons } from './ActionButtons'
 import { AgentSelector } from './AgentSelector'
+import { AgentModelPopover } from './AgentModelPopover'
+import { AdvancedSettingsPopover } from './AdvancedSettingsPopover'
+import { FolderPickerModal } from './FolderPickerModal'
 import { CollaborationModeSelector } from './CollaborationModeSelector'
 import { CodexImportActions } from './CodexImportActions'
 import { PiImportActions } from './PiImportActions'
@@ -60,10 +62,8 @@ import { ClaudeImportActions } from './ClaudeImportActions'
 import { CursorImportActions } from './CursorImportActions'
 import { clearBatchImportedCodexSelection, resolveCodexImportRedirectSessionId } from './codexImportMerge'
 import { AgyModelSelector } from './AgyModelSelector'
-import { DirectorySection } from './DirectorySection'
 import { CopilotAgentModeSelector } from './CopilotAgentModeSelector'
 import { FastModeSelector } from './FastModeSelector'
-import { MachineSelector } from './MachineSelector'
 import { ModelSelector } from './ModelSelector'
 import { OpencodeModelSelector } from './OpencodeModelSelector'
 import { EffortField } from './EffortField'
@@ -87,6 +87,7 @@ import {
 import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import { SessionTypeSelector } from './SessionTypeSelector'
 import { PermissionField } from './PermissionField'
+import { Spinner } from '@/components/Spinner'
 import { CodexSessionSyncDialog } from '@/components/CodexSessionSyncDialog'
 import { PiSessionImportDialog } from '@/components/PiSessionImportDialog'
 import { OpencodeSessionImportDialog } from '@/components/OpencodeSessionImportDialog'
@@ -98,6 +99,40 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { formatRunnerSpawnError } from '../../utils/formatRunnerSpawnError'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useToast } from '@/lib/toast-context'
+
+function FolderIcon(props: { className?: string }) {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+        </svg>
+    )
+}
+
+function ChevronDownIcon(props: { className?: string }) {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+        </svg>
+    )
+}
+
+function ArrowUpIcon(props: { className?: string }) {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
+            <line x1="12" y1="19" x2="12" y2="5" />
+            <polyline points="5 12 12 5 19 12" />
+        </svg>
+    )
+}
+
+function PlusIcon(props: { className?: string }) {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
+    )
+}
 
 
 
@@ -152,8 +187,9 @@ export function NewSession(props: {
 
     const [machineId, setMachineId] = useState<string | null>(props.initialMachineId ?? null)
     const [directory, setDirectory] = useState(props.initialDirectory ?? '')
-    const [suppressSuggestions, setSuppressSuggestions] = useState(false)
-    const [isDirectoryFocused, setIsDirectoryFocused] = useState(false)
+    const [initialPrompt, setInitialPrompt] = useState('')
+    const [isFolderPickerOpen, setIsFolderPickerOpen] = useState(false)
+    const [folderPickerAutoFocusSearch, setFolderPickerAutoFocusSearch] = useState(true)
     const [agent, setAgent] = useState<AgentType>(loadPreferredAgent)
     // Snapshot a saved HAPI YOLO toggle for bridge flavors (incl. Cursor after
     // native-select move). null = no sticky key; true/false = migrate into native mode.
@@ -751,11 +787,6 @@ export function NewSession(props: {
         pathsToCheck
     )
 
-    const verifiedPaths = useMemo(
-        () => allPaths.filter((path) => pathExistence[path]),
-        [allPaths, pathExistence]
-    )
-
     const deferredDirectoryExists = deferredDirectory
         ? pathExistence[deferredDirectory]
         : undefined
@@ -1327,28 +1358,6 @@ export function NewSession(props: {
     useEffect(() => {
         setDirectoryCreationConfirmed(false)
     }, [machineId, sessionType, trimmedDirectory])
-
-    const getSuggestions = useCallback(async (query: string): Promise<Suggestion[]> => {
-        const lowered = query.toLowerCase()
-        return verifiedPaths
-            .filter((path) => path.toLowerCase().includes(lowered))
-            .slice(0, 8)
-            .map((path) => ({
-                key: path,
-                text: path,
-                label: path
-            }))
-    }, [verifiedPaths])
-
-    const activeQuery = (!isDirectoryFocused || suppressSuggestions) ? null : directory
-
-    const [suggestions, selectedIndex, moveUp, moveDown, clearSuggestions] = useActiveSuggestions(
-        activeQuery,
-        getSuggestions,
-        { allowEmptyQuery: true, autoSelectFirst: false }
-    )
-
-
 
     const handleArchiveCodexImportSession = useCallback(async (session: CodexLocalSessionSummary) => {
         if (!props.api) return
@@ -1946,55 +1955,6 @@ export function NewSession(props: {
         setModel(wireId)
     }, [cursorPicker.catalog, cursorPicker.baseKey, cursorSelectedBase])
 
-    const handleChooseFolderClick = useCallback(() => {
-        if (!props.onChooseFolder) {
-            return
-        }
-        saveNewSessionFormDraft({
-            agent,
-            model: agent === 'agy'
-                ? (agySelectedModel ?? 'auto')
-                : agent === 'dsh'
-                    ? (dshSelectedModel ?? 'auto')
-                    : agent === 'opencode'
-                    ? (opencodeSelectedModel ?? 'auto')
-                    : model,
-            cursorSelectedBase,
-            machineId,
-            effort,
-            modelReasoningEffort,
-            serviceTier,
-            collaborationMode,
-            copilotAgentMode,
-            yoloMode,
-            nativePermissionMode,
-            grokPermissionMode,
-            sessionType,
-            worktreeName
-        })
-        props.onChooseFolder({ machineId, directory: trimmedDirectory })
-    }, [
-        props.onChooseFolder,
-        agent,
-        model,
-        opencodeSelectedModel,
-        agySelectedModel,
-        dshSelectedModel,
-        cursorSelectedBase,
-        machineId,
-        effort,
-        modelReasoningEffort,
-        serviceTier,
-        collaborationMode,
-        copilotAgentMode,
-        yoloMode,
-        nativePermissionMode,
-        grokPermissionMode,
-        sessionType,
-        worktreeName,
-        trimmedDirectory
-    ])
-
     const handleSelectCodexImportSession = useCallback((session: CodexLocalSessionSummary) => {
         setSelectedCodexImportSessionId(session.id)
         if (session.cwd?.trim()) {
@@ -2026,53 +1986,46 @@ export function NewSession(props: {
         setDirectory(path)
     }, [])
 
-    const handleSuggestionSelect = useCallback((index: number) => {
-        const suggestion = suggestions[index]
-        if (suggestion) {
-            setDirectory(suggestion.text)
-            clearSuggestions()
-            setSuppressSuggestions(true)
+    const handleFolderPickerConfirm = useCallback((pickedPath: string, pickedMachineId: string | null) => {
+        const cleanedPath = sanitizeUserPathInput(pickedPath)
+        if (pickedMachineId && pickedMachineId !== machineId) {
+            preserveRestoredDraftRef.current = false
+            setMachineId(pickedMachineId)
+            setModel('auto')
+            setCursorSelectedBase('auto')
+            setSelectedCodexImportSessionId(null)
+            setCodexImportSessions([])
+            setCodexImportMachineId(null)
+            setSelectedPiImportSessionId(null)
+            setSelectedOpencodeImportSessionId(null)
+            setSelectedClaudeImportSessionId(null)
+            setSelectedCursorImportSessionId(null)
         }
-    }, [suggestions, clearSuggestions])
-
-    const handleDirectoryChange = useCallback((value: string) => {
-        setSuppressSuggestions(false)
-        setDirectory(value)
-    }, [])
-
-    const handleDirectoryFocus = useCallback(() => {
-        setSuppressSuggestions(false)
-        setIsDirectoryFocused(true)
-    }, [])
-
-    const handleDirectoryBlur = useCallback(() => {
-        setIsDirectoryFocused(false)
-    }, [])
-
-    const handleDirectoryKeyDown = useCallback((event: ReactKeyboardEvent<HTMLInputElement>) => {
-        if (suggestions.length === 0) return
-
-        if (event.key === 'ArrowUp') {
-            event.preventDefault()
-            moveUp()
+        setDirectory(cleanedPath)
+        setDirectoryCreationConfirmed(false)
+        setIsFolderPickerOpen(false)
+        if (cleanedPath && (!pickedMachineId || pickedMachineId === machineId)) {
+            void checkPathsExists([cleanedPath]).catch(() => {})
         }
+    }, [checkPathsExists, machineId])
 
-        if (event.key === 'ArrowDown') {
-            event.preventDefault()
-            moveDown()
+    const sendInitialPromptIfNeeded = useCallback(async (sessionId: string) => {
+        const trimmedPrompt = initialPrompt.trim()
+        if (!trimmedPrompt || typeof props.api.sendMessage !== 'function') {
+            return
         }
-
-        if (event.key === 'Enter' || event.key === 'Tab') {
-            if (selectedIndex >= 0) {
-                event.preventDefault()
-                handleSuggestionSelect(selectedIndex)
-            }
+        try {
+            await props.api.sendMessage(sessionId, trimmedPrompt)
+        } catch (sendError) {
+            saveDraft(sessionId, trimmedPrompt)
+            addToast({
+                title: t('dialog.error.default'),
+                body: apiErrorMessage(sendError, t('dialog.error.default')),
+                sessionId,
+                url: ''
+            })
         }
-
-        if (event.key === 'Escape') {
-            clearSuggestions()
-        }
-    }, [suggestions, selectedIndex, moveUp, moveDown, clearSuggestions, handleSuggestionSelect])
+    }, [addToast, initialPrompt, props.api, t])
 
     async function handleCreate() {
         if (!machineId || !trimmedDirectory || createInFlightRef.current) return
@@ -2331,6 +2284,7 @@ export function NewSession(props: {
                 clearNewSessionFormDraft()
                 setLastUsedMachineId(machineId)
                 addRecentPath(machineId, trimmedDirectory)
+                await sendInitialPromptIfNeeded(result.sessionId)
                 props.onSuccess(result.sessionId)
                 return
             }
@@ -2412,346 +2366,596 @@ export function NewSession(props: {
         && !hubDefaultsPending
     )
 
-    return (
-        <div className="flex flex-col divide-y divide-[var(--app-divider)] [&>div]:pr-[10px] lg:[&>div]:pr-3">
-            <MachineSelector
-                machines={props.machines}
-                machineId={machineId}
-                isLoading={props.isLoading}
-                isDisabled={isFormDisabled}
-                onChange={handleMachineChange}
-            />
-            {runnerSpawnError ? (
-                <div className="px-3 py-2 text-xs text-red-600">
-                    Runner last spawn error: {runnerSpawnError}
-                </div>
-            ) : null}
-            <DirectorySection
-                directory={directory}
-                suggestions={suggestions}
-                selectedIndex={selectedIndex}
-                isDisabled={isFormDisabled}
-                recentPaths={recentPaths}
-                statusMessage={directoryStatusMessage}
-                statusTone={directoryStatusTone}
-                onDirectoryChange={handleDirectoryChange}
-                onDirectoryFocus={handleDirectoryFocus}
-                onDirectoryBlur={handleDirectoryBlur}
-                onDirectoryKeyDown={handleDirectoryKeyDown}
-                onSuggestionSelect={handleSuggestionSelect}
-                onPathClick={handlePathClick}
-                onChooseFolder={props.onChooseFolder ? handleChooseFolderClick : undefined}
-            />
-            <SessionTypeSelector
-                sessionType={sessionType}
-                worktreeName={worktreeName}
-                worktreeInputRef={worktreeInputRef}
-                isDisabled={isFormDisabled}
-                onSessionTypeChange={setSessionType}
-                onWorktreeNameChange={setWorktreeName}
-            />
-            <AgentSelector
+    const selectedMachineTitle = useMemo(() => {
+        if (!selectedMachine) return null
+        if (selectedMachine.metadata?.displayName) return selectedMachine.metadata.displayName
+        if (selectedMachine.metadata?.host) return selectedMachine.metadata.host
+        return selectedMachine.id.slice(0, 8)
+    }, [selectedMachine])
+
+    const activeModelDisplayLabel = useMemo(() => {
+        if (agent === 'dsh') {
+            if (!dshSelectedModel) return null
+            return dshModelsState.availableModels.find((entry) => entry.modelId === dshSelectedModel)?.name ?? dshSelectedModel
+        }
+        if (agent === 'agy') {
+            if (!agySelectedModel) return null
+            return agyModelChoices.find((choice) => choice.modelId === agySelectedModel)?.name ?? agySelectedModel
+        }
+        if (agent === 'opencode') {
+            if (!opencodeSelectedModel || opencodeSelectedModel === 'auto') return null
+            return opencodeModelsState.availableModels.find((entry) => entry.modelId === opencodeSelectedModel)?.name ?? opencodeSelectedModel
+        }
+        if (agent === 'cursor') {
+            if (model === 'auto') return null
+            const baseOption = cursorPicker.modelOptions.find((option) => option.value === (cursorPicker.mode === 'dual' ? cursorBaseSelectValue : model))
+            if (baseOption && baseOption.value !== 'auto') return baseOption.label
+            return model
+        }
+        if (model === 'auto') return null
+        const catalogOptions = agent === 'codex'
+            ? codexModelOptions
+            : agent === 'grok'
+                ? grokModelOptions
+                : agent === 'copilot'
+                    ? copilotModelOptions
+                    : agent === 'kimi'
+                        ? kimiModelOptions
+                        : agent === 'pi'
+                            ? (showPiLaunchConfig ? piModelOptions : [])
+                            : agent === 'claude'
+                                ? (claudeModelOptions ?? MODEL_OPTIONS.claude)
+                                : MODEL_OPTIONS[agent]
+        return catalogOptions.find((option) => option.value === model)?.label ?? model
+    }, [
+        agent,
+        agyModelChoices,
+        agySelectedModel,
+        claudeModelOptions,
+        codexModelOptions,
+        copilotModelOptions,
+        cursorBaseSelectValue,
+        cursorPicker.mode,
+        cursorPicker.modelOptions,
+        dshModelsState.availableModels,
+        dshSelectedModel,
+        grokModelOptions,
+        kimiModelOptions,
+        model,
+        opencodeModelsState.availableModels,
+        opencodeSelectedModel,
+        piModelOptions,
+        showPiLaunchConfig,
+    ])
+
+    const hasAdvancedIndicator = sessionType === 'worktree'
+        || Boolean(
+            selectedCodexImportSession
+            || selectedPiImportSession
+            || selectedOpencodeImportSession
+            || selectedClaudeImportSession
+            || selectedCursorImportSession
+        )
+
+    const displayedRecentPaths = useMemo(() => {
+        const verifiedRecent = recentPaths.filter((path) => pathExistence[path] !== false)
+        const base = verifiedRecent.length > 0
+            ? verifiedRecent
+            : recentPaths.length > 0
+                ? recentPaths
+                : allPaths.filter((path) => pathExistence[path] !== false)
+        return base.slice(0, 5)
+    }, [allPaths, pathExistence, recentPaths])
+
+    const isSubmitting = Boolean(
+        isCreating
+        || isPending
+        || isImportingCodexSession
+        || isImportingPiSession
+        || isImportingOpencodeSession
+        || isImportingClaudeSession
+        || isImportingCursorSession
+    )
+
+    const handlePromptKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            if (canCreate) {
+                void handleCreate()
+            }
+        }
+    }
+
+    const modelControls = agent === 'dsh' ? (
+        <ModelSelector
+            agent={agent}
+            model={dshSelectedModel ?? 'auto'}
+            options={[
+                { value: 'auto', label: 'Default' },
+                ...dshModelsState.availableModels.map((entry) => ({
+                    value: entry.modelId,
+                    label: entry.name ?? entry.modelId
+                }))
+            ]}
+            isDisabled={isFormDisabled}
+            isLoading={dshModelsState.isLoading}
+            error={dshModelsState.error
+                ? `${t('newSession.model.loadFailed')}: ${dshModelsState.error}`
+                : null}
+            onModelChange={(value) => {
+                editedModelRef.current = true
+                setDshSelectedModel(value === 'auto' ? null : value)
+            }}
+        />
+    ) : agent === 'agy' ? (
+        <AgyModelSelector
+            machineId={machineId}
+            isLoading={agyModelsState.isLoading}
+            error={agyModelsState.error}
+            warning={agyModelsState.warning}
+            isFetching={agyModelsState.isFetching}
+            availableModels={agyModelChoices}
+            selectedModel={agySelectedModel}
+            onModelChange={(modelId) => {
+                editedModelRef.current = true
+                agyModelPickedByUserRef.current = modelId !== null
+                setAgySelectedModel(modelId)
+                const levels = agyModelChoices.find((choice) => choice.modelId === modelId)?.supportedEfforts ?? []
+                if (!levels.some((level) => level === effort)) setEffort('auto')
+            }}
+            onRetry={agyModelsState.refetch}
+        />
+    ) : agent === 'opencode' ? (
+        <OpencodeModelSelector
+            cwd={deferredDirectory}
+            machineId={machineId}
+            isLoading={opencodeModelsState.isLoading}
+            error={opencodeModelsState.error}
+            availableModels={opencodeModelsState.availableModels}
+            currentModelId={opencodeModelsState.currentModelId}
+            selectedModel={opencodeSelectedModel}
+            onModelChange={(modelId) => {
+                editedModelRef.current = true
+                setOpencodeSelectedModel(modelId)
+            }}
+            onRetry={opencodeModelsState.refetch}
+        />
+    ) : agent === 'cursor' ? (
+        <>
+            <ModelSelector
                 agent={agent}
-                agents={agentOptions}
-                isDisabled={isFormDisabled || agentAvailability.isLoading || Boolean(agentAvailability.error)}
-                onAgentChange={handleAgentChange}
+                model={cursorPicker.mode === 'dual' ? cursorBaseSelectValue : model}
+                options={cursorPicker.modelOptions}
+                isDisabled={cursorModelPickersDisabled}
+                isLoading={cursorModelsState.isLoading}
+                error={cursorModelsState.error
+                    ? `${t('newSession.model.loadFailed')}: ${cursorModelsState.error}`
+                    : null}
+                onModelChange={(value) => {
+                    if (cursorPicker.mode === 'dual') {
+                        handleCursorBaseChange(value)
+                        return
+                    }
+                    editedModelRef.current = true
+                    setModel(value)
+                    setCursorSelectedBase(
+                        value === 'auto' ? 'auto' : resolveCursorBaseFromWire(value, cursorPicker.catalog)
+                    )
+                }}
             />
-            {agentAvailability.isLoading ? (
-                <div className="px-3 py-2 text-xs text-[var(--app-hint)]">
-                    {t('newSession.agentAvailabilityLoading')}
-                </div>
-            ) : agentAvailability.error ? (
-                <div className="flex items-center justify-between gap-3 px-3 py-2 text-xs text-red-600">
-                    <span>
-                        {agentAvailability.upgradeRequired
-                            ? t('newSession.runnerUpgradeRequired')
-                            : t('newSession.agentAvailabilityFailed')}
-                    </span>
-                    <button type="button" className="underline" onClick={agentAvailability.refetch}>
-                        {t('button.retry')}
-                    </button>
-                </div>
-            ) : machineId && availableAgents.length === 0 ? (
-                <div className="px-3 py-2 text-xs text-red-600">
-                    {t('newSession.noAvailableAgents')}
-                </div>
-            ) : null}
-            {agent === 'codex' ? (
-                <CodexImportActions
-                    selectedSession={selectedCodexImportSession}
-                    isLoading={isLoadingCodexImportSessions}
-                    isDisabled={isFormDisabled}
-                    error={codexImportError}
-                    onChooseHistory={() => {
-                        setIsCodexImportDialogOpen(true)
-                        void loadCodexImportSessions()
-                    }}
-                    onClear={() => setSelectedCodexImportSessionId(null)}
-                />
-            ) : null}
-            {agent === 'pi' ? (
-                <PiImportActions
-                    selectedSession={selectedPiImportSession}
-                    isLoading={piImport.isLoading}
-                    isDisabled={isFormDisabled}
-                    error={piImport.error}
-                    onChooseHistory={() => {
-                        setIsPiImportDialogOpen(true)
-                        void piImport.refresh()
-                    }}
-                    onClear={() => setSelectedPiImportSessionId(null)}
-                />
-            ) : null}
-            {agent === 'opencode' ? (
-                <OpencodeImportActions
-                    selectedSession={selectedOpencodeImportSession}
-                    isLoading={opencodeImport.isLoading}
-                    isDisabled={isFormDisabled}
-                    error={opencodeImport.error}
-                    onChooseHistory={() => {
-                        setIsOpencodeImportDialogOpen(true)
-                        void opencodeImport.refresh()
-                    }}
-                    onClear={() => setSelectedOpencodeImportSessionId(null)}
-                />
-            ) : null}
-            {agent === 'claude' ? (
-                <ClaudeImportActions
-                    selectedSession={selectedClaudeImportSession}
-                    isLoading={claudeImport.isLoading}
-                    isDisabled={isFormDisabled}
-                    error={claudeImport.error}
-                    onChooseHistory={() => {
-                        setIsClaudeImportDialogOpen(true)
-                        void claudeImport.refresh()
-                    }}
-                    onClear={() => setSelectedClaudeImportSessionId(null)}
-                />
-            ) : null}
-            {agent === 'cursor' ? (
-                <CursorImportActions
-                    selectedSession={selectedCursorImportSession}
-                    isLoading={cursorImport.isLoading}
-                    isDisabled={isFormDisabled}
-                    error={cursorImport.error}
-                    onChooseHistory={() => {
-                        setIsCursorImportDialogOpen(true)
-                        void cursorImport.refresh()
-                    }}
-                    onClear={() => setSelectedCursorImportSessionId(null)}
-                />
-            ) : null}
-            {agent === 'dsh' ? (
+            {showCursorVariantPicker ? (
                 <ModelSelector
                     agent={agent}
-                    model={dshSelectedModel ?? 'auto'}
-                    options={[
-                        { value: 'auto', label: 'Default' },
-                        ...dshModelsState.availableModels.map((entry) => ({
-                            value: entry.modelId,
-                            label: entry.name ?? entry.modelId
-                        }))
-                    ]}
-                    isDisabled={isFormDisabled}
-                    isLoading={dshModelsState.isLoading}
-                    error={dshModelsState.error
-                        ? `${t('newSession.model.loadFailed')}: ${dshModelsState.error}`
-                        : null}
-                    onModelChange={(value) => {
-                        editedModelRef.current = true
-                        setDshSelectedModel(value === 'auto' ? null : value)
-                    }}
-                />
-            ) : agent === 'agy' ? (
-                <AgyModelSelector
-                    machineId={machineId}
-                    isLoading={agyModelsState.isLoading}
-                    error={agyModelsState.error}
-                    warning={agyModelsState.warning}
-                    isFetching={agyModelsState.isFetching}
-                    availableModels={agyModelChoices}
-                    selectedModel={agySelectedModel}
-                    onModelChange={(modelId) => {
-                        editedModelRef.current = true
-                        agyModelPickedByUserRef.current = modelId !== null
-                        setAgySelectedModel(modelId)
-                        const levels = agyModelChoices.find((choice) => choice.modelId === modelId)?.supportedEfforts ?? []
-                        if (!levels.some((level) => level === effort)) setEffort('auto')
-                    }}
-                    onRetry={agyModelsState.refetch}
-                />
-            ) : agent === 'opencode' ? (
-                <OpencodeModelSelector
-                    cwd={deferredDirectory}
-                    machineId={machineId}
-                    isLoading={opencodeModelsState.isLoading}
-                    error={opencodeModelsState.error}
-                    availableModels={opencodeModelsState.availableModels}
-                    currentModelId={opencodeModelsState.currentModelId}
-                    selectedModel={opencodeSelectedModel}
-                    onModelChange={(modelId) => {
-                        editedModelRef.current = true
-                        setOpencodeSelectedModel(modelId)
-                    }}
-                    onRetry={opencodeModelsState.refetch}
-                />
-            ) : (
-                agent === 'cursor' ? (
-                    <>
-                        <ModelSelector
-                            agent={agent}
-                            model={cursorPicker.mode === 'dual' ? cursorBaseSelectValue : model}
-                            options={cursorPicker.modelOptions}
-                            isDisabled={cursorModelPickersDisabled}
-                            isLoading={cursorModelsState.isLoading}
-                            error={cursorModelsState.error
-                                ? `${t('newSession.model.loadFailed')}: ${cursorModelsState.error}`
-                                : null}
-                            onModelChange={(value) => {
-                                if (cursorPicker.mode === 'dual') {
-                                    handleCursorBaseChange(value)
-                                    return
-                                }
-                                editedModelRef.current = true
-                                setModel(value)
-                                setCursorSelectedBase(
-                                    value === 'auto' ? 'auto' : resolveCursorBaseFromWire(value, cursorPicker.catalog)
-                                )
-                            }}
-                        />
-                        {showCursorVariantPicker ? (
-                            <ModelSelector
-                                agent={agent}
-                                model={cursorEffortSelectValue}
-                                label={t('misc.variant')}
-                                options={cursorVariantSelectOptions}
-                                isDisabled={cursorModelPickersDisabled}
-                                isLoading={cursorModelsState.isLoading}
-                                onModelChange={handleCursorEffortChange}
-                            />
-                        ) : null}
-                        {cursorModelsUnavailable ? (
-                            <div className="px-3 pb-3 text-xs text-[var(--app-hint)]">
-                                {t('newSession.model.cursorUnavailable')}
-                            </div>
-                        ) : null}
-                    </>
-                ) : (
-                    <ModelSelector
-                        agent={agent}
-                        model={model}
-                        options={
-                            agent === 'codex'
-                                ? codexModelOptions
-                                : agent === 'grok'
-                                    ? grokModelOptions
-                                    : agent === 'copilot'
-                                        ? copilotModelOptions
-                                        : agent === 'kimi'
-                                            ? kimiModelOptions
-                                            : agent === 'pi'
-                                                ? (showPiLaunchConfig ? piModelOptions : undefined)
-                                        : claudeModelOptions
-                        }
-                        isDisabled={
-                            isFormDisabled
-                            || (agent === 'codex' && Boolean(codexModelsState.error))
-                            || (agent === 'grok' && Boolean(grokModelsState.error))
-                            || (agent === 'copilot' && Boolean(copilotModelsState.error))
-                            || (agent === 'kimi' && Boolean(kimiModelsState.error))
-                            || (agent === 'pi' && Boolean(piModelsState.error))
-                        }
-                        isLoading={(agent === 'codex' && codexModelsState.isLoading)
-                            || (agent === 'grok' && grokModelsState.isLoading)
-                            || (agent === 'copilot' && copilotModelsState.isLoading)
-                            || (agent === 'kimi' && kimiModelsState.isLoading)
-                            || (agent === 'pi' && piModelsState.isLoading)}
-                        error={agent === 'codex' && codexModelsState.error
-                            ? `${t('newSession.model.loadFailed')}: ${codexModelsState.error}`
-                            : agent === 'grok' && grokModelsState.error
-                                ? `${t('newSession.model.loadFailed')}: ${grokModelsState.error}`
-                                : agent === 'copilot' && copilotModelsState.error
-                                    ? `${t('newSession.model.loadFailed')}: ${copilotModelsState.error}`
-                                    : agent === 'kimi' && kimiModelsState.error
-                                        ? `${t('newSession.model.loadFailed')}: ${kimiModelsState.error}`
-                                        : agent === 'pi' && piModelsState.error
-                                            ? `${t('newSession.model.loadFailed')}: ${piModelsState.error}`
-                                    : null}
-                        onModelChange={(value) => {
-                            editedModelRef.current = true
-                            setModel(value)
-                        }}
-                    />
-                )
-            )}
-            {showPiLaunchConfig ? (
-                <EffortField
-                    agent={agent}
-                    effort={effort}
-                    onEffortChange={setEffort}
-                    reasoningEffort={modelReasoningEffort}
-                    onReasoningEffortChange={setModelReasoningEffort}
-                    isDisabled={isFormDisabled || (agent === 'codex' && codexModelsState.isLoading)}
-                    grokOptions={agent === 'grok' ? grokEffortOptions : undefined}
-                    agyOptions={agyEffortOptions}
-                    claudeOptions={claudeEffortOptions}
-                    codexReasoningOptions={agent === 'codex' ? codexReasoningEffortOptions : undefined}
-                    opencodeVariantOptions={agent === 'opencode' ? opencodeVariantOptions : undefined}
-                    piSelectedModel={agent === 'pi' ? piSelectedModel : null}
+                    model={cursorEffortSelectValue}
+                    label={t('misc.variant')}
+                    options={cursorVariantSelectOptions}
+                    isDisabled={cursorModelPickersDisabled}
+                    isLoading={cursorModelsState.isLoading}
+                    onModelChange={handleCursorEffortChange}
                 />
             ) : null}
-            <PermissionField
-                agent={agent}
-                nativeValue={agent === 'grok' ? grokPermissionMode : nativePermissionMode}
-                yoloMode={yoloMode}
-                autoPermissionModeSupported={agent === 'grok' ? grokModelsState.autoPermissionModeSupported : null}
-                isDisabled={isFormDisabled}
-                onNativeChange={(mode) => {
-                    editedPermissionRef.current = true
-                    if (agent === 'grok') {
-                        setGrokPermissionMode(mode as PermissionModeOf<typeof Flavors.grok>)
-                    } else {
-                        setNativePermissionMode(mode)
-                    }
-                }}
-                onYoloToggle={(value) => {
-                    editedPermissionRef.current = true
-                    setYoloMode(value)
-                    savePreferredYoloMode(value)
-                }}
-            />
-            <CollaborationModeSelector
-                agent={agent}
-                value={collaborationMode}
-                isDisabled={isFormDisabled}
-                onChange={setCollaborationMode}
-            />
-            <CopilotAgentModeSelector
-                agent={agent}
-                value={copilotAgentMode}
-                isDisabled={isFormDisabled}
-                onChange={setCopilotAgentMode}
-            />
-            <FastModeSelector
-                visible={showCodexFastMode}
-                value={serviceTier}
-                isDisabled={isFormDisabled}
-                onChange={setServiceTier}
-            />
+            {cursorModelsUnavailable ? (
+                <div className="px-3 pb-3 text-xs text-[var(--app-hint)]">
+                    {t('newSession.model.cursorUnavailable')}
+                </div>
+            ) : null}
+        </>
+    ) : (
+        <ModelSelector
+            agent={agent}
+            model={model}
+            options={
+                agent === 'codex'
+                    ? codexModelOptions
+                    : agent === 'grok'
+                        ? grokModelOptions
+                        : agent === 'copilot'
+                            ? copilotModelOptions
+                            : agent === 'kimi'
+                                ? kimiModelOptions
+                                : agent === 'pi'
+                                    ? (showPiLaunchConfig ? piModelOptions : undefined)
+                                    : claudeModelOptions
+            }
+            isDisabled={
+                isFormDisabled
+                || (agent === 'codex' && Boolean(codexModelsState.error))
+                || (agent === 'grok' && Boolean(grokModelsState.error))
+                || (agent === 'copilot' && Boolean(copilotModelsState.error))
+                || (agent === 'kimi' && Boolean(kimiModelsState.error))
+                || (agent === 'pi' && Boolean(piModelsState.error))
+            }
+            isLoading={(agent === 'codex' && codexModelsState.isLoading)
+                || (agent === 'grok' && grokModelsState.isLoading)
+                || (agent === 'copilot' && copilotModelsState.isLoading)
+                || (agent === 'kimi' && kimiModelsState.isLoading)
+                || (agent === 'pi' && piModelsState.isLoading)}
+            error={agent === 'codex' && codexModelsState.error
+                ? `${t('newSession.model.loadFailed')}: ${codexModelsState.error}`
+                : agent === 'grok' && grokModelsState.error
+                    ? `${t('newSession.model.loadFailed')}: ${grokModelsState.error}`
+                    : agent === 'copilot' && copilotModelsState.error
+                        ? `${t('newSession.model.loadFailed')}: ${copilotModelsState.error}`
+                        : agent === 'kimi' && kimiModelsState.error
+                            ? `${t('newSession.model.loadFailed')}: ${kimiModelsState.error}`
+                            : agent === 'pi' && piModelsState.error
+                                ? `${t('newSession.model.loadFailed')}: ${piModelsState.error}`
+                                : null}
+            onModelChange={(value) => {
+                editedModelRef.current = true
+                setModel(value)
+            }}
+        />
+    )
 
-            {(error ?? spawnError) ? (
-                <div className="px-3 py-2 text-sm text-red-600">
-                    {error ?? spawnError}
+    return (
+        <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col items-center justify-center px-4 py-8 sm:py-14">
+            <h1 className="mb-6 text-center text-2xl font-semibold tracking-tight text-[var(--app-fg)] sm:text-3xl">
+                {t('newSession.heroTitle')}
+            </h1>
+
+            {/* Unified Composer Card */}
+            <div className="w-full rounded-2xl border border-[var(--app-border)] bg-[var(--app-secondary-bg)]/40 shadow-sm transition-colors focus-within:border-[var(--app-link)]/60">
+                <textarea
+                    value={initialPrompt}
+                    onChange={(event) => setInitialPrompt(event.target.value)}
+                    onKeyDown={handlePromptKeyDown}
+                    placeholder={t('newSession.promptPlaceholder')}
+                    aria-label={t('newSession.heroTitle')}
+                    data-testid="initial-prompt-input"
+                    disabled={isFormDisabled}
+                    rows={3}
+                    className="min-h-[92px] max-h-[240px] w-full resize-none bg-transparent px-4 pt-4 pb-2 text-sm text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:outline-none disabled:opacity-50"
+                />
+                <div className="px-4 pb-2 text-[11px] text-[var(--app-hint)]">
+                    {t('newSession.promptSubhint')}
+                </div>
+
+                {/* Compact Bottom Control Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--app-divider)]/60 px-3 py-2.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        {/* Folder Pill */}
+                        <button
+                            type="button"
+                            data-testid="folder-picker-trigger"
+                            onClick={() => {
+                                setFolderPickerAutoFocusSearch(false)
+                                setIsFolderPickerOpen(true)
+                            }}
+                            disabled={isFormDisabled}
+                            title={trimmedDirectory || t('newSession.chooseFolder')}
+                            className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50"
+                        >
+                            <FolderIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                            <span className="max-w-[180px] truncate sm:max-w-[220px]">
+                                {trimmedDirectory
+                                    ? getFriendlyFolderName(trimmedDirectory)
+                                    : t('newSession.noFolderSelected')}
+                            </span>
+                            {props.machines.length > 1 && selectedMachineTitle ? (
+                                <span className="max-w-[100px] truncate rounded bg-[var(--app-subtle-bg)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--app-hint)]">
+                                    {selectedMachineTitle}
+                                </span>
+                            ) : null}
+                            <ChevronDownIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]" />
+                        </button>
+
+                        {/* Agent & Model Popover */}
+                        <AgentModelPopover
+                            agent={agent}
+                            agentLabel={getFlavorLabel(agent)}
+                            modelLabel={activeModelDisplayLabel}
+                            disabled={isFormDisabled}
+                        >
+                            <AgentSelector
+                                agent={agent}
+                                agents={agentOptions}
+                                isDisabled={isFormDisabled || agentAvailability.isLoading || Boolean(agentAvailability.error)}
+                                onAgentChange={handleAgentChange}
+                            />
+                            {modelControls}
+                        </AgentModelPopover>
+
+                        {/* Advanced Settings Popover */}
+                        <AdvancedSettingsPopover
+                            hasIndicator={hasAdvancedIndicator}
+                            disabled={isFormDisabled}
+                        >
+                            {showPiLaunchConfig ? (
+                                <EffortField
+                                    agent={agent}
+                                    effort={effort}
+                                    onEffortChange={setEffort}
+                                    reasoningEffort={modelReasoningEffort}
+                                    onReasoningEffortChange={setModelReasoningEffort}
+                                    isDisabled={isFormDisabled || (agent === 'codex' && codexModelsState.isLoading)}
+                                    grokOptions={agent === 'grok' ? grokEffortOptions : undefined}
+                                    agyOptions={agyEffortOptions}
+                                    claudeOptions={claudeEffortOptions}
+                                    codexReasoningOptions={agent === 'codex' ? codexReasoningEffortOptions : undefined}
+                                    opencodeVariantOptions={agent === 'opencode' ? opencodeVariantOptions : undefined}
+                                    piSelectedModel={agent === 'pi' ? piSelectedModel : null}
+                                />
+                            ) : null}
+                            <PermissionField
+                                agent={agent}
+                                nativeValue={agent === 'grok' ? grokPermissionMode : nativePermissionMode}
+                                yoloMode={yoloMode}
+                                autoPermissionModeSupported={agent === 'grok' ? grokModelsState.autoPermissionModeSupported : null}
+                                isDisabled={isFormDisabled}
+                                onNativeChange={(mode) => {
+                                    editedPermissionRef.current = true
+                                    if (agent === 'grok') {
+                                        setGrokPermissionMode(mode as PermissionModeOf<typeof Flavors.grok>)
+                                    } else {
+                                        setNativePermissionMode(mode)
+                                    }
+                                }}
+                                onYoloToggle={(value) => {
+                                    editedPermissionRef.current = true
+                                    setYoloMode(value)
+                                    savePreferredYoloMode(value)
+                                }}
+                            />
+                            <SessionTypeSelector
+                                sessionType={sessionType}
+                                worktreeName={worktreeName}
+                                worktreeInputRef={worktreeInputRef}
+                                isDisabled={isFormDisabled}
+                                onSessionTypeChange={setSessionType}
+                                onWorktreeNameChange={setWorktreeName}
+                            />
+                            <CollaborationModeSelector
+                                agent={agent}
+                                value={collaborationMode}
+                                isDisabled={isFormDisabled}
+                                onChange={setCollaborationMode}
+                            />
+                            <CopilotAgentModeSelector
+                                agent={agent}
+                                value={copilotAgentMode}
+                                isDisabled={isFormDisabled}
+                                onChange={setCopilotAgentMode}
+                            />
+                            <FastModeSelector
+                                visible={showCodexFastMode}
+                                value={serviceTier}
+                                isDisabled={isFormDisabled}
+                                onChange={setServiceTier}
+                            />
+                            {agent === 'codex' ? (
+                                <CodexImportActions
+                                    selectedSession={selectedCodexImportSession}
+                                    isLoading={isLoadingCodexImportSessions}
+                                    isDisabled={isFormDisabled}
+                                    error={codexImportError}
+                                    onChooseHistory={() => {
+                                        setIsCodexImportDialogOpen(true)
+                                        void loadCodexImportSessions()
+                                    }}
+                                    onClear={() => setSelectedCodexImportSessionId(null)}
+                                />
+                            ) : null}
+                            {agent === 'pi' ? (
+                                <PiImportActions
+                                    selectedSession={selectedPiImportSession}
+                                    isLoading={piImport.isLoading}
+                                    isDisabled={isFormDisabled}
+                                    error={piImport.error}
+                                    onChooseHistory={() => {
+                                        setIsPiImportDialogOpen(true)
+                                        void piImport.refresh()
+                                    }}
+                                    onClear={() => setSelectedPiImportSessionId(null)}
+                                />
+                            ) : null}
+                            {agent === 'opencode' ? (
+                                <OpencodeImportActions
+                                    selectedSession={selectedOpencodeImportSession}
+                                    isLoading={opencodeImport.isLoading}
+                                    isDisabled={isFormDisabled}
+                                    error={opencodeImport.error}
+                                    onChooseHistory={() => {
+                                        setIsOpencodeImportDialogOpen(true)
+                                        void opencodeImport.refresh()
+                                    }}
+                                    onClear={() => setSelectedOpencodeImportSessionId(null)}
+                                />
+                            ) : null}
+                            {agent === 'claude' ? (
+                                <ClaudeImportActions
+                                    selectedSession={selectedClaudeImportSession}
+                                    isLoading={claudeImport.isLoading}
+                                    isDisabled={isFormDisabled}
+                                    error={claudeImport.error}
+                                    onChooseHistory={() => {
+                                        setIsClaudeImportDialogOpen(true)
+                                        void claudeImport.refresh()
+                                    }}
+                                    onClear={() => setSelectedClaudeImportSessionId(null)}
+                                />
+                            ) : null}
+                            {agent === 'cursor' ? (
+                                <CursorImportActions
+                                    selectedSession={selectedCursorImportSession}
+                                    isLoading={cursorImport.isLoading}
+                                    isDisabled={isFormDisabled}
+                                    error={cursorImport.error}
+                                    onChooseHistory={() => {
+                                        setIsCursorImportDialogOpen(true)
+                                        void cursorImport.refresh()
+                                    }}
+                                    onClear={() => setSelectedCursorImportSessionId(null)}
+                                />
+                            ) : null}
+                        </AdvancedSettingsPopover>
+                    </div>
+
+                    <div className="ml-auto flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            data-testid="cancel"
+                            onClick={props.onCancel}
+                            disabled={isFormDisabled}
+                            className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] disabled:opacity-50"
+                        >
+                            {t('button.cancel')}
+                        </button>
+                        <button
+                            type="button"
+                            data-testid="create"
+                            onClick={() => void handleCreate()}
+                            disabled={!canCreate}
+                            aria-busy={isSubmitting}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--app-button)] px-4 py-1.5 text-sm font-medium text-[var(--app-button-text)] transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-40"
+                        >
+                            {isSubmitting ? (
+                                <>
+                                    <Spinner size="sm" label={null} className="text-[var(--app-button-text)]" />
+                                    <span>{t('newSession.creating')}</span>
+                                </>
+                            ) : (
+                                <>
+                                    <span>{createLabel ?? t('newSession.start')}</span>
+                                    <ArrowUpIcon className="h-3.5 w-3.5 shrink-0" />
+                                </>
+                            )}
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            {/* Recent Projects Row */}
+            <div className="mt-4 flex w-full flex-wrap items-center gap-2" data-testid="recent-projects-row">
+                <span className="text-xs font-medium text-[var(--app-hint)]">
+                    {t('newSession.recentProjects')}
+                </span>
+                {displayedRecentPaths.map((path) => {
+                    const isSelected = trimmedDirectory === path
+                    return (
+                        <button
+                            key={path}
+                            type="button"
+                            onClick={() => handlePathClick(path)}
+                            disabled={isFormDisabled}
+                            title={path}
+                            aria-pressed={isSelected}
+                            className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors disabled:opacity-50 ${
+                                isSelected
+                                    ? 'border-[var(--app-link)] bg-[var(--app-link)]/10 font-medium text-[var(--app-link)]'
+                                    : 'border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'
+                            }`}
+                        >
+                            <FolderIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                            <span className="truncate">{getFriendlyFolderName(path) || path}</span>
+                        </button>
+                    )
+                })}
+                <button
+                    type="button"
+                    data-testid="direct-folder-picker-trigger"
+                    onClick={() => {
+                        setFolderPickerAutoFocusSearch(true)
+                        setIsFolderPickerOpen(true)
+                    }}
+                    disabled={isFormDisabled}
+                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--app-border)] px-2.5 py-1 text-xs text-[var(--app-hint)] transition-colors hover:border-[var(--app-link)] hover:text-[var(--app-link)] disabled:opacity-50"
+                >
+                    <PlusIcon className="h-3 w-3 shrink-0" />
+                    <span>{t('newSession.createProjectDirect')}</span>
+                </button>
+            </div>
+
+            {/* Inline Status & Error Feedback (always visible beneath composer) */}
+            {(
+                runnerSpawnError
+                || directoryStatusMessage
+                || agentAvailability.isLoading
+                || agentAvailability.error
+                || (machineId && availableAgents.length === 0)
+                || error
+                || spawnError
+            ) ? (
+                <div className="mt-3 flex w-full flex-col gap-2">
+                    {runnerSpawnError ? (
+                        <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                            Runner last spawn error: {runnerSpawnError}
+                        </div>
+                    ) : null}
+
+                    {directoryStatusMessage ? (
+                        <div
+                            className={`rounded-xl px-3 py-2 text-xs ${
+                                directoryStatusTone === 'error'
+                                    ? 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400'
+                                    : 'bg-amber-500/10 text-[var(--app-fg)]'
+                            }`}
+                        >
+                            {directoryStatusMessage}
+                        </div>
+                    ) : null}
+
+                    {agentAvailability.isLoading ? (
+                        <div className="rounded-xl bg-[var(--app-subtle-bg)] px-3 py-2 text-xs text-[var(--app-hint)]">
+                            {t('newSession.agentAvailabilityLoading')}
+                        </div>
+                    ) : agentAvailability.error ? (
+                        <div className="flex items-center justify-between gap-3 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                            <span>
+                                {agentAvailability.upgradeRequired
+                                    ? t('newSession.runnerUpgradeRequired')
+                                    : t('newSession.agentAvailabilityFailed')}
+                            </span>
+                            <button type="button" className="underline" onClick={agentAvailability.refetch}>
+                                {t('button.retry')}
+                            </button>
+                        </div>
+                    ) : machineId && availableAgents.length === 0 ? (
+                        <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                            {t('newSession.noAvailableAgents')}
+                        </div>
+                    ) : null}
+
+                    {(error ?? spawnError) ? (
+                        <div className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                            {error ?? spawnError}
+                        </div>
+                    ) : null}
                 </div>
             ) : null}
 
-            <ActionButtons
-                isPending={isCreating || isPending || isImportingCodexSession || isImportingPiSession || isImportingOpencodeSession || isImportingClaudeSession || isImportingCursorSession}
-                canCreate={canCreate}
-                isDisabled={isFormDisabled}
-                createLabel={createLabel}
-                onCancel={props.onCancel}
-                onCreate={handleCreate}
+            <FolderPickerModal
+                isOpen={isFolderPickerOpen}
+                api={props.api}
+                machines={props.machines}
+                machineId={machineId}
+                selectedPath={trimmedDirectory}
+                recentPaths={recentPaths}
+                knownPaths={allPaths}
+                onMachineChange={handleMachineChange}
+                onConfirm={handleFolderPickerConfirm}
+                onClose={() => setIsFolderPickerOpen(false)}
+                autoFocusSearch={folderPickerAutoFocusSearch}
             />
             <CodexSessionSyncDialog
                 isOpen={isCodexImportDialogOpen}

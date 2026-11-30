@@ -3,7 +3,7 @@
  */
 
 import { io, type Socket } from 'socket.io-client'
-import { readdir, stat } from 'node:fs/promises'
+import { mkdir, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { logger } from '@/ui/logger'
 import { ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
@@ -22,6 +22,8 @@ import {
     type ListCodexSessionsRpcResponse,
     type ListOpencodeSessionsRpcResponse,
     type ListPiSessionsRpcResponse,
+    type MachineCreateDirectoryRequest,
+    type MachineCreateDirectoryResponse,
     type MachineDirectoryEntry,
     type MachineListDirectoryResponse,
     type PathExistsResponse,
@@ -312,6 +314,41 @@ export class ApiMachineClient {
                 return { success: false, error: 'Path is required' }
             }
 
+            if (rawPath === '__drives__') {
+                if (this.pathPolicy.hasWorkspaceRoots()) {
+                    return {
+                        success: true,
+                        entries: this.pathPolicy.workspaceRoots.map((root) => ({
+                            name: root,
+                            type: 'directory' as const
+                        }))
+                    }
+                }
+
+                if (process.platform === 'win32') {
+                    const driveLetters = Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i))
+                    const results = await Promise.all(driveLetters.map(async (letter) => {
+                        const driveRoot = `${letter}:\\`
+                        try {
+                            const driveStat = await stat(driveRoot)
+                            if (driveStat.isDirectory()) {
+                                return { name: driveRoot, type: 'directory' as const }
+                            }
+                        } catch {
+                            // drive does not exist or is inaccessible
+                        }
+                        return null
+                    }))
+                    const entries: MachineDirectoryEntry[] = results.filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+                    return { success: true, entries }
+                }
+
+                return {
+                    success: true,
+                    entries: [{ name: '/', type: 'directory' }]
+                }
+            }
+
             const includeHidden = params?.includeHidden === true
 
             const targetPath = await this.pathPolicy.resolveForCheck(rawPath)
@@ -364,6 +401,25 @@ export class ApiMachineClient {
                 return { success: true, entries }
             } catch (error) {
                 return { success: false, error: error instanceof Error ? error.message : 'Failed to list directory' }
+            }
+        })
+
+        this.rpcHandlerManager.registerHandler<MachineCreateDirectoryRequest, MachineCreateDirectoryResponse>(RPC_METHODS.CreateMachineDirectory, async (params) => {
+            const rawPath = typeof params?.path === 'string' ? params.path.trim() : ''
+            if (!rawPath) {
+                return { success: false, error: 'Path is required' }
+            }
+
+            const targetPath = await this.pathPolicy.resolveForCheck(rawPath)
+            if (!this.pathPolicy.isWithinBrowseRoots(targetPath)) {
+                return { success: false, error: 'Path is outside workspace roots' }
+            }
+
+            try {
+                await mkdir(targetPath, { recursive: true })
+                return { success: true, path: targetPath }
+            } catch (error) {
+                return { success: false, error: error instanceof Error ? error.message : 'Failed to create directory' }
             }
         })
 

@@ -1,8 +1,8 @@
 import { createContext, useEffect, useState, useCallback, type ReactNode } from 'react'
 import { getTelegramWebApp, isTelegramEnvironment } from '@/hooks/useTelegram'
-import { en, zhCN, ru, ja } from './locales'
+import { en, zhCN, zhTW, ru, ja } from './locales'
 
-export type Locale = 'en' | 'zh-CN' | 'ru' | 'ja'
+export type Locale = 'en' | 'zh-CN' | 'zh-TW' | 'ru' | 'ja'
 
 export type Translations = Record<string, string>
 
@@ -14,10 +14,10 @@ export type I18nContextValue = {
 
 export const I18nContext = createContext<I18nContextValue | null>(null)
 
-const locales: Record<Locale, Translations> = { en, 'zh-CN': zhCN, ru, ja }
+const locales: Record<Locale, Translations> = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ru, ja }
 
 /**
- * Map a BCP-47-ish language tag (`ru`, `ru-RU`, `zh-Hans`, `en-US`) onto a
+ * Map a BCP-47-ish language tag (`ru`, `ru-RU`, `zh-Hans`, `zh-Hant`, `zh-TW`, `en-US`) onto a
  * supported locale. Returns null for anything we do not ship.
  */
 export function normalizeLocaleTag(tag: string | null | undefined): Locale | null {
@@ -26,7 +26,21 @@ export function normalizeLocaleTag(tag: string | null | undefined): Locale | nul
   if (!lower) return null
   if (lower === 'ru' || lower.startsWith('ru-')) return 'ru'
   if (lower === 'ja' || lower.startsWith('ja-')) return 'ja'
-  if (lower === 'zh' || lower.startsWith('zh-')) return 'zh-CN'
+  if (lower === 'zh' || lower.startsWith('zh-')) {
+    if (
+      lower === 'zh-tw' ||
+      lower.startsWith('zh-tw-') ||
+      lower === 'zh-hk' ||
+      lower.startsWith('zh-hk-') ||
+      lower === 'zh-mo' ||
+      lower.startsWith('zh-mo-') ||
+      lower === 'zh-hant' ||
+      lower.startsWith('zh-hant-')
+    ) {
+      return 'zh-TW'
+    }
+    return 'zh-CN'
+  }
   if (lower === 'en' || lower.startsWith('en-')) return 'en'
   return null
 }

@@ -35,11 +35,24 @@ describe('normalizeLocaleTag', () => {
         expect(normalizeLocaleTag('ru_RU')).toBe('ru')
     })
 
-    it('maps Chinese tags to the simplified locale we ship', () => {
+    it('maps Simplified Chinese tags to zh-CN', () => {
         expect(normalizeLocaleTag('zh')).toBe('zh-CN')
         expect(normalizeLocaleTag('zh-Hans')).toBe('zh-CN')
+        expect(normalizeLocaleTag('zh-Hans-CN')).toBe('zh-CN')
         expect(normalizeLocaleTag('zh-CN')).toBe('zh-CN')
         expect(normalizeLocaleTag('zh_CN')).toBe('zh-CN')
+        expect(normalizeLocaleTag('zh-SG')).toBe('zh-CN')
+    })
+
+    it('maps Traditional Chinese tags to zh-TW', () => {
+        expect(normalizeLocaleTag('zh-TW')).toBe('zh-TW')
+        expect(normalizeLocaleTag('zh_TW')).toBe('zh-TW')
+        expect(normalizeLocaleTag('zh-tw')).toBe('zh-TW')
+        expect(normalizeLocaleTag('zh-HK')).toBe('zh-TW')
+        expect(normalizeLocaleTag('zh-MO')).toBe('zh-TW')
+        expect(normalizeLocaleTag('zh-Hant')).toBe('zh-TW')
+        expect(normalizeLocaleTag('zh-Hant-TW')).toBe('zh-TW')
+        expect(normalizeLocaleTag('zh-Hant-HK')).toBe('zh-TW')
     })
 
     it('maps English tags', () => {
@@ -73,6 +86,15 @@ describe('detectInitialLocale', () => {
         setTelegramLanguage('zh-hans')
 
         expect(detectInitialLocale()).toBe('zh-CN')
+    })
+
+    it('normalizes Traditional Chinese Telegram and browser tags to zh-TW', () => {
+        setTelegramLanguage('zh-Hant')
+        expect(detectInitialLocale()).toBe('zh-TW')
+
+        setTelegramLanguage(undefined)
+        vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-TW')
+        expect(detectInitialLocale()).toBe('zh-TW')
     })
 
     it('falls back to the browser language', () => {
