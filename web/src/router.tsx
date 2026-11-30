@@ -31,6 +31,8 @@ import { useAppContext } from '@/lib/app-context'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
+import { getAutoPermissionModeForFlavor } from '@/lib/autoPermissionMode'
+import { getPermissionModesForFlavor } from '@hapi/protocol'
 import {
     SESSION_FILES_PANEL_RESIZE,
     SessionFilesPanelProvider,
@@ -288,6 +290,41 @@ function SessionsPage() {
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
     }, [navigate])
+    // Session list "+ Create new session": spawn straight away in the group's
+    // folder with the hub's default agent in its Auto permission mode (other
+    // options stay at their defaults), then open the new session.
+    const queryClient = useQueryClient()
+    const handleQuickCreateInDirectory = useCallback(async (args: { machineId: string | null; directory: string }) => {
+        if (!api || !args.machineId) {
+            handleNewSessionInDirectory(args)
+            return
+        }
+        const settings = await queryClient.fetchQuery({
+            queryKey: queryKeys.hubSettings,
+            queryFn: async () => api.getHubSettings(),
+            staleTime: 30_000,
+        })
+        const agent = settings.peerSpawnDefaults.agent
+        const launchModes = getPermissionModesForFlavor(agent)
+        const permissionMode = getAutoPermissionModeForFlavor(agent)
+            ?? (launchModes.includes('default') ? 'default' : undefined)
+        const result = await api.spawnSession(
+            args.machineId,
+            args.directory,
+            agent,
+            undefined, undefined, undefined, undefined, undefined, undefined,
+            permissionMode
+        )
+        if (result.type !== 'success') {
+            throw new Error(result.message)
+        }
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+        navigate({
+            to: '/sessions/$sessionId',
+            params: { sessionId: result.sessionId },
+            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+        })
+    }, [api, handleNewSessionInDirectory, navigate, queryClient])
     const showSidebar = useCallback(() => {
         if (!sidebarHidden) return
         setIsSidebarVisible(true)
@@ -325,6 +362,7 @@ function SessionsPage() {
                             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
                         })}
                         onNewSessionInDirectory={handleNewSessionInDirectory}
+                        onQuickCreateInDirectory={handleQuickCreateInDirectory}
                         onBrowse={canBrowse ? () => navigate({ to: '/browse' }) : undefined}
                         onRefresh={handleRefresh}
                         isLoading={isLoading}
