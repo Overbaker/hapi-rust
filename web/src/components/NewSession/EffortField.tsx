@@ -6,6 +6,8 @@ import { SelectControl } from '@/components/ui/select-control'
 import type { AgentType, CodexReasoningEffort, LaunchEffort } from './types'
 import { CLAUDE_EFFORT_OPTIONS, CODEX_REASONING_EFFORT_OPTIONS, GROK_EFFORT_OPTIONS } from './types'
 
+const standardEfforts = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+
 export type EffortFieldProps = {
     agent: AgentType
     /** Launch-effort state (Claude / Grok / Pi). */
@@ -95,6 +97,14 @@ export function EffortField(props: EffortFieldProps) {
 
     const value = isReasoningEffort ? props.reasoningEffort : props.effort
     const onChange = isReasoningEffort ? props.onReasoningEffortChange : props.onEffortChange
+    function displayLabel(option: { value: string; label: string }) {
+        if (option.value === 'auto' || option.value === 'default') return t('newSession.model.default')
+        // Runners can supply a descriptive name or a custom level for a model.
+        if (standardEfforts.has(option.value) && option.label.toLowerCase() === option.value) {
+            return t(`newSession.effort.${option.value}`)
+        }
+        return option.label
+    }
 
     return (
         <div className="flex flex-col gap-1.5 px-3 py-3">
@@ -103,6 +113,7 @@ export function EffortField(props: EffortFieldProps) {
                 <span className="font-normal">({t('newSession.model.optional')})</span>
             </label>
             <SelectControl
+                aria-label={t('newSession.effort')}
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
                 disabled={props.isDisabled}
@@ -110,7 +121,7 @@ export function EffortField(props: EffortFieldProps) {
             >
                 {options.map((option) => (
                     <option key={option.value} value={option.value}>
-                        {option.label}
+                        {displayLabel(option)}
                     </option>
                 ))}
             </SelectControl>

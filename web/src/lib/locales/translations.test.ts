@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { PERMISSION_MODES } from '@hapi/protocol/modes'
 import { en, ja, ru, zhCN, zhTW } from '@/lib/locales'
 
 const SHIPPED_LOCALES = [
@@ -44,12 +45,17 @@ const NEW_SESSION_KEYS = [
     'newSession.noFolderSelected',
     'newSession.pastePath',
     'newSession.searchingPaths',
-    'newSession.matchingPaths',
-    'newSession.currentDirectoryFolders',
+    'newSession.startInFolder',
+    'newSession.runnerLastError',
+    'newSession.pathIsFile',
+    'newSession.enterFullMachinePath',
+    'newSession.machineUnavailable',
 ] as const
 
 describe('localized strings', () => {
     it.each([
+    'newSession.matchingPaths',
+    'newSession.currentDirectoryFolders',
         'tool.waitingForReply',
         'session.item.hibernated',
         'session.hibernated.hint',
@@ -64,11 +70,24 @@ describe('localized strings', () => {
         }
     })
 
+    it('localizes the built-in task settings', () => {
+        const keys = [
+            ...PERMISSION_MODES.map(mode => `newSession.permissionMode.${mode}`),
+            ...Object.keys(en).filter(key => key.startsWith('newSession.effort.') || key.startsWith('newSession.mode.'))
+        ]
+        for (const [locale, dict] of [['en', en], ...SHIPPED_LOCALES] as const) {
+            for (const key of keys) {
+                expect((dict as Record<string, string>)[key]?.trim(), `${locale} should translate ${key}`).toBeTruthy()
+            }
+        }
+    })
+
     it.each(NEW_SESSION_KEYS)('localizes new session key %s in every shipped locale', (key) => {
         expect(en[key], 'en should define the key').toBeTruthy()
         for (const [locale, dict] of SHIPPED_LOCALES) {
             expect(dict[key], `${locale} should define the key`).toBeTruthy()
             expect(dict[key], `${locale} should not ship the English copy`).not.toBe(en[key])
+            expect(dict[key].match(/\{\w+\}/g)?.sort()).toEqual(en[key].match(/\{\w+\}/g)?.sort())
         }
     })
 
