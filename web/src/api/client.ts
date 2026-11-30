@@ -51,6 +51,11 @@ import type {
     SessionContentSearchResponse
 } from '@/types/api'
 import type {
+    AppBridgeApp,
+    AppBridgeOverview,
+    AppBridgeSessionTargetsResponse
+} from '@hapi/protocol/appBridge'
+import type {
     AgyModelsResponse,
     AgentAvailabilityResponse,
     AgentQuotasResponse,
@@ -246,6 +251,8 @@ export function apiErrorMessage(error: unknown, fallback: string): string {
     }
     return parseErrorDisplay(error.body ?? '') ?? error.code?.trim() ?? fallback
 }
+
+export type AppBridgePairResult = { ok: true; app: AppBridgeApp; machineName: string }
 
 export class ApiError extends Error {
     status: number
@@ -1322,6 +1329,42 @@ export class ApiClient {
 
     async getSqliteStorageUsage(): Promise<SqliteStorageUsageResponse> {
         return await this.request<SqliteStorageUsageResponse>('/api/storage/sqlite')
+    }
+
+    async getAppBridgeOverview(): Promise<AppBridgeOverview> {
+        return await this.request<AppBridgeOverview>('/api/app-bridges')
+    }
+
+    /** Binds a pairing code to this account; the plugin panel must still confirm. */
+    async pairAppBridge(code: string, label: string): Promise<AppBridgePairResult> {
+        return await this.request<AppBridgePairResult>('/api/app-bridges/pair', {
+            method: 'POST',
+            body: JSON.stringify({ code, label })
+        })
+    }
+
+    async revokeAppBridge(tokenId: string): Promise<void> {
+        await this.request(`/api/app-bridges/${encodeURIComponent(tokenId)}`, { method: 'DELETE' })
+    }
+
+    async updateAppBridgeSettings(app: AppBridgeApp, writeEnabled: boolean): Promise<AppBridgeOverview> {
+        return await this.request<AppBridgeOverview>('/api/app-bridges/settings', {
+            method: 'PUT',
+            body: JSON.stringify({ app, writeEnabled })
+        })
+    }
+
+    async getSessionAppTargets(sessionId: string): Promise<AppBridgeSessionTargetsResponse> {
+        return await this.request<AppBridgeSessionTargetsResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/app-targets`
+        )
+    }
+
+    async setSessionAppTargets(sessionId: string, endpointIds: string[]): Promise<AppBridgeSessionTargetsResponse> {
+        return await this.request<AppBridgeSessionTargetsResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/app-targets`,
+            { method: 'PUT', body: JSON.stringify({ endpointIds }) }
+        )
     }
 
     async getHubSettings(): Promise<HubSettingsResponse> {

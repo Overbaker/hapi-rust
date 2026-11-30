@@ -56,3 +56,4 @@ export type {
 export type * from './types'
 
 export * from './passkey'
+export * from './appBridge'

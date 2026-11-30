@@ -28,6 +28,7 @@ import { fetchGithubPrAwarenessEnabled } from "@/api/fetchGithubPrAwareness";
 import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { forwardPeerReply } from "@/modules/pingPeer/pingPeer";
 import { PEER_TOOL_DEFINITIONS, createPeerToolHandlers } from "@/modules/pingPeer/peerToolDefinitions";
+import { APP_TOOL_DEFINITIONS, APP_TOOL_NAMES, createAppToolHandlers } from "@/modules/appBridge/appTools";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
 import {
     SESSION_JOB_TOOL_DESCRIPTION,
@@ -48,6 +49,9 @@ export type HapiMcpToolName =
     | 'inspect_peer'
     | 'spawn_peer'
     | 'session_job'
+    | 'app_list'
+    | 'app_tools'
+    | 'app_call'
     | 'skill_lookup';
 
 type StartHappyServerOptions = {
@@ -113,7 +117,9 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'display_video',
     'ping_peer',
     'inspect_peer',
-    'spawn_peer'
+    'spawn_peer',
+    // Drives a desktop app on the user's workstation; listing stays pre-approved.
+    'app_call'
 ]);
 
 /**
@@ -492,6 +498,11 @@ function createHapiMcpServer(
         };
     });
 
+    const appToolHandlers = createAppToolHandlers(client.sessionId);
+    for (const name of APP_TOOL_NAMES) {
+        registerTool(name, APP_TOOL_DEFINITIONS[name], appToolHandlers[name]);
+    }
+
     if (!peerToolsDisabled) {
         const peerToolHandlers = createPeerToolHandlers({
             callerSessionId: client.sessionId,
@@ -605,6 +616,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         }
     }
     if (includeTool(SESSION_JOB_TOOL_NAME)) toolNames.push(SESSION_JOB_TOOL_NAME);
+    for (const name of APP_TOOL_NAMES) {
+        if (includeTool(name)) toolNames.push(name);
+    }
     if (options.skillLookup && includeTool('skill_lookup')) toolNames.push('skill_lookup');
     if (toolNames.length === 0) {
         throw new Error('startHappyServer requires at least one enabled tool');

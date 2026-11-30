@@ -138,6 +138,13 @@ export async function buildHapiMcpBridge(
     tools.session_job = {
         approval_mode: 'approve'
     };
+    // Desktop app bridge: discovery is harmless; app_call drives the user's
+    // Rhino/Revit and goes through the normal permission flow.
+    for (const [name, approval_mode] of [['app_list', 'approve'], ['app_tools', 'approve'], ['app_call', 'prompt']] as const) {
+        if (happyServer.toolNames.includes(name)) {
+            tools[name] = { approval_mode };
+        }
+    }
     // ping_peer / inspect_peer / spawn_peer are registered on the HTTP MCP
     // server / stdio bridge, but are not auto-approved: they target another
     // session (resume + inject, read peer histories, or create + inject).

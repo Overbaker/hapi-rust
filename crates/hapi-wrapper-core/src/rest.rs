@@ -197,6 +197,17 @@ impl Rest {
         .await
     }
 
+    /// Desktop app bridge routes under `/cli/sessions/:id/apps`. GET without a
+    /// body, POST with one; `seconds` must cover a call that waits on the user.
+    pub(crate) async fn app_bridge(
+        &self,
+        path: &str,
+        body: Option<Value>,
+        seconds: u64,
+    ) -> io::Result<Value> {
+        self.hub(path, body, seconds).await
+    }
+
     pub async fn machine(&self, id: &str, metadata: Value) -> io::Result<Value> {
         let v = self
             .hub(

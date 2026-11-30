@@ -129,6 +129,7 @@ fn fits(v: &Value, s: &Value) -> bool {
                 && len <= s["maxLength"].as_u64().unwrap_or(u64::MAX)
         }),
         Some("boolean") => v.is_boolean(),
+        Some("object") => v.is_object(),
         Some("null") => v.is_null(),
         _ => false,
     }
@@ -207,6 +208,9 @@ impl Tools for HapiTools {
                         .unwrap_or_else(|e| result(Err(e.to_string())))
                 }
                 "session_job" => super::job::call(&client.rest, &client.id, &args).await,
+                "app_list" | "app_tools" | "app_call" => {
+                    return super::app::call(&client.rest, &client.id, &name, &args).await
+                }
                 link_pr::NAME => {
                     link_pr::call(&client.rest, &client.id, &args, &self.options.github_hosts)
                         .await

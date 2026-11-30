@@ -33,6 +33,7 @@ import { SESSION_NAME_MAX_LENGTH } from '@hapi/protocol';
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
+import { APP_TOOL_DEFINITIONS, APP_TOOL_NAMES } from '@/modules/appBridge/appTools';
 import {
   SESSION_JOB_TOOL_DESCRIPTION,
   SESSION_JOB_TOOL_NAME,
@@ -50,6 +51,7 @@ const DEFAULT_TOOL_NAMES = [
   'inspect_peer',
   'spawn_peer',
   SESSION_JOB_TOOL_NAME,
+  ...APP_TOOL_NAMES,
 ];
 
 function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string> } {
@@ -325,6 +327,26 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
                   text: `Failed to run session_job: ${error instanceof Error ? error.message : String(error)}`,
                 },
               ],
+              isError: true,
+            };
+          }
+        }
+      );
+    }
+
+    for (const name of APP_TOOL_NAMES) {
+      if (!toolNames.has(name)) continue;
+      server.registerTool<any, any>(
+        name,
+        APP_TOOL_DEFINITIONS[name],
+        async (args: Record<string, unknown>) => {
+          try {
+            const client = await ensureHttpClient();
+            // A call can wait on the user approving the session inside the app.
+            return await client.callTool({ name, arguments: args }, undefined, { timeout: 660_000 }) as any;
+          } catch (error) {
+            return {
+              content: [{ type: 'text' as const, text: `Failed to run ${name}: ${error instanceof Error ? error.message : String(error)}` }],
               isError: true,
             };
           }

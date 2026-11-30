@@ -33,7 +33,8 @@
         "./usage": "./src/usage.ts",
         "./usageQuery": "./src/usageQuery.ts",
         "./settingsFileLock": "./src/settingsFileLock.ts",
-        "./agentCliSpawnLease": "./src/agentCliSpawnLease.ts"
+        "./agentCliSpawnLease": "./src/agentCliSpawnLease.ts",
+        "./appBridge": "./src/appBridge/index.ts"
     },
     "sideEffects": false,
     "scripts": {
