@@ -128,6 +128,9 @@ describe('startHappyServer skill_lookup', () => {
         const tools = await mcp.listTools()
 
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+            'app_call',
+            'app_list',
+            'app_tools',
             'change_title',
             'display_image',
             'display_media',
@@ -499,8 +502,14 @@ describe('startHappyServer skill_lookup', () => {
             'inspect_peer',
             'spawn_peer',
             'session_job',
+            'app_list',
+            'app_tools',
+            'app_call',
         ])
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+            'app_call',
+            'app_list',
+            'app_tools',
             'display_image',
             'display_media',
             'display_video',
@@ -1113,6 +1122,11 @@ describe('toClaudeAllowedHapiMcpTools', () => {
         ])
         expect(toClaudeAllowedHapiMcpTools(['display_video'])).not.toContain('mcp__hapi__display_video')
         expect(toClaudeAllowedHapiMcpTools(['display_media'])).not.toContain('mcp__hapi__display_media')
+        // Desktop app discovery is pre-approved; driving the app still prompts.
+        expect(toClaudeAllowedHapiMcpTools(['app_list', 'app_tools', 'app_call'])).toEqual([
+            'mcp__hapi__app_list',
+            'mcp__hapi__app_tools'
+        ])
     })
 })
 
@@ -1224,6 +1238,9 @@ describe('startHappyServer peer tools kill switch', () => {
             'display_video',
             'display_media',
             'session_job',
+            'app_list',
+            'app_tools',
+            'app_call',
         ])
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)

@@ -1,3 +1,4 @@
+mod app;
 pub mod http;
 mod job;
 mod link_pr;

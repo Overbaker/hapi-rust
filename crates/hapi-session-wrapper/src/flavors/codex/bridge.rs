@@ -88,6 +88,9 @@ pub async fn start(
         "inspect_peer",
         "spawn_peer",
         "session_job",
+        "app_list",
+        "app_tools",
+        "app_call",
         "skill_lookup",
     ]
     .into_iter()
@@ -102,6 +105,9 @@ pub async fn start(
         ("link_pr", "prompt"),
         ("list_peers", "approve"),
         ("session_job", "approve"),
+        ("app_list", "approve"),
+        ("app_tools", "approve"),
+        ("app_call", "prompt"),
         ("skill_lookup", "approve"),
     ] {
         if names.contains(&name) {
