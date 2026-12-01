@@ -251,6 +251,21 @@ describe('ApiClient error mapping', () => {
         expect(fetchMock.mock.calls[1][0]).toContain('/api/machines/machine-1/agy-models?refresh=true')
     })
 
+    it.each([true, undefined])('passes the directory listing signal with includeHidden %s', async (includeHidden) => {
+        const { signal } = new AbortController()
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ success: true, entries: [] })))
+
+        const api = new ApiClient('test-token')
+        await expect(api.listMachineDirectory('machine /?#', '/workspace', { includeHidden, signal }))
+            .resolves.toEqual({ success: true, entries: [] })
+
+        const [url, init] = fetchMock.mock.calls[0] ?? []
+        expect(url).toBe('/api/machines/machine%20%2F%3F%23/list-directory')
+        expect(init.method).toBe('POST')
+        expect(JSON.parse(init.body)).toEqual({ path: '/workspace', includeHidden: includeHidden ?? false })
+        expect(init.signal).toBe(signal)
+    })
+
     it('creates a directory on a machine via POST /api/machines/:id/create-directory', async () => {
         fetchMock
             .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, path: '/workspace/new-dir' }), { status: 200 }))

@@ -29,6 +29,7 @@
         "@tanstack/react-query": "^5.90.12",
         "@tanstack/react-query-devtools": "^5.91.1",
         "@tanstack/react-router": "^1.170.8",
+        "@tanstack/react-virtual": "^3.14.30",
         "@tanstack/router-core": "^1.171.6",
         "@xterm/addon-canvas": "^0.7.0",
         "@xterm/addon-fit": "^0.11.0",

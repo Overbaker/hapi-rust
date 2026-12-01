@@ -135,16 +135,26 @@ The Hub persists and enforces the lock across clients, restarts, and resume.
 
 ### New session (`src/components/NewSession/`)
 
-Start with a recent project, or choose a folder on a connected machine. A recent
-project starts a task in one click. Enter sends the prompt when the chat opens.
-Select Start with an empty prompt to open a blank chat.
+The page asks one question: which folder to work in. A folder browser fills the
+page and opens in the project you used last on that machine (or your home folder
+or workspace root). Click a folder to choose it, double-click or press Enter to
+open it, and use the path bar to jump to a parent, paste a path, or search. It
+accepts quoted Windows paths, drive paths with either separator, and `~` for the
+runner's home directory. The sidebar lists computers, recent projects and places,
+and you can create a folder in place. Expand gives the browser more room; on
+phones it fills the screen.
 
-The folder picker searches recent paths and folders on the selected machine.
-It accepts quoted Windows paths, drive paths with either separator, and `~` for
-the runner's home directory. You can also browse or create a folder in place.
+When the chosen folder is the root of a Git repository, a gray hint offers a
+separate folder. Open it to name a Git worktree; the page shows where the folder
+and branch are expected to be. Leave it closed to work in the folder itself.
 
-The agent and model share one control. Open Advanced settings to adjust reasoning
-effort or permissions, choose a Git worktree, or import the selected agent's local history.
+Below the browser, one row summarizes the launch defaults: the agent and model,
+then reasoning and permissions. "Same as last time" shows until you change any
+of them. The summary chip opens Advanced settings, which also imports the
+selected agent's local history.
+
+Start (or Enter with nothing focused, or Ctrl/⌘+Enter anywhere on the page)
+opens a blank chat in the chosen folder. Describe the task in the chat composer.
 
 ### First-User-Experience (FUE)
 
