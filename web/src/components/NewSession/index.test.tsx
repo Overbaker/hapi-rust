@@ -3703,6 +3703,8 @@ describe('NewSession folder-first launch', () => {
         act(() => mocks.browserProps!.onTargetChange(null, { machineId: 'machine-1', path: '/srv/atlas' }))
         expect(screen.getByTestId('create')).toBeDisabled()
         pickTarget('/srv/atlas', null)
+        // Git status still pending: Start must not launch in the original checkout.
+        expect(screen.getByTestId('create')).toBeDisabled()
         pickTarget('/srv/atlas', true)
         expect(screen.getByTestId('separate-folder')).toHaveAttribute('data-expanded', 'true')
         expect(screen.getByTestId('separate-folder-name')).toHaveValue('Hero Layout')
