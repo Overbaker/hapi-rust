@@ -871,14 +871,24 @@ export function NewSession(props: {
     // Worktree mode applies only while the option is visible and open, so a
     // restored draft can never launch a worktree on a non-Git target.
     const sessionType: SessionType = separateFolderVisible && requestedSessionType === 'worktree' ? 'worktree' : 'simple'
-    const wasSeparateFolderVisibleRef = useRef(separateFolderVisible)
+    // A requested separate folder belongs to the repository it was opened for.
+    // While a listing or Git status is pending (no committed target, unknown
+    // Git flag, Cursor's .git check in flight) the choice is kept; Start is
+    // disabled then anyway. It is cleared once a different target or a
+    // definitive ineligible result is confirmed.
+    const separateFolderKeyRef = useRef<string | null>(null)
+    const separateFolderPending = !browserTargetCommitted
+        || browserTarget?.isGitRepo === null
+        || (agent === 'cursor' && separateFolderEligible && cursorGitDirectory === null)
     useEffect(() => {
-        if (wasSeparateFolderVisibleRef.current && !separateFolderVisible) {
+        if (separateFolderPending) return
+        const previous = separateFolderKeyRef.current
+        if (previous !== null && (previous !== browserTargetKey || !separateFolderVisible)) {
             setSessionType('simple')
             setWorktreeName('')
         }
-        wasSeparateFolderVisibleRef.current = separateFolderVisible
-    }, [separateFolderVisible])
+        separateFolderKeyRef.current = separateFolderVisible ? browserTargetKey : null
+    }, [browserTargetKey, separateFolderPending, separateFolderVisible])
     const opencodeModelNeedsValidation = Boolean(opencodeSelectedModel && opencodeSelectedModel !== 'auto')
     const opencodeDiscoveryEnabled = (agentPopoverOpen || advancedPopoverOpen
         || opencodeModelNeedsValidation || modelReasoningEffort !== 'default')
@@ -2109,8 +2119,14 @@ export function NewSession(props: {
 
     function hasFreshListing(target: ProjectFolder): boolean {
         const now = Date.now()
-        if (browserTarget && now - browserTarget.confirmedAt < DIRECTORY_STALE_MS) return true
         const pathKey = directoryCacheKey(target.path, machinePlatform)
+        // A failed listing of the folder itself (e.g. ENOENT from the prefetch)
+        // beats a recently listed parent row: re-check before the runner would
+        // recreate a moved folder on spawn.
+        const ownListingFailed = [false, true].some((includeHidden) =>
+            queryClient.getQueryState(queryKeys.machineDirectory(target.machineId, pathKey, includeHidden))?.status === 'error')
+        if (ownListingFailed) return false
+        if (browserTarget && now - browserTarget.confirmedAt < DIRECTORY_STALE_MS) return true
         return [false, true].some((includeHidden) => {
             const state = queryClient.getQueryState(queryKeys.machineDirectory(target.machineId, pathKey, includeHidden))
             return state?.status === 'success' && !state.isInvalidated && now - state.dataUpdatedAt < DIRECTORY_STALE_MS

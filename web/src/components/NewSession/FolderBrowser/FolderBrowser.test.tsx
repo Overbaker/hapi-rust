@@ -734,6 +734,14 @@ describe('FolderBrowser', () => {
         expect(api.listMachineDirectory.mock.calls.some(([machineId, path]) => machineId === 'laptop' && path === '/root/missing')).toBe(false)
     })
 
+    it('drops an offline machine\'s route directory when another machine is picked from the fallback', async () => {
+        const api = createApi({ laptop: { '/home/alex': [{ name: 'notes', type: 'directory' }] } })
+        renderBrowser({ api, machines: [linux, laptop], machineId: 'offline', routeDirectory: '/home/alex/shared' })
+        fireEvent.change(screen.getByTestId('folder-browser-machine-fallback'), { target: { value: 'laptop' } })
+        await findRow('/home/alex/notes')
+        expect(api.listMachineDirectory.mock.calls.some(([machineId, path]) => machineId === 'laptop' && path === '/home/alex/shared')).toBe(false)
+    })
+
     it('treats a returning external target as a change after git status updates and a move Home', async () => {
         let finishParent!: (result: MachineListDirectoryResponse) => void
         const onTargetChange = vi.fn()
