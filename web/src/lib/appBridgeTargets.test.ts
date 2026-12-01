@@ -70,6 +70,12 @@ describe('shouldShowAppTargetSelector', () => {
         expect(shouldShowAppTargetSelector({ endpointIds: [], endpoints: [] })).toBe(false)
     })
 
+    it('hides the control for a response without the target arrays', () => {
+        const malformed = { success: true } as unknown as { endpointIds: string[]; endpoints: unknown[] }
+        expect(shouldShowAppTargetSelector(malformed)).toBe(false)
+        expect(shouldShowAppTargetSelector({ endpointIds: ['a'] } as unknown as { endpointIds: string[]; endpoints: unknown[] })).toBe(false)
+    })
+
     it('shows it for a connected endpoint or an existing (even offline) target', () => {
         expect(shouldShowAppTargetSelector({ endpointIds: [], endpoints: [endpoint('a')] })).toBe(true)
         expect(shouldShowAppTargetSelector({ endpointIds: ['gone'], endpoints: [] })).toBe(true)

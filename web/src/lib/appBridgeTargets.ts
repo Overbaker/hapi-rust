@@ -59,9 +59,14 @@ export function summarizeAppTargets(
     return { kind: 'selected', primary, extraCount: endpointIds.length - 1 }
 }
 
-/** Users who never connected an app and never picked a target see no control. */
+/**
+ * Users who never connected an app and never picked a target see no control.
+ * A response without both arrays (an older hub, a proxy error page) hides the
+ * control instead of throwing inside the session header.
+ */
 export function shouldShowAppTargetSelector(
     data: { endpointIds: readonly string[]; endpoints: readonly unknown[] } | null | undefined
 ): boolean {
-    return Boolean(data && (data.endpoints.length > 0 || data.endpointIds.length > 0))
+    if (!data || !Array.isArray(data.endpointIds) || !Array.isArray(data.endpoints)) return false
+    return data.endpoints.length > 0 || data.endpointIds.length > 0
 }
