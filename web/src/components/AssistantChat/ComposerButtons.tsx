@@ -343,7 +343,7 @@ function AbortIcon(props: { spinning: boolean }) {
     )
 }
 
-function SendIcon() {
+export function SendIcon() {
     return (
         <svg
             xmlns="http://www.w3.org/2000/svg"

@@ -654,7 +654,6 @@ export default {
   'newSession.create': '创建',
   'newSession.creating': '创建中…',
   'newSession.heroTitle': '在哪里开始工作？',
-  'newSession.heroLead': '选择一个项目文件夹。Agent、模型和权限会沿用这个项目上次的设定。',
   'newSession.startHere': '在这里开始',
   'newSession.browser.showSidebar': '显示侧栏',
   'newSession.browser.hideSidebar': '隐藏侧栏',

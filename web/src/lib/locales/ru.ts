@@ -529,7 +529,6 @@ export default {
   'newSession.create': 'Создать',
   'newSession.creating': 'Создание…',
   'newSession.heroTitle': 'Где начнём работу?',
-  'newSession.heroLead': 'Выберите папку проекта. Агент, модель и разрешения будут как в прошлый раз.',
   'newSession.startHere': 'Начать здесь',
   'newSession.browser.showSidebar': 'Показать боковую панель',
   'newSession.browser.hideSidebar': 'Скрыть боковую панель',
