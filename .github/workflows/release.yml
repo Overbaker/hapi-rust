@@ -4,6 +4,8 @@ on:
     push:
         tags:
             - 'v*'
+            # Fork releases (v<version>-rust.N) are built by fork-release.yml.
+            - '!v*-rust.*'
 
 permissions:
     contents: write

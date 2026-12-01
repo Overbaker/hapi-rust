@@ -1,0 +1,218 @@
+name: Fork Release
+
+# Builds every binary of a fork release on GitHub Actions and publishes the
+# assets the hub/runner deploy tooling expects:
+#   hapi-<release_id>-linux-x64.tar.gz / -linux-arm64.tar.gz
+#       node_modules/@twsxtd/hapi-linux-<arch>/bin/{hapi,hapi-session-wrapper}
+#       build.manifest.json
+#   hapi-<release_id>-windows-x64.zip
+#       node_modules/@twsxtd/hapi-win32-x64/bin/{hapi.exe,hapi-session-wrapper.exe}
+#       build.manifest-windows-x64.json
+#   build.manifest.json, build.manifest-windows-x64.json,
+#   sha256sums.txt, sha256sums-windows-x64.txt
+#
+# Release id: <cli version>+next.<YYYYMMDD>.<n>.<sha7>. Push a tag
+# `v<cli version>-rust.<N>` on the commit, or run it by hand with a release id
+# (published as tag `mirror/<release_id>` unless a tag is given).
+
+on:
+    push:
+        tags:
+            - 'v*-rust.*'
+    workflow_dispatch:
+        inputs:
+            release_id:
+                description: 'Release id, e.g. 0.36.7+next.20261201.11.abc1234 (default: <version>+next.<date>.<run>.<sha7>)'
+                required: false
+            tag:
+                description: 'Release tag (default: mirror/<release_id>)'
+                required: false
+
+permissions:
+    contents: write
+
+concurrency:
+    group: fork-release-${{ github.ref }}-${{ inputs.release_id }}
+
+jobs:
+    meta:
+        runs-on: ubuntu-latest
+        outputs:
+            release_id: ${{ steps.id.outputs.release_id }}
+            fork_version: ${{ steps.id.outputs.fork_version }}
+            tag: ${{ steps.id.outputs.tag }}
+        steps:
+            - uses: actions/checkout@v4
+            - id: id
+              env:
+                  INPUT_RELEASE_ID: ${{ inputs.release_id }}
+                  INPUT_TAG: ${{ inputs.tag }}
+              run: |
+                  VERSION="$(node -p "require('./cli/package.json').version")"
+                  SHA7="${GITHUB_SHA::7}"
+                  RELEASE_ID="${INPUT_RELEASE_ID:-$VERSION+next.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER.$SHA7}"
+                  if [[ ! "$RELEASE_ID" =~ ^${VERSION//./\\.}\+next\.[0-9]{8}\.[0-9a-z]+\.[0-9a-f]{7}$ ]]; then
+                      echo "::error::release id $RELEASE_ID must look like $VERSION+next.<YYYYMMDD>.<n>.<sha7>"
+                      exit 1
+                  fi
+                  if [[ "$RELEASE_ID" != *".$SHA7" ]]; then
+                      echo "::error::release id $RELEASE_ID does not end with the built commit $SHA7"
+                      exit 1
+                  fi
+                  if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+                      TAG="$GITHUB_REF_NAME"
+                      if [[ "$TAG" != "v$VERSION-rust."* ]]; then
+                          echo "::error::tag $TAG does not match cli/package.json version $VERSION"
+                          exit 1
+                      fi
+                  else
+                      TAG="${INPUT_TAG:-mirror/$RELEASE_ID}"
+                  fi
+                  {
+                      echo "release_id=$RELEASE_ID"
+                      echo "fork_version=${RELEASE_ID#*+}"
+                      echo "tag=$TAG"
+                  } >> "$GITHUB_OUTPUT"
+                  echo "release $RELEASE_ID as $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+    wrapper:
+        needs: meta
+        strategy:
+            matrix:
+                include:
+                    - { os: windows-latest, arch: windows-x64, bin: hapi-session-wrapper.exe }
+                    - { os: ubuntu-latest, arch: linux-x64, bin: hapi-session-wrapper }
+                    - { os: ubuntu-24.04-arm, arch: linux-arm64, bin: hapi-session-wrapper }
+        runs-on: ${{ matrix.os }}
+        env:
+            HAPI_WRAPPER_GIT_SHA: ${{ github.sha }}
+        steps:
+            - uses: actions/checkout@v4
+            - name: Build
+              shell: bash
+              run: |
+                  cargo build --locked --release -p hapi-session-wrapper
+                  rustc --version > target/release/rustc-version.txt
+            - name: Check version
+              shell: bash
+              run: |
+                  OUT="$(target/release/${{ matrix.bin }} --version)"
+                  echo "$OUT"
+                  [[ "$OUT" == *"$GITHUB_SHA"* ]] || { echo "::error::wrapper does not report $GITHUB_SHA"; exit 1; }
+            - uses: oven-sh/setup-bun@v2
+              if: matrix.arch == 'windows-x64'
+            - name: Exercise release binary with authenticated fake Codex
+              if: matrix.arch == 'windows-x64'
+              shell: bash
+              run: |
+                  bun install --frozen-lockfile
+                  bun crates/hapi-session-wrapper/src/flavors/codex/runtime_hub.ts "$PWD/target/release/hapi-session-wrapper.exe" windows
+              timeout-minutes: 5
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: wrapper-${{ matrix.arch }}
+                  path: |
+                      target/release/${{ matrix.bin }}
+                      target/release/rustc-version.txt
+                  if-no-files-found: error
+
+    hapi:
+        needs: meta
+        runs-on: ubuntu-latest
+        env:
+            HAPI_FORK_VERSION: ${{ needs.meta.outputs.fork_version }}
+        steps:
+            - uses: actions/checkout@v4
+            - uses: oven-sh/setup-bun@v2
+            - run: bun install --frozen-lockfile
+            - run: bun run download:tunwg
+            - run: bun run build:web
+            - run: bun run generate:embedded-web-assets
+              working-directory: hub
+            - name: Build executables
+              working-directory: cli
+              run: |
+                  for target in bun-linux-x64-baseline bun-linux-arm64 bun-windows-x64; do
+                      bun run scripts/build-executable.ts --with-web-assets --target "$target"
+                  done
+                  bun --version > dist-exe/bun-version.txt
+            - run: cli/dist-exe/bun-linux-x64-baseline/hapi --version
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: hapi-executables
+                  path: cli/dist-exe
+                  if-no-files-found: error
+
+    publish:
+        needs: [meta, wrapper, hapi]
+        runs-on: ubuntu-latest
+        env:
+            RELEASE_ID: ${{ needs.meta.outputs.release_id }}
+            TAG: ${{ needs.meta.outputs.tag }}
+            GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/download-artifact@v4
+              with:
+                  path: in
+            - name: Assemble release assets
+              run: |
+                  set -euo pipefail
+                  RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+                  BUN="$(cat in/hapi-executables/bun-version.txt)"
+                  RUSTC="$(cat in/wrapper-linux-x64/rustc-version.txt)"
+                  mkdir -p stage out
+
+                  stage_bin() { # <pkg> <src> <name>
+                      install -D -m 755 "$2" "stage/$1/node_modules/@twsxtd/$1/bin/$3"
+                  }
+                  stage_bin hapi-linux-x64 in/hapi-executables/bun-linux-x64-baseline/hapi hapi
+                  stage_bin hapi-linux-x64 in/wrapper-linux-x64/hapi-session-wrapper hapi-session-wrapper
+                  stage_bin hapi-linux-arm64 in/hapi-executables/bun-linux-arm64/hapi hapi
+                  stage_bin hapi-linux-arm64 in/wrapper-linux-arm64/hapi-session-wrapper hapi-session-wrapper
+                  stage_bin hapi-win32-x64 in/hapi-executables/bun-windows-x64/hapi.exe hapi.exe
+                  stage_bin hapi-win32-x64 in/wrapper-windows-x64/hapi-session-wrapper.exe hapi-session-wrapper.exe
+
+                  entry() { # <pkg> <file> <arch> <built_on> <toolchain>
+                      local path="node_modules/@twsxtd/$1/bin/$2"
+                      jq -n --arg path "$path" --arg sha "$(sha256sum "stage/$1/$path" | cut -d' ' -f1)" \
+                          --arg arch "$3" --arg built_on "$4" --arg toolchain "$5" \
+                          '{path: $path, sha256: $sha, arch: $arch, built_on: $built_on, toolchain: $toolchain}'
+                  }
+                  manifest() { # <out> <entries...>
+                      local out="$1"; shift
+                      printf '%s\n' "$@" | jq -s --arg id "$RELEASE_ID" --arg sha "$GITHUB_SHA" --arg run "$RUN_URL" \
+                          --arg bun "$BUN" --arg rustc "$RUSTC" \
+                          '{release_id: $id, commit_sha: $sha, build_host: "github-actions", build_run: $run,
+                            bun_version: $bun, rustc_version: $rustc, binaries: .}' > "$out"
+                  }
+                  LX="$(entry hapi-linux-x64 hapi x64 "github-actions:$RUN_URL (bun build --compile --target=bun-linux-x64-baseline)" "bun $BUN")"
+                  LXW="$(entry hapi-linux-x64 hapi-session-wrapper x64 "github-actions:$RUN_URL (ubuntu-latest, cargo build --release)" "$RUSTC")"
+                  LA="$(entry hapi-linux-arm64 hapi arm64 "github-actions:$RUN_URL (bun build --compile --target=bun-linux-arm64)" "bun $BUN")"
+                  LAW="$(entry hapi-linux-arm64 hapi-session-wrapper arm64 "github-actions:$RUN_URL (ubuntu-24.04-arm, cargo build --release)" "$RUSTC")"
+                  WX="$(entry hapi-win32-x64 hapi.exe windows-x64 "github-actions:$RUN_URL (bun build --compile --target=bun-windows-x64)" "bun $BUN")"
+                  WXW="$(entry hapi-win32-x64 hapi-session-wrapper.exe windows-x64 "github-actions:$RUN_URL (windows-latest, cargo build --release)" "$RUSTC")"
+                  manifest out/build.manifest.json "$LX" "$LXW" "$LA" "$LAW"
+                  manifest out/build.manifest-windows-x64.json "$WX" "$WXW"
+
+                  for pkg in hapi-linux-x64 hapi-linux-arm64; do
+                      cp out/build.manifest.json "stage/$pkg/"
+                      tar -czf "out/hapi-$RELEASE_ID-${pkg#hapi-}.tar.gz" -C "stage/$pkg" node_modules build.manifest.json
+                  done
+                  cp out/build.manifest-windows-x64.json stage/hapi-win32-x64/
+                  (cd stage/hapi-win32-x64 && zip -qrD "../../out/hapi-$RELEASE_ID-windows-x64.zip" node_modules build.manifest-windows-x64.json)
+
+                  (cd stage/hapi-linux-x64 && sha256sum node_modules/@twsxtd/hapi-linux-x64/bin/*) > out/sha256sums.txt
+                  (cd stage/hapi-linux-arm64 && sha256sum node_modules/@twsxtd/hapi-linux-arm64/bin/*) >> out/sha256sums.txt
+                  (cd out && sha256sum build.manifest.json "hapi-$RELEASE_ID-linux-x64.tar.gz" "hapi-$RELEASE_ID-linux-arm64.tar.gz") >> out/sha256sums.txt
+                  (cd stage/hapi-win32-x64 && sha256sum node_modules/@twsxtd/hapi-win32-x64/bin/*) > out/sha256sums-windows-x64.txt
+                  (cd out && sha256sum build.manifest-windows-x64.json "hapi-$RELEASE_ID-windows-x64.zip") >> out/sha256sums-windows-x64.txt
+                  ls -la out
+            - name: Publish GitHub release
+              run: |
+                  NOTES="Build \`$RELEASE_ID\` of \`$GITHUB_SHA\`, built entirely on GitHub Actions ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+                  if gh release view "$TAG" >/dev/null 2>&1; then
+                      gh release upload "$TAG" out/* --clobber
+                  else
+                      gh release create "$TAG" --target "$GITHUB_SHA" --title "$RELEASE_ID" --notes "$NOTES" out/*
+                  fi
