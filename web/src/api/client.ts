@@ -1366,13 +1366,14 @@ export class ApiClient {
     async listMachineDirectory(
         machineId: string,
         path: string,
-        options?: { includeHidden?: boolean }
+        options?: { includeHidden?: boolean; signal?: AbortSignal }
     ): Promise<MachineListDirectoryResponse> {
         return await this.request<MachineListDirectoryResponse>(
             `/api/machines/${encodeURIComponent(machineId)}/list-directory`,
             {
                 method: 'POST',
-                body: JSON.stringify({ path, includeHidden: options?.includeHidden === true })
+                body: JSON.stringify({ path, includeHidden: options?.includeHidden === true }),
+                signal: options?.signal
             }
         )
     }

@@ -23,12 +23,28 @@ function GearIcon(props: { className?: string }) {
     )
 }
 
+const TRIGGER_BASE = 'relative inline-flex shrink-0 items-center border border-[var(--app-border)] bg-[var(--app-bg)] transition-colors duration-150 ease-out hover:bg-[var(--app-subtle-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50'
+
 export function AdvancedSettingsPopover(props: {
     hasIndicator?: boolean
     disabled?: boolean
+    triggerLabel?: string
     children: ReactNode
 }) {
     const { t } = useTranslation()
+    const chip = Boolean(props.triggerLabel)
+    const adjust = t('newSession.defaults.adjust')
+    const label = !chip
+        ? t('newSession.advancedSettings')
+        : props.triggerLabel === adjust ? adjust : `${props.triggerLabel} – ${adjust}`
+    const indicator = props.hasIndicator ? (
+        <span
+            data-testid="advanced-settings-indicator"
+            className={chip
+                ? 'absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--app-link)] ring-2 ring-[var(--app-bg)]'
+                : 'absolute right-1 top-1 h-2 w-2 rounded-full bg-[var(--app-link)]'}
+        />
+    ) : null
 
     return (
         <Popover.Root>
@@ -36,18 +52,22 @@ export function AdvancedSettingsPopover(props: {
                 <button
                     type="button"
                     data-testid="advanced-settings-trigger"
-                    aria-label={t('newSession.advancedSettings')}
-                    title={t('newSession.advancedSettings')}
+                    aria-label={label}
+                    title={label}
                     disabled={props.disabled}
-                    className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50"
+                    className={chip
+                        ? `${TRIGGER_BASE} h-8 min-w-0 max-w-full gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--app-fg)]`
+                        : `${TRIGGER_BASE} h-9 w-9 justify-center rounded-lg text-[var(--app-hint)] hover:text-[var(--app-fg)]`}
                 >
-                    <GearIcon className="h-3.5 w-3.5" />
-                    {props.hasIndicator ? (
-                        <span
-                            data-testid="advanced-settings-indicator"
-                            className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[var(--app-link)]"
-                        />
-                    ) : null}
+                    {chip ? (
+                        <>
+                            <span className="min-w-0 truncate">{props.triggerLabel}</span>
+                            <GearIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]" />
+                        </>
+                    ) : (
+                        <GearIcon className="h-3.5 w-3.5" />
+                    )}
+                    {indicator}
                 </button>
             </Popover.Trigger>
             <Popover.Portal>

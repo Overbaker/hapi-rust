@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
-import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, MachinePathsExistsResponse } from '@/types/api'
-import { CREATABLE_AGENT_FLAVORS, getFlavorLabel, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
+import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine } from '@/types/api'
+import { CREATABLE_AGENT_FLAVORS, getAgentConfigDescriptor, getFlavorLabel, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
 import { usePlatform } from '@/hooks/usePlatform'
@@ -21,18 +21,16 @@ import { useOpencodeModelVariants } from '@/hooks/queries/useOpencodeModelVarian
 import { useGrokModelsForCwd } from '@/hooks/queries/useGrokModelsForCwd'
 import { useCopilotModelsForCwd } from '@/hooks/queries/useCopilotModelsForCwd'
 import { useKimiModelsForCwd } from '@/hooks/queries/useKimiModelsForCwd'
+import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { usePiModelsForMachine } from '@/hooks/queries/usePiModelsForMachine'
 import { useAgentAvailability } from '@/hooks/queries/useAgentAvailability'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useDirectorySuggestions } from '@/hooks/useDirectorySuggestions'
-import { getRecentProjects, type ProjectFolder } from './recentProjects'
-import { getMachineTitle } from '@/hooks/useMachineLabels'
+import { getProjectAgentFromSessions, getRecentProjects, type ProjectFolder } from './recentProjects'
 import { useRecentPaths } from '@/hooks/useRecentPaths'
 import { useTranslation } from '@/lib/use-translation'
 import { queryKeys } from '@/lib/query-keys'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
-import { saveDraft } from '@/lib/composer-drafts'
-import { getFriendlyFolderName, getParentDisplayPath, machinePathKey, sanitizeUserPathInput } from '@/utils/path'
 import {
     buildNewSessionCursorModelCatalog,
     buildNewSessionCursorPickerState,
@@ -50,12 +48,15 @@ import {
     newSessionDraftMatchesMachine,
     shouldRestoreNewSessionFormDraft
 } from './newSessionFormDraft'
-import { isOpencodeReasoningEffortValid, MODEL_OPTIONS } from './types'
+import { CLAUDE_EFFORT_OPTIONS, isOpencodeReasoningEffortValid, MODEL_OPTIONS } from './types'
 import type { AgentType, LaunchEffort, CodexReasoningEffort, NewSessionServiceTier, SessionType } from './types'
 import { AgentSelector } from './AgentSelector'
 import { AgentModelPopover } from './AgentModelPopover'
 import { AdvancedSettingsPopover } from './AdvancedSettingsPopover'
-import { FolderPickerModal } from './FolderPickerModal'
+import { FolderBrowser, type FolderBrowserTarget } from './FolderBrowser/FolderBrowser'
+import { directoryCacheKey, isWithinWorkspaceRoots } from './FolderBrowser/folderBrowserModel'
+import { useDirectoryListing } from './FolderBrowser/folderBrowserQueries'
+import { isSeparateFolderAvailable, SeparateFolderOption } from './SeparateFolderOption'
 import { CollaborationModeSelector } from './CollaborationModeSelector'
 import { CodexImportActions } from './CodexImportActions'
 import { PiImportActions } from './PiImportActions'
@@ -78,16 +79,18 @@ import {
     loadPreferredAgent,
     loadPreferredLaunchSettings,
     loadPreferredYoloMode,
+    loadProjectAgent,
+    loadSavedPreferredAgent,
     hasSavedPreferredYoloMode,
     resolvePreferredLaunchSettings,
     savePreferredAgent,
     savePreferredLaunchSettings,
     savePreferredYoloMode,
+    saveProjectAgent,
     seedNewSessionFromPeerSpawnDefaults,
     isYoloStylePermissionMode,
 } from './preferences'
 import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
-import { SessionTypeSelector } from './SessionTypeSelector'
 import { PermissionField } from './PermissionField'
 import { Spinner } from '@/components/Spinner'
 import { CodexSessionSyncDialog } from '@/components/CodexSessionSyncDialog'
@@ -101,39 +104,54 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { formatRunnerSpawnError } from '../../utils/formatRunnerSpawnError'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useToast } from '@/lib/toast-context'
+import { getParentDisplayPath } from '@/utils/path'
 
-function FolderIcon(props: { className?: string }) {
-    return (
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-        </svg>
-    )
+const MOBILE_QUERY = '(max-width: 639px)'
+const NO_ROOTS: readonly string[] = []
+const STANDARD_EFFORTS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const LAYOUT_EASE = 'duration-[220ms] ease-[cubic-bezier(.2,.8,.2,1)] motion-reduce:transition-none'
+const OPEN_LAYER_SELECTOR = '[data-radix-popper-content-wrapper], [role="dialog"]'
+
+type VerifiedTarget = { machineId: string; path: string }
+
+const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]'
+const POPOVER_WRAPPER_SELECTOR = '[data-radix-popper-content-wrapper]'
+
+function isInsideBlockingDialog(node: Element | null): boolean {
+    const dialog = node?.closest(DIALOG_SELECTOR)
+    return Boolean(dialog && !dialog.closest(POPOVER_WRAPPER_SELECTOR))
 }
 
-function ChevronDownIcon(props: { className?: string }) {
-    return (
-        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <path d="m6 9 6 6 6-6" />
-        </svg>
-    )
+function isEffortFieldVisible(args: {
+    agent: AgentType
+    launchConfigShown: boolean
+    agyOptions?: readonly unknown[]
+    opencodeVariantOptions?: readonly string[] | null
+    piSelectedModel?: { reasoning?: boolean } | null
+}): boolean {
+    if (!args.launchConfigShown) return false
+    if (!getAgentConfigDescriptor(args.agent).fields.some((field) => field.id === 'effort')) return false
+    if (args.agent === 'agy') return Boolean(args.agyOptions?.length)
+    if (args.agent === 'pi') return args.piSelectedModel?.reasoning !== false
+    if (args.agent === 'opencode') return args.opencodeVariantOptions == null || args.opencodeVariantOptions.length > 0
+    return true
 }
 
-function ArrowUpIcon(props: { className?: string }) {
-    return (
-        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <line x1="12" y1="19" x2="12" y2="5" />
-            <polyline points="5 12 12 5 19 12" />
-        </svg>
-    )
+function subscribeMobile(onChange: () => void) {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
+    const list = window.matchMedia(MOBILE_QUERY)
+    list.addEventListener?.('change', onChange)
+    return () => list.removeEventListener?.('change', onChange)
 }
 
-type PendingLaunch = {
-    target: ProjectFolder
-    phase: 'checking'
-} | {
-    target: ProjectFolder
-    phase: 'validated' | 'ready'
-    validation: MachinePathsExistsResponse
+// View Transitions morph the layout change; CSS transitions are the fallback.
+function layoutTransitionClasses(properties: string): string {
+    const viewTransitions = typeof document !== 'undefined' && 'startViewTransition' in document
+    return viewTransitions ? '' : `${properties} ${LAYOUT_EASE}`
+}
+
+function isMobileViewport(): boolean {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(MOBILE_QUERY).matches
 }
 
 export function NewSession(props: {
@@ -147,8 +165,9 @@ export function NewSession(props: {
     const { haptic } = usePlatform()
     const { t } = useTranslation()
     const { addToast } = useToast()
+    const queryClient = useQueryClient()
     const { spawnSession, isPending, error: spawnError } = useSpawnSession(props.api)
-    const { sessions, refetch: refetchSessions } = useSessions(props.api)
+    const { sessions, isLoading: sessionsLoading, refetch: refetchSessions } = useSessions(props.api)
     const { getRecentPaths, addRecentPath, getLastUsedMachineId, setLastUsedMachineId } = useRecentPaths()
     const hubSettingsQuery = useQuery({
         queryKey: queryKeys.hubSettings,
@@ -161,14 +180,14 @@ export function NewSession(props: {
     // otherwise POST mount defaults (claude + default) before seeding and bypass a
     // restrictive hub config. Errors unlock Create with local/sticky defaults.
     const hubDefaultsPending = hubSettingsQuery.isPending
-    const seededFromHubRef = useRef(false)
-    // Snapshot sticky localStorage keys before the mount effect persists the
-    // agent. Only explicit toggle edits persist a Yolo preference; mounting or
+    const [seededFromHub, setSeededFromHub] = useState(false)
+    const preservedHubSeedRef = useRef<{ machineId: string | null; path: string; agent: AgentType } | null>(null)
+    // Only explicit toggle edits persist a Yolo preference; mounting or
     // seeding hub defaults must not manufacture a legacy migration candidate.
     const [initialStickyPreferences] = useState(() => {
         try {
             return {
-                hasStickyAgent: localStorage.getItem('hapi:newSession:agent') !== null,
+                hasStickyAgent: loadSavedPreferredAgent() !== null,
                 hasStickyYolo: localStorage.getItem('hapi:newSession:yolo') !== null
             }
         } catch {
@@ -186,14 +205,19 @@ export function NewSession(props: {
     const selectedMachine = props.machines.find((machine) => machine.id === requestedMachineId) ?? null
     const machineId = selectedMachine?.id ?? null
     const [directory, setDirectory] = useState(props.initialDirectory ?? '')
-    const [initialPrompt, setInitialPrompt] = useState('')
-    const [folderPicker, setFolderPicker] = useState<{
-        machineId: string | null
-        focusSearch: boolean
-        startOnConfirm: boolean
-    } | null>(null)
-    const [pendingLaunch, setPendingLaunch] = useState<PendingLaunch | null>(null)
+    const [layout, setLayout] = useState<'half' | 'expanded'>('half')
+    const [verifiedTarget, setVerifiedTarget] = useState<VerifiedTarget | null>(null)
+    const [targetGitRoot, setTargetGitRoot] = useState<boolean | null>(null)
+    const [browserTarget, setBrowserTarget] = useState<FolderBrowserTarget | null>(null)
+    const [browserTargetMissing, setBrowserTargetMissing] = useState(false)
+    const browserRecoveryRef = useRef<'interact' | 'report' | null>(null)
+    const lockedReportRef = useRef<FolderBrowserTarget | null>(null)
+    const [launchEditedThisVisit, setLaunchEditedThisVisit] = useState(false)
+    const [importValidationNonce, setImportValidationNonce] = useState(0)
+    const isMobile = useSyncExternalStore(subscribeMobile, isMobileViewport, () => false)
+    const rootRef = useRef<HTMLDivElement>(null)
     const [agent, setAgent] = useState<AgentType>(loadPreferredAgent)
+    const [inferredTarget, setInferredTarget] = useState<FolderBrowserTarget | null>(null)
     // Snapshot a saved HAPI YOLO toggle for bridge flavors (incl. Cursor after
     // native-select move). null = no sticky key; true/false = migrate into native mode.
     const [legacyYoloBridge] = useState(() => {
@@ -220,9 +244,8 @@ export function NewSession(props: {
     const [yoloMode, setYoloMode] = useState(loadPreferredYoloMode)
     const [nativePermissionMode, setNativePermissionMode] = useState<PermissionMode>('default')
     const [grokPermissionMode, setGrokPermissionMode] = useState<PermissionModeOf<typeof Flavors.grok>>('default')
-    const [sessionType, setSessionType] = useState<SessionType>('simple')
+    const [requestedSessionType, setSessionType] = useState<SessionType>('simple')
     const [worktreeName, setWorktreeName] = useState('')
-    const [directoryCreationConfirmed, setDirectoryCreationConfirmed] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [codexImportSessions, setCodexImportSessions] = useState<CodexLocalSessionSummary[]>([])
     const [selectedCodexImportSessionId, setSelectedCodexImportSessionId] = useState<string | null>(null)
@@ -315,9 +338,10 @@ export function NewSession(props: {
         || isImportingCursorSession
         || isBulkImportingCursorSessions
     )
-    const isFormDisabled = isFormBusy || pendingLaunch !== null
+    const isFormDisabled = isFormBusy
     const rememberModelChoice = useCallback((pickedModel: string | null, cursorBase?: string) => {
         editedModelRef.current = true
+        setLaunchEditedThisVisit(true)
         if (!machineId) return
         savePreferredLaunchSettings(machineId, agent, {
             ...loadPreferredLaunchSettings(machineId, agent),
@@ -327,13 +351,15 @@ export function NewSession(props: {
     }, [agent, machineId])
 
     const worktreeInputRef = useRef<HTMLInputElement>(null)
+    const focusWorktreeOnExpandRef = useRef(false)
     const preserveRestoredDraftRef = useRef(false)
 
     useEffect(() => {
-        if (sessionType === 'worktree') {
+        if (requestedSessionType === 'worktree' && focusWorktreeOnExpandRef.current) {
+            focusWorktreeOnExpandRef.current = false
             worktreeInputRef.current?.focus()
         }
-    }, [sessionType])
+    }, [requestedSessionType])
 
     useEffect(() => {
         if (preserveRestoredDraftRef.current) {
@@ -350,10 +376,6 @@ export function NewSession(props: {
             setModel('auto')
             setCursorSelectedBase('auto')
         }
-    }, [agent])
-
-    useEffect(() => {
-        savePreferredAgent(agent)
     }, [agent])
 
     useEffect(() => {
@@ -435,10 +457,10 @@ export function NewSession(props: {
     // Browse-draft restore wins; explicit form edits after seed are not overwritten.
     // A sticky agent must not suppress hub defaults for unset permission/model.
     useEffect(() => {
-        if (seededFromHubRef.current || restoredFromBrowseRef.current || !hubPeerSpawnDefaults) {
+        if (seededFromHub || restoredFromBrowseRef.current || !hubPeerSpawnDefaults) {
             return
         }
-        seededFromHubRef.current = true
+        setSeededFromHub(true)
         const seeded = seedNewSessionFromPeerSpawnDefaults(hubPeerSpawnDefaults)
         const { hasStickyAgent, hasStickyYolo } = initialStickyPreferences
         // If the operator already edited permission/Yolo/model, do not swap the
@@ -449,6 +471,8 @@ export function NewSession(props: {
             && !editedModelRef.current
         if (applyHubAgent) {
             setAgent(seeded.agent)
+        } else if (!hasStickyAgent && !editedAgentRef.current) {
+            preservedHubSeedRef.current = { machineId, path: directory.trim(), agent }
         }
         const targetAgent: AgentType = applyHubAgent ? seeded.agent : agent
         const remappedPermission = resolvePermissionModeForFlavor(
@@ -504,7 +528,7 @@ export function NewSession(props: {
         if (!hasStickyYolo && !editedPermissionRef.current) {
             setYoloMode(isYoloStylePermissionMode(remappedPermission))
         }
-    }, [agent, hubPeerSpawnDefaults, initialStickyPreferences, legacyYoloBridge, machineId])
+    }, [agent, directory, hubPeerSpawnDefaults, initialStickyPreferences, legacyYoloBridge, machineId, seededFromHub])
 
     useEffect(() => {
         if (props.machines.length === 0 || requestedMachineId) return
@@ -514,8 +538,7 @@ export function NewSession(props: {
 
         const next = foundLast ?? props.machines[0]
         setMachineId(next.id)
-        if (!props.initialDirectory) setDirectory(getRecentPaths(next.id)[0] ?? '')
-    }, [props.machines, requestedMachineId, getLastUsedMachineId, getRecentPaths, props.initialDirectory])
+    }, [props.machines, requestedMachineId, getLastUsedMachineId])
 
     const agentAvailability = useAgentAvailability({
         api: props.api,
@@ -777,17 +800,19 @@ export function NewSession(props: {
 
     const trimmedDirectory = directory.trim()
     const allPaths = useDirectorySuggestions(machineId, sessions, recentPaths)
-
-    const defaultPickerMachine = machineId ?? props.machines[0]?.id ?? null
-    const pickerMachineId = folderPicker?.machineId ?? defaultPickerMachine
-    const pickerRecentPaths = useMemo(() => getRecentPaths(pickerMachineId), [getRecentPaths, pickerMachineId])
-    const pickerKnownPaths = useDirectorySuggestions(pickerMachineId, sessions, pickerRecentPaths)
+    const machinePlatform = selectedMachine?.metadata?.platform
+    const isCommittedTarget = (target: { machineId: string; path: string } | null): boolean => target !== null
+        && target.machineId === machineId
+        && directoryCacheKey(target.path, machinePlatform) === directoryCacheKey(trimmedDirectory, machinePlatform)
+    const targetVerified = isCommittedTarget(verifiedTarget)
+    const browserTargetCommitted = isCommittedTarget(browserTarget)
+    const unverifiedDirectory = targetVerified ? '' : trimmedDirectory
     const pathsToCheck = useMemo(
         () => Array.from(new Set([
-            ...(trimmedDirectory ? [trimmedDirectory] : []),
+            ...(unverifiedDirectory ? [unverifiedDirectory] : []),
             ...allPaths
         ])).slice(0, 1000),
-        [allPaths, trimmedDirectory]
+        [allPaths, unverifiedDirectory]
     )
 
     const { pathExistence, outsideWorkspaceRoots, checkPathsExists } = useMachinePathsExists(
@@ -796,34 +821,60 @@ export function NewSession(props: {
         pathsToCheck
     )
 
-    const pendingValidation = pendingLaunch && pendingLaunch.phase !== 'checking'
-        && pendingLaunch.target.machineId === machineId && pendingLaunch.target.path === trimmedDirectory
-        ? pendingLaunch.validation
-        : null
-    const directoryExists = pendingValidation?.exists[trimmedDirectory] ?? pathExistence[trimmedDirectory]
+    const directoryExists = targetVerified ? true : pathExistence[trimmedDirectory]
+    // Per-cwd model probes follow the target only once it stops moving, so
+    // clicking through folders never starts a probe per click.
+    const settledDirectory = useDebouncedValue(trimmedDirectory, 250)
+    const cwdExists = settledDirectory === trimmedDirectory ? directoryExists : undefined
+    const workspaceRoots = selectedMachine?.metadata?.workspaceRoots ?? NO_ROOTS
+    const separateFolderEligible = isSeparateFolderAvailable({
+        isGitRepo: targetVerified ? targetGitRoot : null,
+        agent,
+        targetPath: trimmedDirectory,
+        platform: machinePlatform,
+        workspaceRoots,
+    })
+    const cursorRepoPath = agent === 'cursor' && separateFolderEligible ? trimmedDirectory : null
+    const cursorRepoListing = useDirectoryListing(props.api, machineId, cursorRepoPath, true, machinePlatform)
+    const separateFolderVisible = separateFolderEligible && (agent !== 'cursor' || (
+        !cursorRepoListing.error && cursorRepoListing.freshEntries.some((entry) =>
+            entry.type === 'directory' && (machinePlatform === 'win32' ? entry.name.toLowerCase() : entry.name) === '.git'
+        )
+    ))
+    // Worktree mode applies only while the option is visible and open, so a
+    // restored draft can never launch a worktree on a non-Git target.
+    const sessionType: SessionType = separateFolderVisible && requestedSessionType === 'worktree' ? 'worktree' : 'simple'
+    const wasSeparateFolderVisibleRef = useRef(separateFolderVisible)
+    useEffect(() => {
+        if (wasSeparateFolderVisibleRef.current && !separateFolderVisible) {
+            setSessionType('simple')
+            setWorktreeName('')
+        }
+        wasSeparateFolderVisibleRef.current = separateFolderVisible
+    }, [separateFolderVisible])
     const opencodeModelsState = useOpencodeModelsForCwd({
         api: props.api,
         machineId,
-        cwd: trimmedDirectory,
+        cwd: settledDirectory,
         // Gate on positive existence: typing partial paths must not spawn an
         // expensive `opencode acp` probe for a non-existent cwd while the
         // existence check is in flight.
         enabled: shouldEnableOpencodeModelDiscovery({
             agent,
             machineId,
-            cwd: trimmedDirectory,
-            cwdExists: directoryExists,
+            cwd: settledDirectory,
+            cwdExists,
         })
     })
     const opencodeVariantsState = useOpencodeModelVariants({
         api: props.api,
         machineId,
-        cwd: trimmedDirectory || null,
+        cwd: settledDirectory || null,
         enabled: shouldEnableOpencodeModelDiscovery({
             agent,
             machineId,
-            cwd: trimmedDirectory,
-            cwdExists: directoryExists,
+            cwd: settledDirectory,
+            cwdExists,
         })
     })
     // OpenCode model option values are provider-qualified (`provider/model`),
@@ -851,8 +902,8 @@ export function NewSession(props: {
     const opencodeCatalogPending = agent === 'opencode'
         && trimmedDirectory !== ''
         && (
-            directoryExists === undefined
-            || (directoryExists === true
+            cwdExists === undefined
+            || (cwdExists === true
                 && (opencodeModelsState.isLoading || opencodeVariantsState.isLoading))
         )
 
@@ -872,29 +923,29 @@ export function NewSession(props: {
     const grokModelsState = useGrokModelsForCwd({
         api: props.api,
         machineId,
-        cwd: trimmedDirectory,
+        cwd: settledDirectory,
         enabled: shouldEnableGrokModelDiscovery({
             agent,
             machineId,
-            cwd: trimmedDirectory,
-            cwdExists: directoryExists,
+            cwd: settledDirectory,
+            cwdExists,
         })
     })
     const copilotModelsState = useCopilotModelsForCwd({
         api: props.api,
         machineId,
-        cwd: trimmedDirectory,
-        enabled: agent === 'copilot' && directoryExists === true
+        cwd: settledDirectory,
+        enabled: agent === 'copilot' && cwdExists === true
     })
     const kimiModelsState = useKimiModelsForCwd({
         api: props.api,
         machineId,
-        cwd: trimmedDirectory,
+        cwd: settledDirectory,
         enabled: shouldEnableKimiModelDiscovery({
             agent,
             machineId,
-            cwd: trimmedDirectory,
-            cwdExists: directoryExists,
+            cwd: settledDirectory,
+            cwdExists,
         })
     })
     const kimiModelOptions = useMemo(
@@ -1130,7 +1181,7 @@ export function NewSession(props: {
         // otherwise auto-pick the backend default.
         if (
             agent !== 'opencode'
-            || directoryExists !== true
+            || cwdExists !== true
             || opencodeModelsState.isLoading
             || opencodeModelsState.error
         ) {
@@ -1168,7 +1219,7 @@ export function NewSession(props: {
         setOpencodeSelectedModel(fallback)
     }, [
         agent,
-        directoryExists,
+        cwdExists,
         opencodeModelsState.availableModels,
         opencodeModelsState.currentModelId,
         opencodeModelsState.error,
@@ -1183,7 +1234,7 @@ export function NewSession(props: {
             return
         }
         setOpencodeSelectedModel(undefined)
-    }, [agent, machineId, trimmedDirectory])
+    }, [agent, machineId, settledDirectory])
 
     const usesNativeSelect = usesNativePermissionSelect(agent)
     const usesSharedPermissionMode = usesSharedPermissionModeState(agent)
@@ -1223,18 +1274,8 @@ export function NewSession(props: {
         if (usesSharedPermissionMode) {
             setNativePermissionMode(preferred.permissionMode ?? resolvePermissionModeForFlavor('default', agent))
         }
-        if (agent === 'grok' && !editedPermissionRef.current) {
-            const hubMode = hubPermissionModeRef.current
-            if (
-                hubMode === 'default'
-                || hubMode === 'auto'
-                || hubMode === 'plan'
-                || hubMode === 'bypassPermissions'
-            ) {
-                setGrokPermissionMode(hubMode)
-            } else if (hubMode && isYoloStylePermissionMode(hubMode)) {
-                setGrokPermissionMode('bypassPermissions')
-            }
+        if (agent === 'grok') {
+            setGrokPermissionMode((preferred.permissionMode ?? 'default') as PermissionModeOf<typeof Flavors.grok>)
         }
         // Flavor-specific selectors own the spawn model for OpenCode / AGY.
         // Prefer a concrete saved model, else hub, else native Default (null).
@@ -1270,7 +1311,7 @@ export function NewSession(props: {
     useEffect(() => {
         if (
             agent !== 'grok'
-            || directoryExists !== true
+            || cwdExists !== true
             || grokModelsState.isLoading
             || grokModelsState.error
         ) {
@@ -1290,7 +1331,7 @@ export function NewSession(props: {
         }
     }, [
         agent,
-        directoryExists,
+        cwdExists,
         effort,
         grokEffortOptions,
         grokModelsState.availableModels,
@@ -1301,7 +1342,7 @@ export function NewSession(props: {
     useEffect(() => {
         if (
             agent === 'copilot'
-            && directoryExists === true
+            && cwdExists === true
             && !copilotModelsState.isLoading
             && !copilotModelsState.error
             && model !== 'auto'
@@ -1314,13 +1355,13 @@ export function NewSession(props: {
         copilotModelsState.availableModels,
         copilotModelsState.error,
         copilotModelsState.isLoading,
-        directoryExists,
+        cwdExists,
         model
     ])
     useEffect(() => {
         if (
             agent === 'kimi'
-            && directoryExists === true
+            && cwdExists === true
             && !kimiModelsState.isLoading
             && !kimiModelsState.error
             && model !== 'auto'
@@ -1333,45 +1374,13 @@ export function NewSession(props: {
         kimiModelsState.availableModels,
         kimiModelsState.error,
         kimiModelsState.isLoading,
-        directoryExists,
+        cwdExists,
         model
     ])
 
-    const currentDirectoryExists = trimmedDirectory ? pathExistence[trimmedDirectory] : undefined
     const directoryOutsideWorkspaceRoots = trimmedDirectory
         ? outsideWorkspaceRoots.has(trimmedDirectory)
         : false
-    const needsDirectoryCreationWarning = !directoryOutsideWorkspaceRoots
-        && sessionType === 'simple'
-        && trimmedDirectory !== ''
-        && currentDirectoryExists === false
-    const missingWorktreeDirectory = !directoryOutsideWorkspaceRoots
-        && sessionType === 'worktree'
-        && trimmedDirectory !== ''
-        && currentDirectoryExists === false
-    const directoryStatusMessage = directoryOutsideWorkspaceRoots
-        ? t('newSession.directoryOutsideWorkspaceRoots')
-        : missingWorktreeDirectory
-        ? t('session.directoryMissingWorktree')
-        : needsDirectoryCreationWarning
-            ? (
-                directoryCreationConfirmed
-                    ? t('session.directoryMissingSimpleConfirm')
-                    : t('session.directoryMissingSimple')
-            )
-            : null
-    const directoryStatusTone = directoryOutsideWorkspaceRoots || missingWorktreeDirectory
-        ? 'error'
-        : needsDirectoryCreationWarning
-            ? 'warning'
-            : null
-    const createLabel = needsDirectoryCreationWarning && directoryCreationConfirmed
-        ? t('session.createAndCreateDirectory')
-        : undefined
-
-    useEffect(() => {
-        setDirectoryCreationConfirmed(false)
-    }, [machineId, sessionType, trimmedDirectory])
 
     const handleArchiveCodexImportSession = useCallback(async (session: CodexLocalSessionSummary) => {
         if (!props.api) return
@@ -1909,6 +1918,84 @@ export function NewSession(props: {
         () => cursorImport.sessions.find((session) => session.id === selectedCursorImportSessionId) ?? null,
         [cursorImport.sessions, selectedCursorImportSessionId]
     )
+    const importSelections: Partial<Record<AgentType, {
+        session: CodexLocalSessionSummary | LocalSessionListItem | null
+        machineId: string | null
+    }>> = {
+        codex: { session: selectedCodexImportSession, machineId: codexImportMachineId },
+        pi: { session: selectedPiImportSession, machineId: piImport.machineId },
+        opencode: { session: selectedOpencodeImportSession, machineId: opencodeImport.machineId },
+        claude: { session: selectedClaudeImportSession, machineId: claudeImport.machineId },
+        cursor: { session: selectedCursorImportSession, machineId: cursorImport.machineId }
+    }
+    const selectedImport = importSelections[agent]
+    const hasImportSelection = Boolean(selectedImport?.session)
+    const importPath = selectedImport?.session?.cwd?.trim()
+    const importMachineId = selectedImport?.machineId ?? machineId
+    const importTarget = useMemo(() => {
+        if (!importPath || !machineId || importMachineId !== machineId
+            || !isWithinWorkspaceRoots(importPath, workspaceRoots, machinePlatform)) return null
+        return { machineId, path: importPath }
+    }, [importMachineId, importPath, machineId, machinePlatform, workspaceRoots])
+    const [validatedImportTarget, setValidatedImportTarget] = useState<ProjectFolder | null>(null)
+    const [importValidationError, setImportValidationError] = useState<string | null>(null)
+    useEffect(() => {
+        setValidatedImportTarget(null)
+        setImportValidationError(null)
+        if (!importTarget) return
+
+        let cancelled = false
+        const { path } = importTarget
+        void checkPathsExists([path]).then((result) => {
+            if (!cancelled && result.exists[path] === true && !result.outsideWorkspaceRoots?.includes(path)) {
+                setValidatedImportTarget(importTarget)
+            }
+        }).catch((e: unknown) => {
+            if (!cancelled) setImportValidationError(apiErrorMessage(e, String(e)))
+        })
+        return () => {
+            cancelled = true
+        }
+    }, [checkPathsExists, importTarget, importValidationNonce])
+    const projectInferenceEnabled = !editedAgentRef.current && !preserveRestoredDraftRef.current && !hasImportSelection
+    const projectAgent = useMemo(() => {
+        if (!projectInferenceEnabled || hubDefaultsPending
+            || (hubPeerSpawnDefaults && !seededFromHub && !restoredFromBrowseRef.current)
+            || !machineId || !browserTargetCommitted || !targetVerified || settledDirectory !== trimmedDirectory
+            || availableAgents.length === 0) return null
+
+        const key = directoryCacheKey(trimmedDirectory, machinePlatform)
+        const savedAgent = loadProjectAgent(machineId, key)
+        if (savedAgent && availableAgents.includes(savedAgent)) return savedAgent
+        if (sessionsLoading) return null
+
+        const sessionAgent = getProjectAgentFromSessions(sessions, machineId, trimmedDirectory, machinePlatform)
+        if (sessionAgent && availableAgents.includes(sessionAgent)) return sessionAgent
+
+        const globalAgent = loadSavedPreferredAgent()
+        if (globalAgent && availableAgents.includes(globalAgent)) return globalAgent
+
+        const preservedSeed = preservedHubSeedRef.current
+        const hubAgent = preservedSeed?.machineId === machineId && preservedSeed.path === trimmedDirectory
+            ? preservedSeed.agent
+            : hubPeerSpawnDefaults?.agent
+        return hubAgent && availableAgents.includes(hubAgent) ? hubAgent : availableAgents[0]!
+    }, [
+        projectInferenceEnabled, hubDefaultsPending, hubPeerSpawnDefaults, seededFromHub, machineId,
+        browserTargetCommitted, targetVerified, settledDirectory, trimmedDirectory,
+        availableAgents, machinePlatform, sessions, sessionsLoading
+    ])
+    useEffect(() => {
+        if (projectAgent === null || editedAgentRef.current || preserveRestoredDraftRef.current) {
+            setInferredTarget(null)
+        } else if (projectAgent !== agent) {
+            setInferredTarget(null)
+            setAgent(projectAgent)
+        } else {
+            setInferredTarget(browserTarget)
+        }
+    }, [agent, browserTarget, projectAgent])
+
     // Pi history import reopens the native session as-is; the launch-only
     // model/effort controls would silently not apply, so hide them.
     const showPiLaunchConfig = agent !== 'pi' || !selectedPiImportSession
@@ -1917,6 +2004,8 @@ export function NewSession(props: {
         preserveRestoredDraftRef.current = false
         editedAgentRef.current = true
         pendingCursorBaseRef.current = null
+        setLaunchEditedThisVisit(true)
+        savePreferredAgent(newAgent)
         setAgent(newAgent)
     }, [])
 
@@ -1948,6 +2037,8 @@ export function NewSession(props: {
     }, [cursorPicker.catalog, cursorPicker.baseKey, cursorSelectedBase, rememberModelChoice])
 
     const handleSelectCodexImportSession = useCallback((session: CodexLocalSessionSummary) => {
+        setLaunchEditedThisVisit(true)
+        setImportValidationNonce((nonce) => nonce + 1)
         setSelectedCodexImportSessionId(session.id)
         if (session.cwd?.trim()) {
             setDirectory(session.cwd.trim())
@@ -1955,27 +2046,35 @@ export function NewSession(props: {
     }, [])
 
     const handleSelectPiImportSession = useCallback((session: LocalSessionListItem) => {
+        setLaunchEditedThisVisit(true)
+        setImportValidationNonce((nonce) => nonce + 1)
         setSelectedPiImportSessionId(session.id)
         if (session.cwd?.trim()) setDirectory(session.cwd.trim())
     }, [])
 
     const handleSelectOpencodeImportSession = useCallback((session: LocalSessionListItem) => {
+        setLaunchEditedThisVisit(true)
+        setImportValidationNonce((nonce) => nonce + 1)
         setSelectedOpencodeImportSessionId(session.id)
         if (session.cwd?.trim()) setDirectory(session.cwd.trim())
     }, [])
 
     const handleSelectClaudeImportSession = useCallback((session: LocalSessionListItem) => {
+        setLaunchEditedThisVisit(true)
+        setImportValidationNonce((nonce) => nonce + 1)
         setSelectedClaudeImportSessionId(session.id)
         if (session.cwd?.trim()) setDirectory(session.cwd.trim())
     }, [])
 
     const handleSelectCursorImportSession = useCallback((session: LocalSessionListItem) => {
+        setLaunchEditedThisVisit(true)
+        setImportValidationNonce((nonce) => nonce + 1)
         setSelectedCursorImportSessionId(session.id)
         if (session.cwd?.trim()) setDirectory(session.cwd.trim())
     }, [])
 
-    function selectProject(target: ProjectFolder, start: boolean) {
-        if (start || target.path !== trimmedDirectory || target.machineId !== machineId) {
+    function selectProject(target: ProjectFolder) {
+        if (target.path !== trimmedDirectory || target.machineId !== machineId) {
             setSelectedCodexImportSessionId(null)
             setSelectedPiImportSessionId(null)
             setSelectedOpencodeImportSessionId(null)
@@ -1993,39 +2092,40 @@ export function NewSession(props: {
             setMachineId(target.machineId)
         }
         setDirectory(target.path)
-        setDirectoryCreationConfirmed(false)
         setError(null)
-        if (start) {
-            setPendingLaunch({ target, phase: 'checking' })
+    }
+
+    function handleFolderBrowserInteraction() {
+        if (browserRecoveryRef.current !== 'interact') return
+        browserRecoveryRef.current = 'report'
+        const latest = lockedReportRef.current
+        lockedReportRef.current = null
+        if (latest) handleTargetChange(latest)
+    }
+
+    function handleTargetChange(target: FolderBrowserTarget | null) {
+        if (browserRecoveryRef.current === 'interact') lockedReportRef.current = target
+        if (target && browserRecoveryRef.current) {
+            if (browserRecoveryRef.current === 'interact') return
+            browserRecoveryRef.current = null
+            setBrowserTargetMissing(false)
         }
-    }
-
-    function handleFolderPickerConfirm(path: string, pickedMachineId: string | null) {
-        if (!pickedMachineId) return
-        selectProject({ machineId: pickedMachineId, path: sanitizeUserPathInput(path) }, Boolean(folderPicker?.startOnConfirm))
-        setFolderPicker(null)
-    }
-
-    const sendInitialPromptIfNeeded = useCallback(async (sessionId: string) => {
-        const trimmedPrompt = initialPrompt.trim()
-        if (!trimmedPrompt) {
+        setBrowserTarget(target)
+        if (!target) {
+            setVerifiedTarget(null)
+            setTargetGitRoot(null)
             return
         }
-        try {
-            await props.api.sendMessage(sessionId, trimmedPrompt)
-        } catch (sendError) {
-            saveDraft(sessionId, trimmedPrompt)
-            addToast({
-                title: t('dialog.error.default'),
-                body: apiErrorMessage(sendError, t('dialog.error.default')),
-                sessionId,
-                url: ''
-            })
+        if (!isCommittedTarget(target)) {
+            selectProject({ machineId: target.machineId, path: target.path })
         }
-    }, [addToast, initialPrompt, props.api, t])
+        setVerifiedTarget({ machineId: target.machineId, path: target.path })
+        setTargetGitRoot(target.isGitRepo)
+    }
 
-    async function handleCreate(target: ProjectFolder, validation?: MachinePathsExistsResponse) {
-        if (target.machineId !== machineId || target.path !== trimmedDirectory || createInFlightRef.current) return
+    async function handleCreate(target: ProjectFolder) {
+        if (target.machineId !== machineId || createInFlightRef.current
+            || (hasImportSelection ? target !== validatedImportTarget : target.path !== trimmedDirectory)) return
         if (hubDefaultsPending) return
 
         createInFlightRef.current = true
@@ -2037,22 +2137,35 @@ export function NewSession(props: {
                 setError(t('newSession.agentUnavailable'))
                 return
             }
-            const existsResult = validation ?? await checkPathsExists([target.path])
-            if (existsResult.outsideWorkspaceRoots?.includes(trimmedDirectory)) {
+            const existsResult = await checkPathsExists([target.path])
+            if (existsResult.outsideWorkspaceRoots?.includes(target.path)) {
+                if (hasImportSelection) setValidatedImportTarget(null)
                 haptic.notification('error')
                 setError(t('newSession.directoryOutsideWorkspaceRoots'))
                 return
             }
-            const directoryExists = existsResult.exists[trimmedDirectory]
-
-            if (sessionType === 'worktree' && directoryExists === false) {
+            if (existsResult.exists[target.path] === false
+                || (hasImportSelection && existsResult.exists[target.path] !== true)) {
                 haptic.notification('error')
-                setError(t('session.directoryMissingWorktree'))
-                return
-            }
-
-            if (sessionType === 'simple' && directoryExists === false && !directoryCreationConfirmed) {
-                setDirectoryCreationConfirmed(true)
+                if (hasImportSelection) {
+                    setValidatedImportTarget(null)
+                    setError(t('newSession.browser.notFound'))
+                    return
+                }
+                handleTargetChange(null)
+                browserRecoveryRef.current = 'interact'
+                lockedReportRef.current = null
+                setBrowserTargetMissing(true)
+                const parent = getParentDisplayPath(target.path)
+                for (const path of [target.path, parent].filter(Boolean)) {
+                    const key = directoryCacheKey(path, machinePlatform)
+                    for (const includeHidden of [false, true]) {
+                        void queryClient.invalidateQueries({
+                            queryKey: queryKeys.machineDirectory(target.machineId, key, includeHidden),
+                            exact: true
+                        })
+                    }
+                }
                 return
             }
 
@@ -2085,6 +2198,9 @@ export function NewSession(props: {
             const resolvedModelReasoningEffort = (agent === 'codex' || agent === 'opencode') && modelReasoningEffort !== 'default'
                 ? modelReasoningEffort
                 : undefined
+            const permissionMode = agent === 'grok' ? grokPermissionMode
+                : usesSharedPermissionMode ? nativePermissionMode
+                    : undefined
             const preferredLaunchSettings = {
                 model: agent === 'agy'
                     ? (agySelectedModel ?? 'auto')
@@ -2097,7 +2213,7 @@ export function NewSession(props: {
                 effort,
                 modelReasoningEffort,
                 ...(agent === 'codex' && showCodexFastMode ? { serviceTier } : {}),
-                ...(usesSharedPermissionMode ? { permissionMode: nativePermissionMode } : {})
+                ...(permissionMode !== undefined ? { permissionMode } : {})
             }
             const resolvedServiceTier = agent === 'codex' && showCodexFastMode
                 ? serviceTier
@@ -2108,11 +2224,12 @@ export function NewSession(props: {
 
             const openSession = async (sessionId: string) => {
                 haptic.notification('success')
+                savePreferredAgent(agent)
+                saveProjectAgent(target.machineId, directoryCacheKey(target.path, machinePlatform), agent)
                 savePreferredLaunchSettings(target.machineId, agent, preferredLaunchSettings)
                 clearNewSessionFormDraft()
                 setLastUsedMachineId(target.machineId)
                 addRecentPath(target.machineId, target.path)
-                await sendInitialPromptIfNeeded(sessionId)
                 props.onSuccess(sessionId)
             }
 
@@ -2120,8 +2237,8 @@ export function NewSession(props: {
                 setIsImportingCodexSession(true)
                 const result = await props.api.syncCodexSession({
                     sessionIds: [selectedCodexImportSession.id],
-                    cwd: selectedCodexImportSession.cwd ?? trimmedDirectory,
-                    machineId: codexImportMachineId ?? machineId,
+                    cwd: target.path,
+                    machineId: target.machineId,
                     model: resolvedModel ?? null,
                     modelReasoningEffort: resolvedModelReasoningEffort ?? null,
                     serviceTier: resolvedServiceTier,
@@ -2155,8 +2272,8 @@ export function NewSession(props: {
                 setIsImportingPiSession(true)
                 const result = await props.api.importPiSessions({
                     sessionIds: [selectedPiImportSession.id],
-                    cwd: selectedPiImportSession.cwd ?? trimmedDirectory,
-                    machineId: piImport.machineId ?? machineId
+                    cwd: target.path,
+                    machineId: target.machineId
                 })
                 const imported = result.results.find((item) => item.piSessionId === selectedPiImportSession.id)
                 if (imported?.error) {
@@ -2175,8 +2292,8 @@ export function NewSession(props: {
                 setIsImportingOpencodeSession(true)
                 const result = await props.api.importOpencodeSessions({
                     sessionIds: [selectedOpencodeImportSession.id],
-                    cwd: selectedOpencodeImportSession.cwd ?? trimmedDirectory,
-                    machineId: opencodeImport.machineId ?? machineId,
+                    cwd: target.path,
+                    machineId: target.machineId,
                     model: resolvedModel ?? null,
                     modelReasoningEffort: resolvedModelReasoningEffort ?? null,
                     permissionMode: nativePermissionMode
@@ -2200,8 +2317,8 @@ export function NewSession(props: {
                 // form's selections go through the import first.
                 const result = await props.api.importClaudeSessions({
                     sessionIds: [selectedClaudeImportSession.id],
-                    cwd: selectedClaudeImportSession.cwd ?? trimmedDirectory,
-                    machineId: claudeImport.machineId ?? machineId,
+                    cwd: target.path,
+                    machineId: target.machineId,
                     model: resolvedModel ?? null,
                     effort: resolvedEffort ?? null,
                     permissionMode: nativePermissionMode
@@ -2223,8 +2340,8 @@ export function NewSession(props: {
                 setIsImportingCursorSession(true)
                 const result = await props.api.importCursorSessions({
                     sessionIds: [selectedCursorImportSession.id],
-                    cwd: selectedCursorImportSession.cwd ?? trimmedDirectory,
-                    machineId: cursorImport.machineId ?? machineId
+                    cwd: target.path,
+                    machineId: target.machineId
                 })
                 const imported = result.results.find((item) => item.cursorSessionId === selectedCursorImportSession.id)
                 if (imported?.error) {
@@ -2247,11 +2364,7 @@ export function NewSession(props: {
                 effort: resolvedEffort,
                 modelReasoningEffort: resolvedModelReasoningEffort,
                 yolo: agent === 'dsh' || usesNativeSelect ? undefined : yoloMode,
-                permissionMode: agent === 'grok'
-                    ? grokPermissionMode
-                    : usesSharedPermissionMode
-                        ? nativePermissionMode
-                        : undefined,
+                permissionMode,
                 sessionType,
                 worktreeName: sessionType === 'worktree' ? (worktreeName.trim() || undefined) : undefined,
                 serviceTier: resolvedServiceTier,
@@ -2297,29 +2410,29 @@ export function NewSession(props: {
             && trimmedDirectory !== ''
             && (model !== 'auto' || effort !== 'auto')
             && (
-                directoryExists === undefined
-                || (directoryExists === true && grokModelsState.isLoading)
+                cwdExists === undefined
+                || (cwdExists === true && grokModelsState.isLoading)
             ))
         || (agent === 'opencode'
             && trimmedDirectory !== ''
             && opencodeSelectedModel !== null
             && (
-                directoryExists === undefined
-                || (directoryExists === true && opencodeModelsState.isLoading)
+                cwdExists === undefined
+                || (cwdExists === true && opencodeModelsState.isLoading)
             ))
         || (opencodeCatalogPending && modelReasoningEffort !== 'default')
         || (agent === 'copilot'
             && model !== 'auto'
             && (
-                directoryExists === undefined
-                || (directoryExists === true && copilotModelsState.isLoading)
+                cwdExists === undefined
+                || (cwdExists === true && copilotModelsState.isLoading)
             ))
         || (agent === 'kimi'
             && trimmedDirectory !== ''
             && model !== 'auto'
             && (
-                directoryExists === undefined
-                || (directoryExists === true && kimiModelsState.isLoading)
+                cwdExists === undefined
+                || (cwdExists === true && kimiModelsState.isLoading)
             ))
         || (agent === 'pi'
             && model !== 'auto'
@@ -2329,10 +2442,13 @@ export function NewSession(props: {
         && codexModelsState.isLoading
     const canCreate = Boolean(
         selectedMachine
-        && trimmedDirectory
+        && !browserTargetMissing
+        && (hasImportSelection
+            ? importTarget && validatedImportTarget === importTarget
+            : trimmedDirectory && browserTargetCommitted && !directoryOutsideWorkspaceRoots)
+        && (!projectInferenceEnabled || (settledDirectory === trimmedDirectory
+            && projectAgent === agent && inferredTarget === browserTarget))
         && !isFormDisabled
-        && !missingWorktreeDirectory
-        && !directoryOutsideWorkspaceRoots
         && !agentAvailability.isLoading
         && !agentAvailability.error
         && selectedAgentAvailable
@@ -2340,8 +2456,6 @@ export function NewSession(props: {
         && !fastModeSelectionPending
         && !hubDefaultsPending
     )
-
-    const selectedMachineTitle = selectedMachine ? getMachineTitle(selectedMachine) : null
 
     const activeModelDisplayLabel = useMemo(() => {
         if (agent === 'dsh') {
@@ -2404,88 +2518,25 @@ export function NewSession(props: {
         || (agent === 'copilot' && copilotAgentMode !== 'interactive')
         || (agent === 'grok' && grokPermissionMode !== 'default')
         || (usesSharedPermissionMode && nativePermissionMode !== resolvePermissionModeForFlavor('default', agent))
-        || sessionType === 'worktree'
-        || Boolean(
-            selectedCodexImportSession
-            || selectedPiImportSession
-            || selectedOpencodeImportSession
-            || selectedClaudeImportSession
-            || selectedCursorImportSession
-        )
+        || hasImportSelection
 
     const recentProjects = useMemo(() => getRecentProjects(
         props.machines,
         machineId,
         sessions,
         getRecentPaths,
-        (path) => pathExistence[path] === false || outsideWorkspaceRoots.has(path)
+        (path) => pathExistence[path] === false || outsideWorkspaceRoots.has(path),
+        8
     ), [props.machines, machineId, sessions, getRecentPaths, pathExistence, outsideWorkspaceRoots])
-
-    const suggestedProject = recentProjects.find((folder) => folder.machineId === machineId)
-    useEffect(() => {
-        if (!trimmedDirectory && props.initialDirectory === undefined && suggestedProject) {
-            setDirectory(suggestedProject.path)
-        }
-    }, [props.initialDirectory, suggestedProject, trimmedDirectory])
-
-    // A recent click can change the machine and its entire model/permission catalog.
-    // Validate the target first, then launch from a render with the destination settings.
-    const launchRecent = useEffectEvent((target: ProjectFolder, validation: MachinePathsExistsResponse) => {
-        void handleCreate(target, validation)
-    })
-    const recentPathError = useEffectEvent((cause: unknown) => {
-        setError(apiErrorMessage(cause, t('dialog.error.default')))
-        haptic.notification('error')
-    })
-    useEffect(() => {
-        if (pendingLaunch?.phase !== 'checking' || pendingLaunch.target.machineId !== machineId) return
-        const { target } = pendingLaunch
-        let cancelled = false
-        void checkPathsExists([target.path]).then((validation) => {
-            if (cancelled) return
-            if (validation.exists[target.path] === undefined && !validation.outsideWorkspaceRoots?.includes(target.path)) {
-                setPendingLaunch(null)
-                recentPathError(null)
-                return
-            }
-            setPendingLaunch({ target, phase: 'validated', validation })
-        }, (cause: unknown) => {
-            if (cancelled) return
-            setPendingLaunch(null)
-            recentPathError(cause)
-        })
-        return () => { cancelled = true }
-    }, [pendingLaunch, machineId, checkPathsExists])
-
-    useEffect(() => {
-        if (!pendingLaunch) return
-        const { target } = pendingLaunch
-        if (!selectedMachine || target.machineId !== machineId || target.path !== trimmedDirectory) {
-            setPendingLaunch(null)
-            return
-        }
-        if (pendingLaunch.phase === 'checking') return
-        if (agentAvailability.error || (!agentAvailability.isLoading && availableAgents.length === 0)) {
-            setPendingLaunch(null)
-            return
-        }
-        if (hubDefaultsPending || agentAvailability.isLoading || !selectedAgentAvailable || isFormBusy) return
-        const folderExists = pendingLaunch.validation.exists[target.path]
-            && !pendingLaunch.validation.outsideWorkspaceRoots?.includes(target.path)
-        if (folderExists && (isLaunchPreferenceValidationPending || fastModeSelectionPending)) return
-        if (pendingLaunch.phase === 'validated') {
-            setPendingLaunch({ ...pendingLaunch, phase: 'ready' })
-            return
-        }
-        setPendingLaunch(null)
-        launchRecent(target, pendingLaunch.validation)
-    }, [pendingLaunch, selectedMachine, machineId, trimmedDirectory, agentAvailability.error, agentAvailability.isLoading,
-        availableAgents.length, selectedAgentAvailable, isLaunchPreferenceValidationPending, fastModeSelectionPending,
-        hubDefaultsPending, isFormBusy])
+    const autoCandidates = useMemo(() => ({
+        recentPaths,
+        recentProjectPaths: recentProjects
+            .filter((project) => project.machineId === machineId)
+            .map((project) => project.path),
+    }), [recentPaths, recentProjects, machineId])
 
     const isSubmitting = Boolean(
-        pendingLaunch
-        || isCreating
+        isCreating
         || isPending
         || isImportingCodexSession
         || isImportingPiSession
@@ -2494,18 +2545,76 @@ export function NewSession(props: {
         || isImportingCursorSession
     )
 
-    const canChooseToStart = Boolean(selectedMachine && !trimmedDirectory && !isFormDisabled && !hubDefaultsPending
-        && !agentAvailability.isLoading && !agentAvailability.error && selectedAgentAvailable)
     function start() {
-        if (machineId && canCreate) void handleCreate({ machineId, path: trimmedDirectory })
-        else if (canChooseToStart) setFolderPicker({ machineId, focusSearch: true, startOnConfirm: true })
+        if (!machineId || !canCreate) return
+        const target = hasImportSelection ? importTarget : { machineId, path: trimmedDirectory }
+        if (target) void handleCreate(target)
     }
 
-    const handlePromptKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-        if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
-        event.preventDefault()
-        if (!event.repeat) start()
-    }
+    const startFromKeyboard = useEffectEvent(() => start())
+    useEffect(() => {
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.repeat) return
+            if (event.altKey || event.shiftKey) return
+            const root = rootRef.current
+            if (!root) return
+            const active = document.activeElement
+            const onPage = !active || active === document.body || active === root
+            if (event.ctrlKey || event.metaKey) {
+                const target = event.target instanceof Element ? event.target : null
+                if (event.defaultPrevented || isInsideBlockingDialog(target) || isInsideBlockingDialog(active)) return
+            } else {
+                if (event.defaultPrevented || !onPage || document.querySelector(OPEN_LAYER_SELECTOR)) return
+            }
+            event.preventDefault()
+            startFromKeyboard()
+        }
+        document.addEventListener('keydown', handleKeyDown)
+        return () => document.removeEventListener('keydown', handleKeyDown)
+    }, [])
+
+    const markLaunchEdited = () => setLaunchEditedThisVisit(true)
+    const effortFieldVisible = isEffortFieldVisible({
+        agent,
+        launchConfigShown: showPiLaunchConfig,
+        agyOptions: agyEffortOptions,
+        opencodeVariantOptions: agent === 'opencode' ? opencodeVariantOptions : undefined,
+        piSelectedModel: agent === 'pi' ? piSelectedModel : null
+    })
+    const effortSummary = (() => {
+        if (!effortFieldVisible) return null
+        const labelFor = (value: string, options?: ReadonlyArray<{ value: string; label?: string; name?: string }>) => {
+            if (STANDARD_EFFORTS.has(value)) return t(`newSession.effort.${value}`)
+            const option = options?.find((candidate) => candidate.value === value)
+            return option?.label ?? option?.name ?? value
+        }
+        if ((agent === 'codex' || agent === 'opencode') && modelReasoningEffort !== 'default') {
+            return labelFor(modelReasoningEffort, agent === 'codex' ? codexReasoningEffortOptions : undefined)
+        }
+        if ((agent === 'claude' || agent === 'grok' || agent === 'pi' || agent === 'agy') && effort !== 'auto') {
+            const options = agent === 'claude'
+                ? (claudeEffortOptions ?? CLAUDE_EFFORT_OPTIONS)
+                : agent === 'grok'
+                    ? grokEffortOptions
+                    : agent === 'agy'
+                        ? agyEffortOptions
+                        : undefined
+            return labelFor(effort, options)
+        }
+        return t('newSession.defaults.effortDefault')
+    })()
+    const permissionSummary = (() => {
+        const field = getAgentConfigDescriptor(agent).fields.find((candidate) => candidate.id === 'permission')
+        if (!field || field.kind === 'status') return null
+        if (usesNativeSelect) {
+            const mode = agent === 'grok' ? grokPermissionMode : nativePermissionMode
+            return mode === resolvePermissionModeForFlavor('default', agent)
+                ? t('newSession.defaults.permissionDefault')
+                : t(`newSession.permissionMode.${mode}`)
+        }
+        return yoloMode ? 'YOLO' : t('newSession.defaults.permissionDefault')
+    })()
+    const defaultsSummary = [effortSummary, permissionSummary].filter(Boolean).join(' · ') || t('newSession.defaults.adjust')
 
     const modelControls = agent === 'dsh' ? (
         <ModelSelector
@@ -2548,7 +2657,7 @@ export function NewSession(props: {
         />
     ) : agent === 'opencode' ? (
         <OpencodeModelSelector
-            cwd={trimmedDirectory}
+            cwd={settledDirectory}
             machineId={machineId}
             isLoading={opencodeModelsState.isLoading}
             error={opencodeModelsState.error}
@@ -2648,343 +2757,373 @@ export function NewSession(props: {
         />
     )
 
-    return (
-        <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col items-center justify-center px-4 py-8 sm:py-14">
-            <h1 className="mb-6 text-center text-2xl font-semibold tracking-tight text-[var(--app-fg)] sm:text-3xl">
-                {t('newSession.heroTitle')}
-            </h1>
-
-            <div className="w-full rounded-2xl border border-[var(--app-border)] bg-[var(--app-secondary-bg)] shadow-md transition-colors focus-within:border-[var(--app-link)]/60">
-                <textarea
-                    value={initialPrompt}
-                    onChange={(event) => setInitialPrompt(event.target.value)}
-                    onKeyDown={handlePromptKeyDown}
-                    placeholder={t('newSession.promptPlaceholder')}
-                    aria-label={t('newSession.heroTitle')}
-                    data-testid="initial-prompt-input"
-                    disabled={isFormDisabled}
-                    rows={3}
-                    className="min-h-[84px] max-h-[240px] w-full resize-none bg-transparent px-4 pt-4 pb-2 text-base sm:px-5 text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:outline-none disabled:opacity-50"
-                />
-                <div className="px-4 pb-3 text-xs sm:px-5 text-[var(--app-hint)]">
-                    {t('newSession.promptSubhint')}
+    const mobileOverlay = isMobile && layout === 'expanded'
+    const expanded = layout === 'expanded'
+    const pageInert = mobileOverlay || undefined
+    const startLabelFor = (variant: 'desktop' | 'mobile' | 'overlay') => hasImportSelection
+        ? t('newSession.startImport')
+        : variant === 'overlay' ? t('newSession.startHere') : t('newSession.start')
+    const launchMessage = browserTargetMissing ? t('newSession.browser.notFound') : (error ?? spawnError)
+    const blockingStatus = (
+        runnerSpawnError
+        || directoryOutsideWorkspaceRoots
+        || agentAvailability.isLoading
+        || agentAvailability.error
+        || (machineId && availableAgents.length === 0)
+        || (hasImportSelection && importValidationError)
+        || launchMessage
+    ) ? (
+        <div className="flex w-full flex-col gap-2">
+            {runnerSpawnError ? (
+                <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                    {t('newSession.runnerLastError', { error: runnerSpawnError })}
                 </div>
+            ) : null}
 
-                <div className="rounded-b-2xl border-t border-[var(--app-divider)] bg-[var(--app-subtle-bg)] px-3 py-2.5">
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 sm:flex">
-                        <button
-                            type="button"
-                            data-testid="folder-picker-trigger"
-                            onClick={() => setFolderPicker({ machineId: defaultPickerMachine, focusSearch: false, startOnConfirm: false })}
-                            disabled={isFormDisabled || !defaultPickerMachine}
-                            title={trimmedDirectory || t('newSession.chooseFolder')}
-                            className="col-span-3 inline-flex min-h-9 min-w-0 max-w-full items-center justify-self-start gap-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-50"
-                        >
-                            <FolderIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                            <span className="max-w-[180px] truncate sm:max-w-[220px]">
-                                {trimmedDirectory
-                                    ? getFriendlyFolderName(trimmedDirectory)
-                                    : t('newSession.noFolderSelected')}
-                            </span>
-                            {selectedMachineTitle ? (
-                                <span className="max-w-[100px] truncate rounded bg-[var(--app-subtle-bg)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--app-hint)]">
-                                    {selectedMachineTitle}
-                                </span>
-                            ) : null}
-                            <ChevronDownIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]" />
-                        </button>
+            {directoryOutsideWorkspaceRoots ? (
+                <div className="rounded-xl px-3 py-2 text-xs bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                    {t('newSession.directoryOutsideWorkspaceRoots')}
+                </div>
+            ) : null}
 
-                        <AgentModelPopover
-                            agent={agent}
-                            agentLabel={getFlavorLabel(agent)}
-                            modelLabel={activeModelDisplayLabel ?? t('newSession.model.default')}
-                            disabled={isFormDisabled}
-                        >
-                            <AgentSelector
-                                agent={agent}
-                                agents={agentOptions}
-                                isDisabled={isFormDisabled || agentAvailability.isLoading || Boolean(agentAvailability.error)}
-                                onAgentChange={handleAgentChange}
-                            />
-                            {modelControls}
-                        </AgentModelPopover>
+            {agentAvailability.isLoading ? (
+                <div className="rounded-xl bg-[var(--app-subtle-bg)] px-3 py-2 text-xs text-[var(--app-hint)]">
+                    {t('newSession.agentAvailabilityLoading')}
+                </div>
+            ) : agentAvailability.error ? (
+                <div className="flex items-center justify-between gap-3 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                    <span>
+                        {agentAvailability.upgradeRequired
+                            ? t('newSession.runnerUpgradeRequired')
+                            : t('newSession.agentAvailabilityFailed')}
+                    </span>
+                    <button type="button" className="underline" onClick={agentAvailability.refetch}>
+                        {t('button.retry')}
+                    </button>
+                </div>
+            ) : machineId && availableAgents.length === 0 ? (
+                <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                    {t('newSession.noAvailableAgents')}
+                </div>
+            ) : null}
 
-                        <AdvancedSettingsPopover
-                            hasIndicator={hasAdvancedIndicator}
-                            disabled={isFormDisabled}
+            {hasImportSelection && importValidationError ? (
+                <div data-testid="import-validation-error" className="flex items-center justify-between gap-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                    <span>{importValidationError}</span>
+                    <button type="button" className="underline" onClick={() => setImportValidationNonce((nonce) => nonce + 1)}>
+                        {t('button.retry')}
+                    </button>
+                </div>
+            ) : null}
+
+            {launchMessage ? (
+                <div className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400">
+                    {launchMessage}
+                </div>
+            ) : null}
+        </div>
+    ) : null
+
+    const renderStartButton = (variant: 'desktop' | 'mobile' | 'overlay') => (
+        <button
+            type="button"
+            data-testid="create"
+            title={isSubmitting ? t('newSession.creating') : startLabelFor(variant)}
+            onClick={start}
+            disabled={!canCreate}
+            aria-busy={isSubmitting}
+            aria-keyshortcuts={variant === 'desktop' ? 'Enter Control+Enter Meta+Enter' : undefined}
+            className={`inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-sm transition-[background-color,opacity,box-shadow] duration-150 ease-out hover:bg-blue-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--app-bg)] active:bg-blue-700 disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none ${
+                variant === 'desktop' ? 'h-10 min-w-40 whitespace-nowrap' : 'h-11 w-full'
+            }`}
+        >
+            {isSubmitting ? (
+                <>
+                    <Spinner size="sm" label={null} className="shrink-0 text-white" />
+                    <span className="whitespace-nowrap">{t('newSession.creating')}</span>
+                </>
+            ) : (
+                <>
+                    <span className="whitespace-nowrap">{startLabelFor(variant)}</span>
+                    {variant === 'desktop' && !hasImportSelection ? (
+                        <kbd
+                            aria-hidden="true"
+                            className="hidden shrink-0 rounded border border-b-2 border-white/45 px-1.5 font-mono text-[10.5px] font-medium leading-4 text-white/85 [@media(hover:hover)_and_(pointer:fine)]:inline-block"
                         >
-                            {showPiLaunchConfig ? (
-                                <EffortField
-                                    agent={agent}
-                                    effort={effort}
-                                    onEffortChange={setEffort}
-                                    reasoningEffort={modelReasoningEffort}
-                                    onReasoningEffortChange={setModelReasoningEffort}
-                                    isDisabled={isFormDisabled || (agent === 'codex' && codexModelsState.isLoading)}
-                                    grokOptions={agent === 'grok' ? grokEffortOptions : undefined}
-                                    agyOptions={agyEffortOptions}
-                                    claudeOptions={claudeEffortOptions}
-                                    codexReasoningOptions={agent === 'codex' ? codexReasoningEffortOptions : undefined}
-                                    opencodeVariantOptions={agent === 'opencode' ? opencodeVariantOptions : undefined}
-                                    piSelectedModel={agent === 'pi' ? piSelectedModel : null}
-                                />
-                            ) : null}
-                            <PermissionField
-                                agent={agent}
-                                nativeValue={agent === 'grok' ? grokPermissionMode : nativePermissionMode}
-                                yoloMode={yoloMode}
-                                autoPermissionModeSupported={agent === 'grok' ? grokModelsState.autoPermissionModeSupported : null}
-                                isDisabled={isFormDisabled}
-                                onNativeChange={(mode) => {
-                                    editedPermissionRef.current = true
-                                    if (agent === 'grok') {
-                                        setGrokPermissionMode(mode as PermissionModeOf<typeof Flavors.grok>)
-                                    } else {
-                                        setNativePermissionMode(mode)
-                                    }
-                                }}
-                                onYoloToggle={(value) => {
-                                    editedPermissionRef.current = true
-                                    setYoloMode(value)
-                                    savePreferredYoloMode(value)
-                                }}
-                            />
-                            <SessionTypeSelector
-                                sessionType={sessionType}
-                                worktreeName={worktreeName}
-                                worktreeInputRef={worktreeInputRef}
-                                isDisabled={isFormDisabled}
-                                onSessionTypeChange={setSessionType}
-                                onWorktreeNameChange={setWorktreeName}
-                            />
-                            <CollaborationModeSelector
-                                agent={agent}
-                                value={collaborationMode}
-                                isDisabled={isFormDisabled}
-                                onChange={setCollaborationMode}
-                            />
-                            <CopilotAgentModeSelector
-                                agent={agent}
-                                value={copilotAgentMode}
-                                isDisabled={isFormDisabled}
-                                onChange={setCopilotAgentMode}
-                            />
-                            <FastModeSelector
-                                visible={showCodexFastMode}
-                                value={serviceTier}
-                                isDisabled={isFormDisabled}
-                                onChange={setServiceTier}
-                            />
-                            {agent === 'codex' ? (
-                                <CodexImportActions
-                                    selectedSession={selectedCodexImportSession}
-                                    isLoading={isLoadingCodexImportSessions}
-                                    isDisabled={isFormDisabled}
-                                    error={codexImportError}
-                                    onChooseHistory={() => {
-                                        setIsCodexImportDialogOpen(true)
-                                        void loadCodexImportSessions()
-                                    }}
-                                    onClear={() => setSelectedCodexImportSessionId(null)}
-                                />
-                            ) : null}
-                            {agent === 'pi' ? (
-                                <PiImportActions
-                                    selectedSession={selectedPiImportSession}
-                                    isLoading={piImport.isLoading}
-                                    isDisabled={isFormDisabled}
-                                    error={piImport.error}
-                                    onChooseHistory={() => {
-                                        setIsPiImportDialogOpen(true)
-                                        void piImport.refresh()
-                                    }}
-                                    onClear={() => setSelectedPiImportSessionId(null)}
-                                />
-                            ) : null}
-                            {agent === 'opencode' ? (
-                                <OpencodeImportActions
-                                    selectedSession={selectedOpencodeImportSession}
-                                    isLoading={opencodeImport.isLoading}
-                                    isDisabled={isFormDisabled}
-                                    error={opencodeImport.error}
-                                    onChooseHistory={() => {
-                                        setIsOpencodeImportDialogOpen(true)
-                                        void opencodeImport.refresh()
-                                    }}
-                                    onClear={() => setSelectedOpencodeImportSessionId(null)}
-                                />
-                            ) : null}
-                            {agent === 'claude' ? (
-                                <ClaudeImportActions
-                                    selectedSession={selectedClaudeImportSession}
-                                    isLoading={claudeImport.isLoading}
-                                    isDisabled={isFormDisabled}
-                                    error={claudeImport.error}
-                                    onChooseHistory={() => {
-                                        setIsClaudeImportDialogOpen(true)
-                                        void claudeImport.refresh()
-                                    }}
-                                    onClear={() => setSelectedClaudeImportSessionId(null)}
-                                />
-                            ) : null}
-                            {agent === 'cursor' ? (
-                                <CursorImportActions
-                                    selectedSession={selectedCursorImportSession}
-                                    isLoading={cursorImport.isLoading}
-                                    isDisabled={isFormDisabled}
-                                    error={cursorImport.error}
-                                    onChooseHistory={() => {
-                                        setIsCursorImportDialogOpen(true)
-                                        void cursorImport.refresh()
-                                    }}
-                                    onClear={() => setSelectedCursorImportSessionId(null)}
-                                />
-                            ) : null}
-                        </AdvancedSettingsPopover>
-                        <button
-                            type="button"
-                            data-testid="create"
-                            onClick={start}
-                            disabled={!canCreate && !canChooseToStart}
-                            aria-busy={isSubmitting}
-                            className="ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-semibold text-white hover:bg-blue-500 transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-40"
-                        >
-                            {isSubmitting ? (
-                                <>
-                                    <Spinner size="sm" label={null} className="text-white" />
-                                    <span>{t('newSession.creating')}</span>
-                                </>
-                            ) : (
-                                <>
-                                    <span>{createLabel ?? t('newSession.start')}</span>
-                                    <ArrowUpIcon className="h-3.5 w-3.5 shrink-0" />
-                                </>
-                            )}
-                        </button>
+                            Enter
+                        </kbd>
+                    ) : null}
+                </>
+            )}
+        </button>
+    )
+
+    return (
+        <div
+            ref={rootRef}
+            tabIndex={-1}
+            data-testid="new-session"
+            data-layout={layout}
+            className={`mx-auto flex min-h-full w-full flex-col px-4 pt-6 outline-none sm:pb-14 sm:pt-12 ${layoutTransitionClasses('transition-[max-width]')}`}
+            style={{ maxWidth: expanded && !isMobile ? 960 : 780 }}
+        >
+            <div
+                inert={pageInert}
+                aria-hidden={expanded || undefined}
+                className={`grid ${layoutTransitionClasses('transition-[grid-template-rows,opacity]')}`}
+                style={{ gridTemplateRows: expanded ? '0fr' : '1fr', opacity: expanded ? 0 : 1, viewTransitionName: 'new-task-title' }}
+            >
+                <div className="min-h-0 overflow-hidden">
+                    <div className="pb-5">
+                        <h1 className="text-2xl font-semibold tracking-tight text-[var(--app-fg)] sm:text-[28px]">
+                            {t('newSession.heroTitle')}
+                        </h1>
+                        <p className="mt-1.5 text-sm text-[var(--app-hint)]">
+                            {t('newSession.heroLead')}
+                        </p>
                     </div>
                 </div>
             </div>
 
-            <div className="mt-4 flex w-full flex-wrap items-center justify-center gap-2" data-testid="recent-projects-row">
-                {recentProjects.length > 0 && (
-                    <span className="text-xs text-[var(--app-hint)]">{t('newSession.recentProjects')}</span>
-                )}
-                {recentProjects.map((folder) => {
-                    const name = getFriendlyFolderName(folder.path)
-                    const { machineTitle } = folder
-                    const sameNameHere = recentProjects.some((other) => other !== folder && other.machineId === folder.machineId
-                        && getFriendlyFolderName(other.path) === name)
-                    const qualifier = sameNameHere ? getParentDisplayPath(folder.path)
-                        : folder.machineId !== machineId ? machineTitle : null
-                    const isSelected = machineId === folder.machineId && machinePathKey(trimmedDirectory) === machinePathKey(folder.path)
-                    const title = t('newSession.startInFolder', { path: folder.path, machine: machineTitle })
-                    return (
-                        <button
-                            key={JSON.stringify([folder.machineId, folder.path])}
-                            type="button"
-                            onClick={() => selectProject(folder, true)}
-                            disabled={isFormDisabled}
-                            title={title}
-                            aria-label={title}
-                            className={`inline-flex min-h-8 max-w-[230px] items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors disabled:opacity-50 ${
-                                isSelected
-                                    ? 'border-blue-500/60 bg-blue-500/10 text-[var(--app-fg)]'
-                                    : 'border-[var(--app-border)] bg-[var(--app-secondary-bg)] text-[var(--app-fg)] hover:border-[var(--app-link)]'
-                            }`}
-                        >
-                            <FolderIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                            <span className="truncate">{name}</span>
-                            {qualifier && <span className="truncate text-[var(--app-hint)]">{qualifier}</span>}
-                        </button>
-                    )
-                })}
-                <button
-                    type="button"
-                    data-testid="direct-folder-picker-trigger"
-                    onClick={() => setFolderPicker({ machineId: defaultPickerMachine, focusSearch: true, startOnConfirm: false })}
-                    disabled={isFormDisabled || !defaultPickerMachine}
-                    className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-dashed border-[var(--app-border)] px-2.5 text-xs text-[var(--app-hint)] transition-colors hover:border-[var(--app-link)] hover:text-[var(--app-link)] disabled:opacity-50"
-                >
-                    <FolderIcon className="h-3.5 w-3.5 shrink-0" />
-                    <span>{t('newSession.chooseFolder')}</span>
-                </button>
+            <div
+                className="contents"
+                onPointerDownCapture={handleFolderBrowserInteraction}
+                onKeyDownCapture={handleFolderBrowserInteraction}
+            >
+                <FolderBrowser
+                    api={props.api}
+                    machines={props.machines}
+                    machineId={machineId}
+                    targetPath={trimmedDirectory}
+                    routeDirectory={props.initialDirectory}
+                    autoCandidates={autoCandidates}
+                    recentProjects={recentProjects}
+                    knownPaths={allPaths}
+                    disabled={isFormDisabled}
+                    layout={layout}
+                    onLayoutChange={setLayout}
+                    onTargetChange={handleTargetChange}
+                    onMachineChange={(id, path) => selectProject({ machineId: id, path: path ?? '' })}
+                    mobileStartBar={(
+                        <div data-testid="overlay-start-bar" className="flex w-full flex-col gap-2">
+                            {blockingStatus}
+                            {renderStartButton('overlay')}
+                        </div>
+                    )}
+                />
             </div>
 
-            {!props.isLoading && !selectedMachine && (
-                <p className="mt-3 text-sm text-[var(--app-hint)]">
-                    {props.machines.length === 0 ? t('misc.noMachines') : requestedMachineId ? t('newSession.machineUnavailable') : null}
-                </p>
-            )}
-            {(
-                runnerSpawnError
-                || directoryStatusMessage
-                || agentAvailability.isLoading
-                || agentAvailability.error
-                || (machineId && availableAgents.length === 0)
-                || error
-                || spawnError
-            ) ? (
-                <div className="mt-3 flex w-full flex-col gap-2">
-                    {runnerSpawnError ? (
-                        <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
-                            {t('newSession.runnerLastError', { error: runnerSpawnError })}
-                        </div>
-                    ) : null}
+            <div inert={pageInert} className="mt-3 flex w-full flex-col gap-3">
+                <SeparateFolderOption
+                    visible={separateFolderVisible}
+                    expanded={sessionType === 'worktree'}
+                    targetPath={trimmedDirectory}
+                    worktreeName={worktreeName}
+                    agent={agent}
+                    platform={machinePlatform}
+                    workspaceRoots={workspaceRoots}
+                    disabled={isFormDisabled}
+                    inputRef={worktreeInputRef}
+                    onExpand={() => {
+                        focusWorktreeOnExpandRef.current = true
+                        setSessionType('worktree')
+                    }}
+                    onDismiss={() => {
+                        setSessionType('simple')
+                        setWorktreeName('')
+                    }}
+                    onNameChange={setWorktreeName}
+                    onSubmit={start}
+                />
 
-                    {directoryStatusMessage ? (
-                        <div
-                            className={`rounded-xl px-3 py-2 text-xs ${
-                                directoryStatusTone === 'error'
-                                    ? 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400'
-                                    : 'bg-amber-500/10 text-[var(--app-fg)]'
-                            }`}
-                        >
-                            {directoryStatusMessage}
-                        </div>
-                    ) : null}
+                <div
+                    data-testid="launch-defaults"
+                    className="flex min-h-10 flex-wrap items-center gap-2"
+                    style={{ viewTransitionName: 'new-task-defaults' }}
+                >
+                    {launchEditedThisVisit ? null : (
+                        <span data-testid="launch-defaults-reuse" className="mr-0.5 text-xs text-[var(--app-hint)]">
+                            {t('newSession.defaults.reuse')}
+                        </span>
+                    )}
+                    <AgentModelPopover
+                        agent={agent}
+                        agentLabel={getFlavorLabel(agent)}
+                        modelLabel={activeModelDisplayLabel ?? t('newSession.model.default')}
+                        disabled={isFormDisabled}
+                    >
+                        <AgentSelector
+                            agent={agent}
+                            agents={agentOptions}
+                            isDisabled={isFormDisabled || agentAvailability.isLoading || Boolean(agentAvailability.error)}
+                            onAgentChange={handleAgentChange}
+                        />
+                        {modelControls}
+                    </AgentModelPopover>
 
-                    {agentAvailability.isLoading ? (
-                        <div className="rounded-xl bg-[var(--app-subtle-bg)] px-3 py-2 text-xs text-[var(--app-hint)]">
-                            {t('newSession.agentAvailabilityLoading')}
-                        </div>
-                    ) : agentAvailability.error ? (
-                        <div className="flex items-center justify-between gap-3 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
-                            <span>
-                                {agentAvailability.upgradeRequired
-                                    ? t('newSession.runnerUpgradeRequired')
-                                    : t('newSession.agentAvailabilityFailed')}
-                            </span>
-                            <button type="button" className="underline" onClick={agentAvailability.refetch}>
-                                {t('button.retry')}
-                            </button>
-                        </div>
-                    ) : machineId && availableAgents.length === 0 ? (
-                        <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400">
-                            {t('newSession.noAvailableAgents')}
-                        </div>
-                    ) : null}
+                    <AdvancedSettingsPopover
+                        hasIndicator={hasAdvancedIndicator}
+                        disabled={isFormDisabled}
+                        triggerLabel={defaultsSummary}
+                    >
+                        {effortFieldVisible ? (
+                            <EffortField
+                                agent={agent}
+                                effort={effort}
+                                onEffortChange={(value) => {
+                                    markLaunchEdited()
+                                    setEffort(value)
+                                }}
+                                reasoningEffort={modelReasoningEffort}
+                                onReasoningEffortChange={(value) => {
+                                    markLaunchEdited()
+                                    setModelReasoningEffort(value)
+                                }}
+                                isDisabled={isFormDisabled || (agent === 'codex' && codexModelsState.isLoading)}
+                                grokOptions={agent === 'grok' ? grokEffortOptions : undefined}
+                                agyOptions={agyEffortOptions}
+                                claudeOptions={claudeEffortOptions}
+                                codexReasoningOptions={agent === 'codex' ? codexReasoningEffortOptions : undefined}
+                                opencodeVariantOptions={agent === 'opencode' ? opencodeVariantOptions : undefined}
+                                piSelectedModel={agent === 'pi' ? piSelectedModel : null}
+                            />
+                        ) : null}
+                        <PermissionField
+                            agent={agent}
+                            nativeValue={agent === 'grok' ? grokPermissionMode : nativePermissionMode}
+                            yoloMode={yoloMode}
+                            autoPermissionModeSupported={agent === 'grok' ? grokModelsState.autoPermissionModeSupported : null}
+                            isDisabled={isFormDisabled}
+                            onNativeChange={(mode) => {
+                                editedPermissionRef.current = true
+                                markLaunchEdited()
+                                if (agent === 'grok') {
+                                    setGrokPermissionMode(mode as PermissionModeOf<typeof Flavors.grok>)
+                                } else {
+                                    setNativePermissionMode(mode)
+                                }
+                            }}
+                            onYoloToggle={(value) => {
+                                editedPermissionRef.current = true
+                                markLaunchEdited()
+                                setYoloMode(value)
+                                savePreferredYoloMode(value)
+                            }}
+                        />
+                        <CollaborationModeSelector
+                            agent={agent}
+                            value={collaborationMode}
+                            isDisabled={isFormDisabled}
+                            onChange={(value) => {
+                                markLaunchEdited()
+                                setCollaborationMode(value)
+                            }}
+                        />
+                        <CopilotAgentModeSelector
+                            agent={agent}
+                            value={copilotAgentMode}
+                            isDisabled={isFormDisabled}
+                            onChange={(value) => {
+                                markLaunchEdited()
+                                setCopilotAgentMode(value)
+                            }}
+                        />
+                        <FastModeSelector
+                            visible={showCodexFastMode}
+                            value={serviceTier}
+                            isDisabled={isFormDisabled}
+                            onChange={(value) => {
+                                markLaunchEdited()
+                                setServiceTier(value)
+                            }}
+                        />
+                        {agent === 'codex' ? (
+                            <CodexImportActions
+                                selectedSession={selectedCodexImportSession}
+                                isLoading={isLoadingCodexImportSessions}
+                                isDisabled={isFormDisabled}
+                                error={codexImportError}
+                                onChooseHistory={() => {
+                                    setIsCodexImportDialogOpen(true)
+                                    void loadCodexImportSessions()
+                                }}
+                                onClear={() => setSelectedCodexImportSessionId(null)}
+                            />
+                        ) : null}
+                        {agent === 'pi' ? (
+                            <PiImportActions
+                                selectedSession={selectedPiImportSession}
+                                isLoading={piImport.isLoading}
+                                isDisabled={isFormDisabled}
+                                error={piImport.error}
+                                onChooseHistory={() => {
+                                    setIsPiImportDialogOpen(true)
+                                    void piImport.refresh()
+                                }}
+                                onClear={() => setSelectedPiImportSessionId(null)}
+                            />
+                        ) : null}
+                        {agent === 'opencode' ? (
+                            <OpencodeImportActions
+                                selectedSession={selectedOpencodeImportSession}
+                                isLoading={opencodeImport.isLoading}
+                                isDisabled={isFormDisabled}
+                                error={opencodeImport.error}
+                                onChooseHistory={() => {
+                                    setIsOpencodeImportDialogOpen(true)
+                                    void opencodeImport.refresh()
+                                }}
+                                onClear={() => setSelectedOpencodeImportSessionId(null)}
+                            />
+                        ) : null}
+                        {agent === 'claude' ? (
+                            <ClaudeImportActions
+                                selectedSession={selectedClaudeImportSession}
+                                isLoading={claudeImport.isLoading}
+                                isDisabled={isFormDisabled}
+                                error={claudeImport.error}
+                                onChooseHistory={() => {
+                                    setIsClaudeImportDialogOpen(true)
+                                    void claudeImport.refresh()
+                                }}
+                                onClear={() => setSelectedClaudeImportSessionId(null)}
+                            />
+                        ) : null}
+                        {agent === 'cursor' ? (
+                            <CursorImportActions
+                                selectedSession={selectedCursorImportSession}
+                                isLoading={cursorImport.isLoading}
+                                isDisabled={isFormDisabled}
+                                error={cursorImport.error}
+                                onChooseHistory={() => {
+                                    setIsCursorImportDialogOpen(true)
+                                    void cursorImport.refresh()
+                                }}
+                                onClear={() => setSelectedCursorImportSessionId(null)}
+                            />
+                        ) : null}
+                    </AdvancedSettingsPopover>
+                    {isMobile ? null : <div className="ml-auto pl-2">{renderStartButton('desktop')}</div>}
+                </div>
 
-                    {(error ?? spawnError) ? (
-                        <div className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400">
-                            {error ?? spawnError}
-                        </div>
-                    ) : null}
+                {!props.isLoading && !selectedMachine && (
+                    <p className="text-sm text-[var(--app-hint)]">
+                        {props.machines.length === 0 ? t('misc.noMachines') : requestedMachineId ? t('newSession.machineUnavailable') : null}
+                    </p>
+                )}
+                {blockingStatus}
+            </div>
+
+            {isMobile && !mobileOverlay ? (
+                <div
+                    data-testid="mobile-start-bar"
+                    className="sticky bottom-0 z-10 -mx-4 mt-auto border-t border-[var(--app-divider)] bg-[var(--app-bg)] px-4 pb-3 pt-3"
+                    style={{ bottom: 'var(--app-floating-bottom-offset, 0px)' }}
+                >
+                    {renderStartButton('mobile')}
                 </div>
             ) : null}
 
-            <FolderPickerModal
-                isOpen={folderPicker !== null}
-                api={props.api}
-                machines={props.machines}
-                machineId={pickerMachineId}
-                selectedPath={pickerMachineId === machineId ? trimmedDirectory : ''}
-                recentPaths={pickerRecentPaths}
-                knownPaths={pickerKnownPaths}
-                onMachineChange={(id) => setFolderPicker((picker) => picker && { ...picker, machineId: id })}
-                onConfirm={handleFolderPickerConfirm}
-                onClose={() => setFolderPicker(null)}
-                autoFocusSearch={folderPicker?.focusSearch}
-            />
             <CodexSessionSyncDialog
                 isOpen={isCodexImportDialogOpen}
                 onClose={() => setIsCodexImportDialogOpen(false)}

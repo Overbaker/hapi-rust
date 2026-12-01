@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { MachinePathsExistsResponse } from '@/types/api'
 
@@ -13,6 +13,11 @@ export function useMachinePathsExists(
 } {
     const [pathExistence, setPathExistence] = useState<Record<string, boolean>>({})
     const [outsideWorkspaceRoots, setOutsideWorkspaceRoots] = useState<Set<string>>(new Set())
+    const currentMachine = useRef({ machineId })
+
+    useLayoutEffect(() => {
+        currentMachine.current = { machineId }
+    }, [machineId])
 
     useEffect(() => {
         setPathExistence({})
@@ -52,7 +57,11 @@ export function useMachinePathsExists(
             return { exists: {} }
         }
 
+        const requestedMachine = currentMachine.current
         const result = await api.checkMachinePathsExists(machineId, pathsToCheck)
+        if (currentMachine.current !== requestedMachine || requestedMachine.machineId !== machineId) {
+            return result
+        }
         const exists = result.exists ?? {}
         setPathExistence((current) => ({ ...current, ...exists }))
         setOutsideWorkspaceRoots((current) => {

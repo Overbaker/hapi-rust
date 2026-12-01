@@ -5,6 +5,9 @@ export const queryKeys = {
     messages: (sessionId: string) => ['messages', sessionId] as const,
     sessionContentSearch: (sessionId: string, query: string) => ['session-content-search', sessionId, query] as const,
     machines: ['machines'] as const,
+    machineDirectory: (machineId: string, pathKey: string, includeHidden: boolean) => [
+        'machine-directory', machineId, pathKey, includeHidden
+    ] as const,
     sqliteStorage: ['sqlite-storage'] as const,
     hubSettings: ['hub-settings'] as const,
     passkeys: ['passkeys'] as const,
