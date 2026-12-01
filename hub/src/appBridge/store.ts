@@ -60,6 +60,10 @@ const SCHEMA_SQL = `
         last_seen_at INTEGER NOT NULL,
         PRIMARY KEY (server_id, tool_name, fingerprint, namespace, server_name, server_version)
     );
+    CREATE TABLE IF NOT EXISTS app_bridge_kv (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS app_bridge_mcp_reviews (
         server_id TEXT NOT NULL,
         tool_name TEXT NOT NULL,
@@ -361,6 +365,15 @@ export class AppBridgeStore {
                 reports: byKey.get(key(row.server_id, row.tool_name, row.fingerprint)) ?? []
             }
         })
+    }
+
+    getKv(key: string): string | null {
+        const row = this.db.prepare('SELECT value FROM app_bridge_kv WHERE key = ?').get(key) as { value: string } | null
+        return row?.value ?? null
+    }
+
+    setKv(key: string, value: string): void {
+        this.db.prepare('INSERT INTO app_bridge_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
     }
 
     countCalls(namespace: string): number {
