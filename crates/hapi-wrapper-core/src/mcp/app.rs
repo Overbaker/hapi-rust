@@ -187,11 +187,13 @@ mod tests {
 
     #[test]
     fn tools_keep_ts_key_order_and_flag_disabled() {
-        let out = format_tools(&json!({"endpoint":endpoint(),"guidance":"Model in metres.","tools":[
-            {"name":"a","title":"A","description":"d","tier":"read","enabled":true,"inputSchema":{"type":"object"}},
-            {"name":"b","title":"B","description":"e","tier":"write","enabled":false,"inputSchema":{"type":"object"}},
-            {"name":"c","title":"C","description":"f","tier":"script","enabled":false,"confirmInApp":true,"inputSchema":{"type":"object"}}
-        ]}));
+        let out = format_tools(
+            &json!({"endpoint":endpoint(),"guidance":"Model in metres.","tools":[
+                {"name":"a","title":"A","description":"d","tier":"read","enabled":true,"inputSchema":{"type":"object"}},
+                {"name":"b","title":"B","description":"e","tier":"write","enabled":false,"inputSchema":{"type":"object"}},
+                {"name":"c","title":"C","description":"f","tier":"script","enabled":false,"confirmInApp":true,"inputSchema":{"type":"object"}}
+            ]}),
+        );
         assert_eq!(
             out,
             concat!(
@@ -209,18 +211,25 @@ mod tests {
 
     #[test]
     fn call_results() {
-        let failed = format_call(&json!({"ok":false,"error":{"code":"ambiguous_endpoint","message":"Pick one."},"candidates":[endpoint()]}));
+        let failed = format_call(
+            &json!({"ok":false,"error":{"code":"ambiguous_endpoint","message":"Pick one."},"candidates":[endpoint()]}),
+        );
         assert_eq!(failed["isError"], true);
         assert_eq!(
             failed["content"][0]["text"],
             "ambiguous_endpoint: Pick one.\nConnected app windows:\n- abc123 · rhino 8.0 · document \"tower.3dm\" · on DESK-1 (Desk) · current target"
         );
-        let ok = format_call(&json!({"ok":true,"content":[{"type":"text","text":"{}"},{"type":"image","mimeType":"image/png","data":"AAAA"}]}));
+        let ok = format_call(
+            &json!({"ok":true,"content":[{"type":"text","text":"{}"},{"type":"image","mimeType":"image/png","data":"AAAA"}]}),
+        );
         assert!(ok.get("isError").is_none());
         assert_eq!(
             ok["content"],
             json!([{"type":"text","text":"{}"},{"type":"image","data":"AAAA","mimeType":"image/png"}])
         );
-        assert_eq!(format_call(&json!({"ok":true}))["content"][0]["text"], "Done.");
+        assert_eq!(
+            format_call(&json!({"ok":true}))["content"][0]["text"],
+            "Done."
+        );
     }
 }
