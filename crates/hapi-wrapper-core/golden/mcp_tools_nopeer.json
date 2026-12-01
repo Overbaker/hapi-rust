@@ -257,7 +257,7 @@
     {
       "name": "app_list",
       "title": "List Desktop Apps",
-      "description": "List the desktop app windows (Rhino, Revit) on the user's own workstation that this session can control, with endpoint id, app, open document and whether it is this session's current target. Call this first when the user asks to work in Rhino or Revit.",
+      "description": "List what this session can control on the user's own workstation: desktop app windows (Rhino, Revit) and third-party MCP servers (app \"mcp\", e.g. RhinoMCP) connected through App Bridge, with endpoint id, app, open document or server name, and whether it is this session's current target. Call this first when the user asks to work in Rhino, Revit, Grasshopper or a named MCP tool.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -307,7 +307,7 @@
           "tool": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 64,
+            "maxLength": 128,
             "description": "Tool name from app_tools"
           },
           "arguments": {
