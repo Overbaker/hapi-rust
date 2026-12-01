@@ -9,6 +9,14 @@ import { useTranslation } from '@/lib/use-translation'
 export const QUICK_CREATE_DEFAULT_AGENT: AgentFlavor = 'codex'
 
 /**
+ * Model requested for a one-click session, per agent (everything else default).
+ * Claude `opus` is the CLI alias the model picker lists as "Opus 5.5".
+ */
+export const QUICK_CREATE_MODEL_BY_AGENT: Partial<Record<AgentFlavor, string>> = {
+    claude: 'opus',
+}
+
+/**
  * Agents the machine reports as signed in: the runner's account probe says
  * `ok` (logged in) or `custom_provider` (API key / gateway). Only Codex, Claude
  * and Antigravity have a login probe, so other agents are never offered here.
