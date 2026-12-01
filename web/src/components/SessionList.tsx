@@ -1,4 +1,6 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
+import type { AgentFlavor } from '@hapi/protocol'
+import { SessionGroupQuickCreate } from '@/components/SessionGroupQuickCreate'
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
@@ -2050,6 +2052,8 @@ export function SessionList(props: {
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
     onNewSession: () => void
     onNewSessionInDirectory?: (args: { machineId: string | null; directory: string }) => void
+    /** One-click create in a group's folder with default settings (dashed "+ Create new session" row). */
+    onQuickCreateInDirectory?: (args: { machineId: string | null; directory: string; agent?: AgentFlavor }) => Promise<void>
     onBrowse?: () => void
     onRefresh: () => Promise<unknown> | void
     isLoading: boolean
@@ -2071,9 +2075,12 @@ export function SessionList(props: {
         selectedSessionId,
         machineLabelsById = {},
         machinesById = {},
-        onNewSessionInDirectory
+        onNewSessionInDirectory,
+        onQuickCreateInDirectory
     } = props
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
+    const [quickCreating, setQuickCreating] = useState<{ key: string; agent: AgentFlavor | 'default' } | null>(null)
+    const [quickCreateError, setQuickCreateError] = useState<{ key: string; message: string } | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const hasJobs = useMemo(() => props.sessions.some(hasRunningAttachedJob), [props.sessions])
@@ -3099,6 +3106,31 @@ export function SessionList(props: {
         />
     )
 
+    // First row of every folder group: a dashed "+ Create new session" box that
+    // creates a session in that folder right away (Auto, other defaults).
+    const renderQuickCreateRow = (group: SessionGroup) => {
+        if (!onQuickCreateInDirectory || group.directory === 'Other') return null
+        return (
+            <SessionGroupQuickCreate
+                api={api}
+                machineId={group.machineId}
+                busyAgent={quickCreating?.key === group.key ? quickCreating.agent : null}
+                disabled={quickCreating !== null && quickCreating.key !== group.key}
+                error={quickCreateError?.key === group.key ? quickCreateError.message : null}
+                onCreate={(agent) => {
+                    setQuickCreating({ key: group.key, agent: agent ?? 'default' })
+                    setQuickCreateError(null)
+                    void onQuickCreateInDirectory({ machineId: group.machineId, directory: group.directory, agent })
+                        .catch((err: unknown) => setQuickCreateError({
+                            key: group.key,
+                            message: err instanceof Error && err.message ? err.message : t('sessions.group.quickCreate.error'),
+                        }))
+                        .finally(() => setQuickCreating(null))
+                }}
+            />
+        )
+    }
+
     const renderDirectoryGroup = (group: SessionGroup) => {
         const isCollapsed = isGroupCollapsed(group)
         const lineage = lineageByGroupKey.get(group.key) ?? buildGroupLineage(group.sessions)
@@ -3161,6 +3193,7 @@ export function SessionList(props: {
                 <div className="flex flex-col ml-3 pl-1" data-open={!isCollapsed || undefined}>
                     <CollapsiblePanel open={!isCollapsed}>
                         <div className="h-1" />
+                        {renderQuickCreateRow(group)}
                     </CollapsiblePanel>
                     {visibleRoots.map((s, index) => {
                         const descendants = lineage.descendantsByRootId.get(s.id) ?? []
