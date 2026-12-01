@@ -3691,6 +3691,30 @@ describe('NewSession folder-first launch', () => {
         }))
     })
 
+    it('keeps a requested separate folder while the same repository reloads', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'kept-worktree' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+        pickTarget('/srv/atlas', true)
+        fireEvent.click(screen.getByTestId('separate-folder-hint'))
+        fireEvent.change(screen.getByTestId('separate-folder-name'), { target: { value: 'Hero Layout' } })
+
+        // Toggling hidden files reloads the listing: no target, then the same repo again.
+        act(() => mocks.browserProps!.onTargetChange(null, { machineId: 'machine-1', path: '/srv/atlas' }))
+        expect(screen.getByTestId('create')).toBeDisabled()
+        pickTarget('/srv/atlas', null)
+        pickTarget('/srv/atlas', true)
+        expect(screen.getByTestId('separate-folder')).toHaveAttribute('data-expanded', 'true')
+        expect(screen.getByTestId('separate-folder-name')).toHaveValue('Hero Layout')
+
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('kept-worktree'))
+        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            directory: '/srv/atlas', sessionType: 'worktree', worktreeName: 'Hero Layout'
+        }))
+    })
+
     it('spawns a worktree only while the separate folder option is visible and open (P6)', async () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'worktree-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"

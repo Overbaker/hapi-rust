@@ -442,6 +442,9 @@ export function FolderBrowser(props: FolderBrowserProps) {
     }, [currentDir, navigateTo, parentDir])
 
     const changeMachine = useCallback((id: string, path?: string) => {
+        // An explicit machine choice drops the deep-linked folder: it belongs to
+        // the machine the link named, not to the one picked now.
+        setRouteActive(false)
         const next = machines.find((candidate) => candidate.id === id)
         const nextPlatform = next?.metadata?.platform
         const nextPath = path ? normalizeMachinePath(path, nextPlatform) : undefined
