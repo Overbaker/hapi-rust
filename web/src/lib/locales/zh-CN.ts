@@ -1640,7 +1640,7 @@ export default {
   'settings.apps.write.revit': '默认关闭：在 Revit 工作共享模型中的修改会影响整个团队。',
   'settings.apps.write.error': '保存设置失败。',
   'settings.apps.script.title': '脚本',
-  'settings.apps.script.description': '脚本工具会在应用内运行 AI 编写的代码（例如 Rhino 中的 Python）。默认关闭。',
+  'settings.apps.script.description': '脚本工具会在应用内运行 AI 编写的代码（例如 Rhino 中的 Python）。默认开启；每次运行都要在应用里确认。',
   'settings.apps.script.toggle': '允许在 {app} 中运行脚本',
   'settings.apps.script.warning': 'AI 可以在应用内运行它编写的代码；每次运行都会在应用中显示，并且必须在应用中确认。',
   'settings.apps.write.mcp': '适用于所有已批准且标记为“写入”的第三方 MCP 工具。',

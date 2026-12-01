@@ -528,7 +528,7 @@ export default {
   'settings.general.shareOwnerSettings': '允許 namespace 使用者使用擁有者設定',
   'settings.general.shareOwnerSettings.desc': '其他 namespace 的使用者可檢視與修改 GitHub PR 感知、語音服務金鑰、Hub 儲存空間、Codex 桌面控制及 Cursor 工作階段匯入。預設開啟。',
   'settings.general.githubPrAwareness': 'GitHub PR 感知',
-  'settings.general.githubPrAwareness.desc': '顯示 PR 標籤，並允許工作階段關聯至 GitHub Pull Request。預設關閉。',
+  'settings.general.githubPrAwareness.desc': '顯示 PR 標籤，並允許工作階段關聯至 GitHub Pull Request。預設開啟；每次執行都要在應用程式裡確認。',
   'settings.general.githubPrAwareness.envPinned': '由 HAPI_GITHUB_PR_AWARENESS 固定',
 
   'dialog.archive.title': '封存工作階段',

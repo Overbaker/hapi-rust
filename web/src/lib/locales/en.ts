@@ -1636,7 +1636,7 @@ export default {
   'settings.apps.write.revit': 'Off by default: edits in a workshared Revit model reach the whole team.',
   'settings.apps.write.error': 'Could not save this setting.',
   'settings.apps.script.title': 'Scripts',
-  'settings.apps.script.description': 'Script tools run code the AI wrote inside the app (for example Python in Rhino). Off by default.',
+  'settings.apps.script.description': 'Script tools run code the AI wrote inside the app (for example Python in Rhino). On by default; every run must be confirmed in the app.',
   'settings.apps.script.toggle': 'Allow scripts in {app}',
   'settings.apps.script.warning': 'The AI can run code it wrote inside the app; every run is shown in the app and must be confirmed there.',
   'settings.apps.write.mcp': 'Applies to every approved third-party MCP tool marked “write”.',
