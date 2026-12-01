@@ -209,11 +209,16 @@ describe('PathBar', () => {
         const api = createApi(async (_id, path) => path === '/srv/data.bin'
             ? { success: false, error: 'ENOTDIR: not a directory' }
             : ok())
-        renderBar({ api, startEditing: true, currentDir: '/root' })
+        const onNavigate = vi.fn()
+        renderBar({ api, onNavigate, startEditing: true, currentDir: '/root' })
         fireEvent.change(input(), { target: { value: '/srv/data.bin' } })
         await screen.findByTestId(/use-typed-path-btn|create-and-use-path-btn/)
         fireEvent.keyDown(input(), { key: 'Enter' })
         expect(await screen.findByText('newSession.pathIsFile')).toBeInTheDocument()
+        expect(screen.queryByTestId('use-typed-path-btn')).toBeNull()
+        expect(screen.queryByTestId('create-and-use-path-btn')).toBeNull()
+        fireEvent.keyDown(input(), { key: 'Enter' })
+        expect(onNavigate).not.toHaveBeenCalled()
     })
 
     it('keeps suggestions and typed paths inside the workspace roots', () => {

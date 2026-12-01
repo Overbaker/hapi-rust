@@ -538,7 +538,6 @@ export default {
   'newSession.browser.columnModified': 'Изменено',
   'newSession.browser.startHereLabel': 'Начать в',
   'newSession.browser.noTarget': 'Выберите папку или создайте новую',
-  'newSession.browser.openHint': 'Дважды щёлкните папку, чтобы открыть',
   'newSession.browser.open': 'Открыть {name}',
   'newSession.browser.empty': 'Папка пуста',
   'newSession.browser.largeFolder': 'В папке {count} элементов. Быстрее найти через поиск в строке пути.',

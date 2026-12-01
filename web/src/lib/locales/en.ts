@@ -659,7 +659,6 @@ export default {
   'newSession.browser.columnModified': 'Modified',
   'newSession.browser.startHereLabel': 'Start in',
   'newSession.browser.noTarget': 'Select a folder, or create a new one',
-  'newSession.browser.openHint': 'Double-click a folder to open it',
   'newSession.browser.open': 'Open {name}',
   'newSession.browser.empty': 'This folder is empty',
   'newSession.browser.largeFolder': 'This folder has {count} items. Search with the path bar to find one faster.',

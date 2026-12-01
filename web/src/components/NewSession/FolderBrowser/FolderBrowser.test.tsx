@@ -75,8 +75,9 @@ function Harness(props: HarnessProps) {
                 props.onLayoutChange?.(next)
                 setLayout(next)
             }}
-            onTargetChange={(target) => {
-                props.onTargetChange?.(target)
+            onTargetChange={(target, pending) => {
+                if (pending) props.onTargetChange?.(target, pending)
+                else props.onTargetChange?.(target)
                 setTargetPath(target?.path ?? '')
             }}
             onMachineChange={(id, path) => {
@@ -147,7 +148,7 @@ describe('FolderBrowser', () => {
 
         await findRow(`${ATLAS}/src`)
         expect(footer()).toHaveTextContent(ATLAS)
-        await waitFor(() => expect(lastTarget(onTargetChange)).toEqual({ machineId: 'linux', path: ATLAS, isGitRepo: true }))
+        await waitFor(() => expect(lastTarget(onTargetChange)).toMatchObject({ machineId: 'linux', path: ATLAS, isGitRepo: true }))
         expect(within(footer().parentElement!).getByText('Git')).toBeInTheDocument()
     })
 
@@ -199,7 +200,7 @@ describe('FolderBrowser', () => {
         fireEvent.doubleClick(rowFor(`${ATLAS}/src`)!)
         await findRow(`${ATLAS}/src/components`)
         expect(footer()).toHaveTextContent(`${ATLAS}/src`)
-        await waitFor(() => expect(lastTarget(onTargetChange)).toEqual({ machineId: 'linux', path: `${ATLAS}/src`, isGitRepo: false }))
+        await waitFor(() => expect(lastTarget(onTargetChange)).toMatchObject({ machineId: 'linux', path: `${ATLAS}/src`, isGitRepo: false }))
 
         fireEvent.keyDown(list(), { key: 'Backspace' })
         const src = await findRow(`${ATLAS}/src`)
@@ -313,7 +314,7 @@ describe('FolderBrowser', () => {
         fireEvent.keyDown(input, { key: 'Enter' })
         await findRow('D:\\Projects\\field-guide\\README.md')
         expect(footer()).toHaveTextContent('D:\\Projects\\field-guide')
-        await waitFor(() => expect(lastTarget(onTargetChange)).toEqual({ machineId: 'win', path: 'D:\\Projects\\field-guide', isGitRepo: true }))
+        await waitFor(() => expect(lastTarget(onTargetChange)).toMatchObject({ machineId: 'win', path: 'D:\\Projects\\field-guide', isGitRepo: true }))
     })
 
     it('falls back to drive shortcuts derived from known paths when the runner cannot list drives', async () => {
@@ -353,7 +354,7 @@ describe('FolderBrowser', () => {
             entries.push({ name: 'demo', type: 'directory', isGitRepo: false })
             return { success: true, path }
         })
-        renderBrowser({ api, autoCandidates: { recentPaths: ['/root/projects'], recentProjectPaths: [] } })
+        renderBrowser({ api, layout: 'expanded', autoCandidates: { recentPaths: ['/root/projects'], recentProjectPaths: [] } })
         await findRow('/root/projects/alpha')
         fireEvent.click(screen.getByTestId('folder-browser-new-folder-row'))
         fireEvent.change(screen.getByTestId('new-folder-name-input'), { target: { value: 'demo' } })
@@ -398,6 +399,57 @@ describe('FolderBrowser', () => {
             if (state) expect(state.isInvalidated).toBe(true)
         }
         expect(view.client.getQueryState(machineDirectoryQueryOptions(api, 'linux', ATLAS, false, 'linux').queryKey)).toBeDefined()
+    })
+
+    it.each(['double-click', 'Enter'] as const)('keeps a selected child confirmed on %s until its own read proves it unavailable', async (action) => {
+        const child = `${ATLAS}/src`
+        const response = Promise.withResolvers<MachineListDirectoryResponse>()
+        const onTargetChange = vi.fn()
+        const api = createApi((_id, path) => path === child
+            ? response.promise
+            : (projectFs as Record<string, Record<string, Listing>>).linux![path])
+        renderBrowser({ api, onTargetChange, autoCandidates: { recentPaths: [ATLAS], recentProjectPaths: [] } })
+        const row = await findRow(child)
+        fireEvent.click(row)
+        expect(lastTarget(onTargetChange)).toMatchObject({ path: child, isGitRepo: false, confirmedAt: expect.any(Number) })
+        onTargetChange.mockClear()
+
+        if (action === 'Enter') fireEvent.keyDown(list(), { key: 'Enter' })
+        else fireEvent.doubleClick(row)
+        expect(footer()).toHaveTextContent(child)
+        expect(onTargetChange).not.toHaveBeenCalled()
+        expect(footer()).not.toHaveAttribute('aria-busy')
+
+        await act(async () => response.resolve({ success: false, error: 'EACCES: permission denied' }))
+        expect(await screen.findByRole('alert')).toHaveTextContent('newSession.browser.noPermission')
+        expect(lastTarget(onTargetChange)).toBeNull()
+    })
+
+    it('reads the Git parent with the visible hidden-files preference', async () => {
+        localStorage.setItem('hapi:workspaceBrowserShowHidden', '1')
+        const api = createApi(projectFs)
+        const onTargetChange = vi.fn()
+        renderBrowser({ api, onTargetChange, autoCandidates: { recentPaths: [ATLAS], recentProjectPaths: [] } })
+        await waitFor(() => expect(lastTarget(onTargetChange)).toMatchObject({ path: ATLAS, isGitRepo: true }))
+        expect(api.listMachineDirectory.mock.calls.filter(([, path]) => path === '/root/projects'))
+            .toEqual([['linux', '/root/projects', { includeHidden: true }]])
+    })
+
+    it('uses the CSS grid transition for the sidebar and a document transition for layout', () => {
+        const startViewTransition = vi.fn((update: () => void) => update())
+        Object.defineProperty(document, 'startViewTransition', { configurable: true, value: startViewTransition })
+        try {
+            renderBrowser({ api: createApi(projectFs) })
+            fireEvent.click(screen.getByTestId('folder-browser-sidebar-toggle'))
+            expect(screen.getByTestId('folder-browser-sidebar').closest('[style*="grid-template-columns"]'))
+                .toHaveClass('transition-[grid-template-columns]')
+            expect(startViewTransition).not.toHaveBeenCalled()
+
+            fireEvent.click(screen.getByTestId('folder-browser-layout-toggle'))
+            expect(startViewTransition).toHaveBeenCalledOnce()
+        } finally {
+            Reflect.deleteProperty(document, 'startViewTransition')
+        }
     })
 
     it('keeps an opening folder in the footer, dimmed and busy, while reporting no target until it loads', async () => {
@@ -458,7 +510,9 @@ describe('FolderBrowser', () => {
         await waitFor(() => expect(within(slot()).getByText('Git')).toBeInTheDocument())
         const loaded = { box: box().className, line: line().className, slot: slot().className }
         expect(loaded.slot.split(/\s+/)).toEqual(expect.arrayContaining(['w-10', 'shrink-0']))
-        expect(slot().nextElementSibling).toHaveTextContent('· linux')
+        expect(slot().nextElementSibling).toBeNull()
+        expect(box()).not.toHaveTextContent('linux')
+        expect(box()).not.toHaveTextContent('newSession.browser.openHint')
         expect(loaded.box.split(/\s+/).filter((token) => /^(min-|max-)?h-/.test(token))).toEqual(['h-10'])
 
         fireEvent.doubleClick(rowFor(`${ATLAS}/src`)!)
@@ -692,9 +746,9 @@ describe('FolderBrowser', () => {
         const props: HarnessProps = { api, onTargetChange, echoTarget: true, autoCandidates: { recentPaths: ['/root/work/app'], recentProjectPaths: [] } }
         const view = renderBrowser(props)
         await findRow('/root/work/app/src')
-        await waitFor(() => expect(lastTarget(onTargetChange)).toEqual({ machineId: 'linux', path: '/root/work/app', isGitRepo: null }))
+        await waitFor(() => expect(lastTarget(onTargetChange)).toMatchObject({ machineId: 'linux', path: '/root/work/app', isGitRepo: null }))
         await act(async () => finishParent({ success: true, entries: [{ name: 'app', type: 'directory', isGitRepo: true }] }))
-        await waitFor(() => expect(lastTarget(onTargetChange)).toEqual({ machineId: 'linux', path: '/root/work/app', isGitRepo: true }))
+        await waitFor(() => expect(lastTarget(onTargetChange)).toMatchObject({ machineId: 'linux', path: '/root/work/app', isGitRepo: true }))
 
         fireEvent.click(screen.getByTestId('folder-browser-sidebar-toggle'))
         fireEvent.click(screen.getByRole('button', { name: /newSession\.shortcuts\.home/ }))
@@ -766,7 +820,7 @@ describe('FolderBrowser', () => {
         expect(rowFor('/shared/app/from-b')).toBeDefined()
         expect(lastTarget(onTargetChange)?.machineId).toBe('laptop')
         expect(onTargetChange.mock.calls.some(([target]) => target?.machineId === 'linux')).toBe(false)
-        expect(footer().parentElement).toHaveTextContent('Laptop')
+        expect(screen.getByTestId('folder-browser-machine')).toHaveValue('laptop')
     })
 
     it('shows the no-machine state at half height', () => {
@@ -902,7 +956,7 @@ describe('FolderBrowser on phones', () => {
         }
         expect(screen.getByTestId('folder-browser-pathbar')).toHaveClass('h-12')
         for (const crumb of screen.getAllByTestId('folder-browser-crumb')) expect(crumb).toHaveClass('h-11')
-        expect(screen.getByTestId('folder-browser-new-folder-row').style.height).toBe('44px')
+        expect(screen.queryByTestId('folder-browser-new-folder-row')).toBeNull()
         fireEvent.click(screen.getByTestId('folder-browser-new-folder'))
         expect(screen.getByTestId('new-folder-name-input')).toHaveClass('h-11')
         expect(screen.getByTestId('create-folder-submit-btn')).toHaveClass('h-11')

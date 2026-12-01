@@ -8,6 +8,7 @@ import { getFriendlyFolderName } from '@/utils/path'
 import { directoryCacheKey, isWithinWorkspaceRoots } from './folderBrowserModel'
 
 export const MAX_SIDEBAR_RECENT = 8
+export const HALF_SIDEBAR_RECENT = 4
 
 export type RecentProject = { machineId: string; path: string; machineTitle: string; lastActiveAt: number | null }
 
@@ -23,6 +24,8 @@ export type FolderSidebarProps = {
     showHidden: boolean
     refreshing: boolean
     coarse?: boolean
+    showMachines?: boolean
+    recentLimit?: number
     onNavigate: (path: string) => void
     onOpenRecent: (machineId: string, path: string) => void
     onSelectMachine: (machineId: string) => void
@@ -80,7 +83,7 @@ function Item(props: {
 export const FolderSidebar = memo(function FolderSidebar(props: FolderSidebarProps) {
     const {
         machines, machineId, homeDir, workspaceRoots, drives, recentProjects, currentDir, platform,
-        showHidden, refreshing, coarse = false, onNavigate, onOpenRecent, onSelectMachine, onToggleHidden, onRefresh,
+        showHidden, refreshing, coarse = false, showMachines = true, recentLimit = MAX_SIDEBAR_RECENT, onNavigate, onOpenRecent, onSelectMachine, onToggleHidden, onRefresh,
     } = props
     const { t } = useTranslation()
     const currentKey = currentDir ? directoryCacheKey(currentDir, platform) : null
@@ -90,13 +93,13 @@ export const FolderSidebar = memo(function FolderSidebar(props: FolderSidebarPro
             ? workspaceRoots
             : machines.find((machine) => machine.id === project.machineId)?.metadata?.workspaceRoots ?? []
         return isWithinWorkspaceRoots(project.path, roots)
-    }).slice(0, MAX_SIDEBAR_RECENT)
+    }).slice(0, recentLimit)
     const showHome = Boolean(homeDir && isWithinWorkspaceRoots(homeDir, workspaceRoots))
 
     return (
         <div data-testid="folder-browser-sidebar" className="flex h-full min-h-0 flex-col">
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-2">
-                {machines.length > 1 ? (
+                {showMachines && machines.length > 1 ? (
                     <Section title={t('newSession.browser.computers')}>
                         {machines.map((machine) => (
                             <Item

@@ -663,7 +663,6 @@ export default {
   'newSession.browser.columnModified': '修改时间',
   'newSession.browser.startHereLabel': '将在这里开始',
   'newSession.browser.noTarget': '选择一个文件夹，或新建一个',
-  'newSession.browser.openHint': '双击文件夹进入',
   'newSession.browser.open': '进入 {name}',
   'newSession.browser.empty': '这个文件夹是空的',
   'newSession.browser.largeFolder': '这个文件夹有 {count} 项，在路径栏里搜索会更快。',

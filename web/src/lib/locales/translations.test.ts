@@ -44,7 +44,6 @@ const NEW_SESSION_KEYS = [
     'newSession.browser.columnModified',
     'newSession.browser.startHereLabel',
     'newSession.browser.noTarget',
-    'newSession.browser.openHint',
     'newSession.browser.open',
     'newSession.browser.empty',
     'newSession.browser.largeFolder',
