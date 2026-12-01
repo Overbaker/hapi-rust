@@ -59,6 +59,16 @@ it('lists qualified owners only for peer discovery and inspects a matching targe
         expect((await app.request('/team-peers/carol-session?namespace=bob')).status).toBe(404)
         const report = await (await app.request('/team-peers/bob-session?namespace=bob')).json()
         expect(report).toMatchObject({ namespace: 'bob', messages: [{ text: 'hello' }] })
+        for (const setting of [undefined, '*']) {
+            if (setting === undefined) delete process.env.HAPI_TEAM_PEER_NAMESPACES
+            else process.env.HAPI_TEAM_PEER_NAMESPACES = setting
+            const listed = await app.request('/sessions', { headers: { 'X-Hapi-Peer-List': '1' } })
+            expect(await listed.json()).toMatchObject({ sessions: [
+                { namespace: 'alice' }, { namespace: 'bob' }, { namespace: 'carol', foreignPeer: true }
+            ] })
+            expect((await app.request('/team-peers/carol-session?namespace=carol')).status).toBe(200)
+            expect((await app.request('/team-peers/carol-session?namespace=bob')).status).toBe(404)
+        }
     } finally {
         if (previous === undefined) delete process.env.HAPI_TEAM_PEER_NAMESPACES
         else process.env.HAPI_TEAM_PEER_NAMESPACES = previous

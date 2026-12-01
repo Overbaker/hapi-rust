@@ -3,17 +3,20 @@ import { extractAssistantPlainText, extractUserPlainText, isObject } from '@hapi
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 
-export function teamNamespaces(): Set<string> {
-    return new Set((process.env.HAPI_TEAM_PEER_NAMESPACES ?? '').split(',').map(s => s.trim()).filter(Boolean))
+export function teamNamespaceFilter(): (namespace: string) => boolean {
+    const configured = process.env.HAPI_TEAM_PEER_NAMESPACES?.trim()
+    if (configured === undefined || configured === '*') return () => true
+    const allowed = new Set(configured.split(',').map(name => name.trim()).filter(Boolean))
+    return namespace => allowed.has(namespace)
 }
 
 export function createTeamPeerRoutes(getEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     app.use('/team-peers/:id', async (c, next) => {
-        const team = teamNamespaces()
+        const participates = teamNamespaceFilter()
         const target = c.req.query('namespace')
         const source = c.get('namespace')
-        if (!target || target === source || !team.has(source) || !team.has(target)) {
+        if (!target || target === source || !participates(source) || !participates(target)) {
             return c.json({ error: 'Peer unavailable' }, 404)
         }
         return next()
