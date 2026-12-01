@@ -32,7 +32,7 @@ CLI_API_TOKEN="your-base-token:alice"
 ## Limitations and gotchas
 
 - Hub-side `CLI_API_TOKEN` must not include `:<namespace>`. The hub validates the token from both the environment variable and `settings.json`, and refuses to start with an error if a suffix is present.
-- Namespaces are isolated: sessions, machines, and users are not visible across namespaces.
+- Ordinary session, machine, and user APIs are namespace-scoped. [Team peer tools](./peer-sessions.md#team-namespaces) share session discovery, recent conversation text, and online messaging across namespaces by default.
 - Each namespace has its own copy of these settings, starting from the defaults (off; stock spawn-peer agent): **Settings → General** → input-translation default, session summary toggles, and spawn-peer agent defaults; **Settings → Chat** → automatic retry of Cursor model errors. A change in one namespace never affects another.
 - Owner settings — GitHub PR awareness (hub-wide), voice provider credentials, Hub storage, Codex desktop controls and Cursor session import — are open to every namespace by default. The hub owner can turn **Settings → General → Let namespace users use owner settings** off to keep them to the `default` namespace.
 - The hub and the CLI on the same machine share `~/.hapi/settings.json`. Running `hapi auth login` with a `base:namespace` token there saves it as the hub's `cliApiToken`, and the hub then refuses to start. On the hub machine, give namespaced CLIs their own `HAPI_HOME` or set `CLI_API_TOKEN` in their environment only.

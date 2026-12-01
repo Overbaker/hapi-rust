@@ -1,4 +1,4 @@
-import { teamNamespaces } from './teamPeers'
+import { teamNamespaceFilter } from './teamPeers'
 import { compareSessionSummaries } from '@hapi/protocol'
 import {
     AcknowledgeModelErrorRequestSchema,
@@ -238,9 +238,9 @@ export function createSessionsRoutes(
         // Peer discovery lists live sessions only, filtered before limit truncation.
         const activeOnly = c.req.query('active') === 'true'
 
-        const team = teamNamespaces()
-        if (c.req.header('X-Hapi-Peer-List') === '1' && team.has(namespace)) {
-            const sessions = engine.getSessions().filter(s => team.has(s.namespace) && (!activeOnly || s.active))
+        const participates = teamNamespaceFilter()
+        if (c.req.header('X-Hapi-Peer-List') === '1' && participates(namespace)) {
+            const sessions = engine.getSessions().filter(s => participates(s.namespace) && (!activeOnly || s.active))
                 .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit ?? 500)
                 .map(s => ({ id: s.id, namespace: s.namespace, foreignPeer: s.namespace !== namespace,
                     active: s.active, thinking: s.thinking, updatedAt: s.updatedAt, metadata: {

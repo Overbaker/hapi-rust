@@ -4,7 +4,7 @@ description: "Let agents list, inspect, message and spawn other HAPI sessions wi
 
 # Peer sessions
 
-By default, agents running under HAPI can find, read, message, and start other HAPI sessions on the same hub and namespace. Use this to hand work to another agent, ask a session that already has the context, or split a task across several sessions and collect the answers.
+By default, agents can find and inspect sessions across namespaces on the same hub and message online peers. Starting a session is scoped to the caller’s namespace. Use this to hand work to another agent, ask a session that already has the context, or split a task across several sessions and collect the answers.
 
 The agent does this through four MCP tools that HAPI adds to the session. The same actions are available as `hapi` shell commands.
 
@@ -113,13 +113,13 @@ Set `HAPI_DISABLE_PEER_TOOLS=1` (or `true` / `yes`) in the runner's environment 
 
 ## Limits
 
-- Peers share a hub. Access across namespaces requires the team configuration below.
+- Peers share a hub. The team configuration below controls access across namespaces.
 - `directory` must already exist on the target machine.
 - Only one target per call. There is no broadcast.
 - Do not create sessions with `POST /api/machines/:id/spawn` plus a message field — the hub rejects it. Use `spawn_peer`.
 
 ### Team namespaces
 
-The hub administrator can set `HAPI_TEAM_PEER_NAMESPACES=alice,bob` in the **hub** environment and restart the hub. All listed namespaces share their session directory and recent conversation text with each other. Leaving the variable unset keeps peer access within each namespace.
+The hub administrator can set `HAPI_TEAM_PEER_NAMESPACES=alice,bob` in the **hub** environment and restart the hub. All listed namespaces share their session directory and recent conversation text with each other. Leaving the variable unset or setting it to `*` shares peers across all current and future namespaces on this hub. Set it to an explicit empty value to disable cross-namespace sharing.
 
 In a participating namespace, `list_peers` shows the owner namespace. Copy the full `id@namespace` from a teammate's row into `inspect_peer` or `ping_peer` (or the corresponding CLI command). The hub verifies the session belongs to that namespace. A team ping queues a text message on an online session, prefixed with the authenticated sender namespace. To follow up, inspect the same qualified target. Waking, steering, spawning, permission changes, and automatic reply forwarding remain scoped to the caller's namespace.
