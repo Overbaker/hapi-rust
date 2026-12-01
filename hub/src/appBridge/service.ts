@@ -32,6 +32,7 @@ import {
     type AppBridgeToolsResponse
 } from '@hapi/protocol/appBridge'
 import { CatalogVerifier } from './catalog'
+import type { PortalReviewerSync } from './reviewers'
 import { AppBridgePairings } from './pairing'
 import { AppBridgeStore, type StoredBridgeToken } from './store'
 import { DEFAULT_NAMESPACE } from '../utils/accessToken'
@@ -105,6 +106,8 @@ export function mcpToolFingerprint(tool: AppBridgeMcpTool): string {
 export type AppBridgeServiceOptions = {
     /** Namespaces allowed to review third-party MCP tools. Empty: only the `default` namespace. */
     mcpReviewers?: string[]
+    /** Reviewers managed in AIRPortal and pulled by the hub (see PortalReviewerSync). */
+    portalReviewers?: PortalReviewerSync
     /** Public keys that may sign plugin tool catalogs (see parseCatalogKeys). */
     catalogKeys?: Map<string, import('node:crypto').KeyObject>
 }
@@ -132,13 +135,17 @@ export class AppBridgeService {
     /** sessionId -> selected endpoint ids. In-memory: lost on hub restart. */
     private readonly targets = new Map<string, { namespace: string; endpointIds: string[] }>()
 
+    /** Break-glass reviewers from HAPI_APP_BRIDGE_ADMINS; always honoured. */
     private readonly mcpReviewers: Set<string>
+    private readonly portalReviewers: PortalReviewerSync | null
     private readonly catalogs: CatalogVerifier
 
     constructor(readonly store: AppBridgeStore, options: AppBridgeServiceOptions = {}) {
         this.pairings = new AppBridgePairings(store)
         const reviewers = (options.mcpReviewers ?? []).map((ns) => ns.trim()).filter(Boolean)
-        this.mcpReviewers = new Set(reviewers.length > 0 ? reviewers : [DEFAULT_NAMESPACE])
+        this.portalReviewers = options.portalReviewers ?? null
+        // Without any configuration only the hub owner's `default` namespace may review.
+        this.mcpReviewers = new Set(reviewers.length > 0 || this.portalReviewers ? reviewers : [DEFAULT_NAMESPACE])
         this.catalogs = new CatalogVerifier(options.catalogKeys ?? new Map())
     }
 
@@ -462,7 +469,22 @@ export class AppBridgeService {
     // ---------- third-party MCP review (admins) ----------
 
     isMcpReviewer(namespace: string): boolean {
-        return this.mcpReviewers.has(namespace)
+        return this.mcpReviewers.has(namespace) || (this.portalReviewers?.has(namespace) ?? false)
+    }
+
+    /** Lets a reviewer just assigned in the Portal see the review page after a reload. */
+    async refreshReviewersIfStale(): Promise<void> {
+        await this.portalReviewers?.refreshIfStale()
+    }
+
+    reviewerSync(): AppBridgeMcpReviewResponse['reviewerSync'] {
+        const portal = this.portalReviewers?.status()
+        return {
+            hubReviewers: [...this.mcpReviewers].sort(),
+            portal: portal
+                ? { configured: true, reviewers: portal.reviewers, lastSyncAt: portal.lastSyncAt, lastError: portal.lastError }
+                : { configured: false, reviewers: [], lastSyncAt: null, lastError: null }
+        }
     }
 
     mcpReview(): AppBridgeMcpReviewResponse {
@@ -488,6 +510,7 @@ export class AppBridgeService {
             })
         }
         return {
+            reviewerSync: this.reviewerSync(),
             servers: [...servers.entries()].map(([id, server]) => ({
                 id,
                 names: [...server.names],

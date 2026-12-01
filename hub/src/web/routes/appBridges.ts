@@ -50,9 +50,10 @@ export function createBridgePairingRoutes(): Hono {
 export function createAppBridgeWebRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
-    app.get('/app-bridges', (c) => {
+    app.get('/app-bridges', async (c) => {
         const service = getAppBridge()
         if (!service) return c.json(NOT_READY, 503)
+        await service.refreshReviewersIfStale()
         return c.json(service.overview(c.get('namespace')))
     })
 
@@ -89,9 +90,10 @@ export function createAppBridgeWebRoutes(getSyncEngine: () => SyncEngine | null)
     })
 
     // Third-party MCP tool review. Hub admins only (HAPI_APP_BRIDGE_ADMINS).
-    app.get('/app-bridges/mcp-review', (c) => {
+    app.get('/app-bridges/mcp-review', async (c) => {
         const service = getAppBridge()
         if (!service) return c.json(NOT_READY, 503)
+        await service.refreshReviewersIfStale()
         if (!service.isMcpReviewer(c.get('namespace'))) return c.json({ error: 'Not allowed' }, 403)
         return c.json(service.mcpReview())
     })

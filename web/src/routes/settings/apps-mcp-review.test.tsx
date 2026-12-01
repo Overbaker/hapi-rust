@@ -43,6 +43,7 @@ function version(fingerprint: string, overrides: Partial<AppBridgeMcpToolVersion
 
 function review(): AppBridgeMcpReviewResponse {
     return {
+        reviewerSync: { hubReviewers: ['jovian'], portal: { configured: false, reviewers: [], lastSyncAt: null, lastError: null } },
         servers: [{
             id: 'rhinomcp',
             names: ['RhinoMCP', 'rhino-mcp'],
@@ -106,6 +107,17 @@ describe('SettingsAppsMcpReviewPage', () => {
         api.getAppBridgeMcpReview.mockRejectedValue(new ApiError('HTTP 403', 403))
         renderPage()
         expect(await screen.findByText('Only hub admins can review third-party MCP tools.')).toBeInTheDocument()
+    })
+
+    it('shows where reviewers come from, including a failed AIRPortal sync', async () => {
+        api.getAppBridgeMcpReview.mockResolvedValue({
+            ...review(),
+            reviewerSync: { hubReviewers: ['jovian'], portal: { configured: true, reviewers: ['hfeng', 'rico'], lastSyncAt: null, lastError: 'Portal unreachable' } },
+        })
+        renderPage()
+        expect(await screen.findByText('Hub reviewers (server config): jovian')).toBeInTheDocument()
+        expect(screen.getByText(/AIRPortal reviewers: hfeng, rico · last synced never/)).toBeInTheDocument()
+        expect(screen.getByText('(sync failed: Portal unreachable)')).toBeInTheDocument()
     })
 
     it('shows the server, the newest version first and its review details', async () => {
@@ -174,7 +186,7 @@ describe('SettingsAppsMcpReviewPage', () => {
     })
 
     it('shows an empty state when nothing is pending', async () => {
-        api.getAppBridgeMcpReview.mockResolvedValue({ servers: [{ id: 'rhinomcp', names: [], tools: [review().servers[0].tools[1]] }] })
+        api.getAppBridgeMcpReview.mockResolvedValue({ ...review(), servers: [{ id: 'rhinomcp', names: [], tools: [review().servers[0].tools[1]] }] })
         renderPage()
         expect(await screen.findByText('Nothing waiting for review.')).toBeInTheDocument()
     })
