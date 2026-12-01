@@ -650,7 +650,6 @@ export default {
   'newSession.create': 'Create',
   'newSession.creating': 'Creating…',
   'newSession.heroTitle': 'Where do you want to work?',
-  'newSession.heroLead': 'Pick a project folder. Agent, model, and permissions follow what you used there last time.',
   'newSession.startHere': 'Start here',
   'newSession.browser.showSidebar': 'Show sidebar',
   'newSession.browser.hideSidebar': 'Hide sidebar',
