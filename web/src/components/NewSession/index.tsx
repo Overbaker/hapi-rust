@@ -93,7 +93,7 @@ import {
 import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import { PermissionField } from './PermissionField'
 import { Spinner } from '@/components/Spinner'
-import { SendIcon, unifiedButtonSizeClass } from '@/components/AssistantChat/ComposerButtons'
+import { Button } from '@/components/ui/button'
 import { FolderIcon } from '@/components/icons'
 import { CodexSessionSyncDialog } from '@/components/CodexSessionSyncDialog'
 import { PiSessionImportDialog } from '@/components/PiSessionImportDialog'
@@ -2830,22 +2830,21 @@ export function NewSession(props: {
     const renderStartButton = (variant: 'desktop' | 'mobile' | 'overlay') => {
         const label = isSubmitting ? t('newSession.creating') : startLabelFor(variant)
         return (
-            <button
+            <Button
                 type="button"
+                size="lg"
                 data-testid="create"
                 data-variant={variant}
-                aria-label={label}
                 title={label}
                 onClick={start}
                 disabled={!canCreate}
                 aria-busy={isSubmitting}
                 aria-keyshortcuts={variant === 'desktop' ? 'Enter Control+Enter Meta+Enter' : undefined}
-                className={`flex shrink-0 ${unifiedButtonSizeClass(false)} items-center justify-center transition-colors disabled:cursor-not-allowed ${
-                    canCreate || isSubmitting ? 'bg-black text-white' : 'bg-[#C0C0C0] text-white'
-                }`}
+                className={`gap-2 ${variant === 'desktop' ? 'min-w-28' : 'w-full'}`}
             >
-                {isSubmitting ? <Spinner size="sm" label={null} className="text-white" /> : <SendIcon />}
-            </button>
+                {isSubmitting ? <Spinner size="sm" label={null} className="shrink-0" /> : null}
+                <span>{label}</span>
+            </Button>
         )
     }
 
@@ -2930,7 +2929,7 @@ export function NewSession(props: {
                     mobileStartBar={(
                         <div data-testid="overlay-start-bar" className="flex w-full flex-col gap-2">
                             {blockingStatus}
-                            <div className="flex justify-end">{renderStartButton('overlay')}</div>
+                            {renderStartButton('overlay')}
                         </div>
                     )}
                 />
@@ -3145,7 +3144,7 @@ export function NewSession(props: {
             {isMobile && !mobileOverlay ? (
                 <div
                     data-testid="mobile-start-bar"
-                    className="sticky bottom-0 z-10 -mx-4 mt-auto flex justify-end border-t border-[var(--app-divider)] bg-[var(--app-bg)] px-4 pb-3 pt-3"
+                    className="sticky bottom-0 z-10 -mx-4 mt-auto flex border-t border-[var(--app-divider)] bg-[var(--app-bg)] px-4 pb-3 pt-3"
                     style={{ bottom: 'var(--app-floating-bottom-offset, 0px)' }}
                 >
                     {renderStartButton('mobile')}

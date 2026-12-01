@@ -3380,7 +3380,7 @@ describe('NewSession folder-first launch', () => {
         fireEvent.click(screen.getByTestId('select-codex-history'))
         const create = screen.getByTestId('create')
         await waitFor(() => expect(create).toBeEnabled())
-        expect(create).toHaveAttribute('aria-label', 'newSession.startImport')
+        expect(create).toHaveTextContent('newSession.startImport')
 
         if (destination === 'another folder') pickTarget('/srv/other')
         else act(() => mocks.browserProps!.onTargetChange(null))
@@ -3473,7 +3473,7 @@ describe('NewSession folder-first launch', () => {
         const failure = await screen.findByTestId('import-validation-error')
         expect(failure).toHaveTextContent('Runner offline')
         expect(failure).toHaveClass('bg-red-50')
-        expect(screen.getByTestId('create')).toHaveAttribute('aria-label', 'newSession.startImport')
+        expect(screen.getByTestId('create')).toHaveTextContent('newSession.startImport')
         expect(screen.getByTestId('create')).toBeDisabled()
 
         mocks.checkPathsExists.mockRejectedValueOnce(new Error('Still offline'))
@@ -3948,7 +3948,7 @@ describe('NewSession folder-first launch', () => {
         expect(trigger).not.toHaveTextContent('newSession.defaults.effortDefault')
     })
 
-    it('uses the native round send button and labels an import without visible text', async () => {
+    it('uses the native HAPI button with a plain text label', async () => {
         const codexApi = {
             getHubSettings: api.getHubSettings,
             listMachineDirectory: mocks.listMachineDirectory,
@@ -3961,11 +3961,10 @@ describe('NewSession folder-first launch', () => {
         renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
             initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
         const create = screen.getByTestId('create')
-        expect(create).toHaveClass('h-8', 'w-8', 'rounded-full')
-        expect(create).toHaveTextContent('')
+        expect(create).toHaveClass('h-10', 'rounded-md')
+        expect(create).toHaveTextContent('newSession.start')
         expect(create.querySelector('kbd')).toBeNull()
-        expect(create.querySelector('svg')).not.toBeNull()
-        expect(create).toHaveAttribute('aria-label', 'newSession.start')
+        expect(create).toHaveAttribute('title', 'newSession.start')
         expect(screen.getByTestId('launch-defaults-reuse')).toBeInTheDocument()
 
         openAdvancedSettingsPopover()
@@ -3974,7 +3973,7 @@ describe('NewSession folder-first launch', () => {
         fireEvent.click(screen.getByTestId('select-codex-history'))
 
         const importStart = screen.getByTestId('create')
-        expect(importStart).toHaveAttribute('aria-label', 'newSession.startImport')
+        expect(importStart).toHaveTextContent('newSession.startImport')
         expect(importStart).toHaveAttribute('title', 'newSession.startImport')
         expect(screen.queryByTestId('launch-defaults-reuse')).not.toBeInTheDocument()
     })
@@ -4017,7 +4016,7 @@ describe('NewSession folder-first launch', () => {
             act(() => mocks.browserProps!.onLayoutChange('expanded'))
             const overlay = screen.getByTestId('browser-overlay')
             const create = within(overlay).getByTestId('create')
-            expect(create).toHaveClass('rounded-full')
+            expect(create).toHaveClass('w-full')
             await waitFor(() => expect(create).toBeEnabled())
             fireEvent.click(create)
             expect(await within(overlay).findByText('Runner disconnected')).toBeVisible()
