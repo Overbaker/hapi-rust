@@ -93,7 +93,7 @@ import {
 import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import { PermissionField } from './PermissionField'
 import { Spinner } from '@/components/Spinner'
-import { Button } from '@/components/ui/button'
+import { ActionButtons } from './ActionButtons'
 import { FolderIcon } from '@/components/icons'
 import { CodexSessionSyncDialog } from '@/components/CodexSessionSyncDialog'
 import { PiSessionImportDialog } from '@/components/PiSessionImportDialog'
@@ -168,6 +168,7 @@ export function NewSession(props: {
     machines: Machine[]
     isLoading?: boolean
     onSuccess: (sessionId: string) => void
+    onCancel?: () => void
     initialDirectory?: string
     initialMachineId?: string
 }) {
@@ -2827,26 +2828,17 @@ export function NewSession(props: {
         </div>
     ) : null
 
-    const renderStartButton = (variant: 'desktop' | 'mobile' | 'overlay') => {
-        const label = isSubmitting ? t('newSession.creating') : startLabelFor(variant)
-        return (
-            <Button
-                type="button"
-                size="lg"
-                data-testid="create"
-                data-variant={variant}
-                title={label}
-                onClick={start}
-                disabled={!canCreate}
-                aria-busy={isSubmitting}
-                aria-keyshortcuts={variant === 'desktop' ? 'Enter Control+Enter Meta+Enter' : undefined}
-                className={`gap-2 ${variant === 'desktop' ? 'min-w-28' : 'w-full'}`}
-            >
-                {isSubmitting ? <Spinner size="sm" label={null} className="shrink-0" /> : null}
-                <span>{label}</span>
-            </Button>
-        )
-    }
+    const renderStartButton = (variant: 'desktop' | 'mobile' | 'overlay') => (
+        <ActionButtons
+            isPending={isSubmitting}
+            canCreate={canCreate}
+            isDisabled={isFormDisabled}
+            createLabel={startLabelFor(variant)}
+            onCancel={variant === 'overlay' ? undefined : props.onCancel}
+            onCreate={start}
+            className={`flex justify-end gap-2 ${variant === 'desktop' ? '' : 'w-full [&>button]:flex-1'}`}
+        />
+    )
 
     const recentChips = recentProjects.slice(0, 5)
     const currentKey = machineId ? `${machineId}\n${directoryCacheKey(trimmedDirectory, machinePlatform)}` : null
@@ -3130,8 +3122,8 @@ export function NewSession(props: {
                         ) : null}
                     </AdvancedSettingsPopover>
                     </div>
-                    {isMobile ? null : <div data-testid="launch-start-slot" className="shrink-0 pl-2">{renderStartButton('desktop')}</div>}
                 </div>
+                {isMobile ? null : <div data-testid="launch-start-slot">{renderStartButton('desktop')}</div>}
 
                 {!props.isLoading && !selectedMachine && (
                     <p className="text-sm text-[var(--app-hint)]">

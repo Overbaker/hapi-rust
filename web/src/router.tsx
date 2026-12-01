@@ -1282,6 +1282,7 @@ function NewSessionPage() {
                     machines={machines}
                     isLoading={machinesLoading}
                     onSuccess={handleSuccess}
+                    onCancel={goBack}
                     initialDirectory={initialDirectory}
                     initialMachineId={initialMachineId}
                 />
