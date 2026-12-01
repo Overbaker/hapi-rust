@@ -604,7 +604,6 @@ export default {
   'newSession.create': '作成',
   'newSession.creating': '作成中…',
   'newSession.heroTitle': 'どこで作業を始めますか？',
-  'newSession.heroLead': 'プロジェクトフォルダーを選んでください。エージェント、モデル、権限は前回の設定を引き継ぎます。',
   'newSession.startHere': 'ここで開始',
   'newSession.browser.showSidebar': 'サイドバーを表示',
   'newSession.browser.hideSidebar': 'サイドバーを隠す',

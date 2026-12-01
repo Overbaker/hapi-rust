@@ -3260,7 +3260,7 @@ describe('NewSession folder-first launch', () => {
             initialDirectory="/srv/repo" onSuccess={mocks.onSuccess} />)
 
         expect(screen.getByRole('heading', { name: 'newSession.heroTitle' })).toBeInTheDocument()
-        expect(screen.getByText('newSession.heroLead')).toBeInTheDocument()
+        expect(screen.queryByText('newSession.heroLead')).not.toBeInTheDocument()
         expect(document.querySelector('textarea')).toBeNull()
         expect(screen.queryByTestId('initial-prompt-input')).not.toBeInTheDocument()
         expect(screen.getByTestId('folder-browser-mock')).toHaveAttribute('data-target', '/srv/repo')
@@ -3384,10 +3384,10 @@ describe('NewSession folder-first launch', () => {
 
         if (destination === 'another folder') pickTarget('/srv/other')
         else act(() => mocks.browserProps!.onTargetChange(null))
-        expect(create).toHaveAttribute('title', 'newSession.start')
+        expect(create).toHaveTextContent('newSession.start')
         pickTarget(path)
         expect(create).toBeEnabled()
-        expect(create).toHaveAttribute('title', 'newSession.start')
+        expect(create).toHaveTextContent('newSession.start')
         expect(codexApi.syncCodexSession).not.toHaveBeenCalled()
     })
 
@@ -3868,7 +3868,7 @@ describe('NewSession folder-first launch', () => {
 
         const row = screen.getByTestId('launch-defaults')
         expect(row).toContainElement(screen.getByTestId('agent-model-trigger'))
-        expect(row).toContainElement(screen.getByTestId('create'))
+        expect(screen.getByTestId('launch-start-slot')).toContainElement(screen.getByTestId('create'))
         expect(screen.getByTestId('launch-defaults-reuse')).toHaveTextContent('newSession.defaults.reuse')
         expect(screen.getByTestId('advanced-settings-trigger')).toHaveTextContent(
             'newSession.defaults.effortDefault · newSession.defaults.permissionDefault'
@@ -3948,7 +3948,7 @@ describe('NewSession folder-first launch', () => {
         expect(trigger).not.toHaveTextContent('newSession.defaults.effortDefault')
     })
 
-    it('grows Start for the full import label and drops the keycap and "Same as last time"', async () => {
+    it('uses the native HAPI button with a plain text label', async () => {
         const codexApi = {
             getHubSettings: api.getHubSettings,
             listMachineDirectory: mocks.listMachineDirectory,
@@ -3961,12 +3961,10 @@ describe('NewSession folder-first launch', () => {
         renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
             initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
         const create = screen.getByTestId('create')
-        expect(create).toHaveClass('min-w-40')
-        expect(create).not.toHaveClass('w-40')
+        expect(create).toHaveClass('h-9', 'rounded-md')
         expect(create).toHaveTextContent('newSession.start')
-        expect(create).toHaveAttribute('title', 'newSession.start')
-        expect(create.querySelector('kbd')).toHaveTextContent(/^(Ctrl|⌘) ↵$/)
-        expect(create.querySelector('kbd')).not.toHaveTextContent('Enter')
+        expect(create.querySelector('kbd')).toBeNull()
+        expect(create).toHaveTextContent('newSession.start')
         expect(screen.getByTestId('launch-defaults-reuse')).toBeInTheDocument()
 
         openAdvancedSettingsPopover()
@@ -3975,12 +3973,7 @@ describe('NewSession folder-first launch', () => {
         fireEvent.click(screen.getByTestId('select-codex-history'))
 
         const importStart = screen.getByTestId('create')
-        expect(importStart).toHaveTextContent(/^newSession\.startImport$/)
-        expect(importStart).toHaveAttribute('title', 'newSession.startImport')
-        expect(importStart).toHaveClass('min-w-40')
-        expect(importStart.querySelector('kbd')).toBeNull()
-        expect(importStart.querySelector('.truncate')).toBeNull()
-        expect(importStart.className).not.toContain('truncate')
+        expect(importStart).toHaveTextContent('newSession.startImport')
         expect(screen.queryByTestId('launch-defaults-reuse')).not.toBeInTheDocument()
     })
 
@@ -4022,7 +4015,8 @@ describe('NewSession folder-first launch', () => {
             act(() => mocks.browserProps!.onLayoutChange('expanded'))
             const overlay = screen.getByTestId('browser-overlay')
             const create = within(overlay).getByTestId('create')
-            expect(create).toHaveClass('w-full')
+            expect(create.parentElement).toHaveClass('w-full')
+            expect(within(overlay).queryByTestId('cancel')).toBeNull()
             await waitFor(() => expect(create).toBeEnabled())
             fireEvent.click(create)
             expect(await within(overlay).findByText('Runner disconnected')).toBeVisible()
@@ -4031,43 +4025,32 @@ describe('NewSession folder-first launch', () => {
         }
     })
 
-    it('pins the desktop Start right of a wrapping chip group so label changes never move it', () => {
+    it('puts the native Cancel/Start row below the defaults so label changes never move it', () => {
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
             initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
         const row = screen.getByTestId('launch-defaults')
         const chips = screen.getByTestId('launch-defaults-chips')
         const startSlot = screen.getByTestId('launch-start-slot')
-        expect(row).toHaveClass('flex-nowrap')
-        expect(row).not.toHaveClass('flex-wrap')
-        expect(chips).toHaveClass('min-w-0', 'flex-1', 'flex-wrap')
-        expect(chips).toContainElement(screen.getByTestId('launch-defaults-reuse'))
         expect(chips).toContainElement(screen.getByTestId('agent-model-trigger'))
-        expect(chips).toContainElement(screen.getByTestId('advanced-settings-trigger'))
-        expect(chips).not.toContainElement(screen.getByTestId('create'))
-        expect(startSlot).toHaveClass('shrink-0')
+        expect(row).not.toContainElement(screen.getByTestId('create'))
         expect(startSlot).toContainElement(screen.getByTestId('create'))
-        expect(Array.from(row.children)).toEqual([chips, startSlot])
+        expect(row.compareDocumentPosition(startSlot) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
-    it('shows a platform-aware modifier keycap on the desktop Start', () => {
-        const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    it('shows recent folders under the title and opens one in the browser', () => {
+        mocks.recentByMachine['machine-1'] = ['/srv/app', '/srv/docs', '/srv/a', '/srv/b', '/srv/c', '/srv/d']
         try {
             renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
                 initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
-            expect(screen.getByTestId('create').querySelector('kbd')).toHaveTextContent('⌘ ↵')
+            expect(screen.queryByText('newSession.heroLead')).not.toBeInTheDocument()
+            const row = screen.getByTestId('recent-projects-row')
+            const chips = within(row).getAllByRole('button')
+            expect(chips).toHaveLength(5)
+            expect(within(row).getByRole('button', { name: /app/ })).toHaveAttribute('aria-pressed', 'true')
+            fireEvent.click(within(row).getByRole('button', { name: /docs/ }))
+            expect(mocks.browserProps!.targetPath).toBe('/srv/docs')
         } finally {
-            spy.mockRestore()
-        }
-        cleanup()
-        const linuxSpy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
-        const uaSpy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (X11; Linux x86_64)')
-        try {
-            renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-                initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
-            expect(screen.getByTestId('create').querySelector('kbd')).toHaveTextContent('Ctrl ↵')
-        } finally {
-            linuxSpy.mockRestore()
-            uaSpy.mockRestore()
+            delete mocks.recentByMachine['machine-1']
         }
     })
 
@@ -4096,14 +4079,14 @@ describe('NewSession folder-first launch', () => {
         expect(slotBefore()).not.toHaveAttribute('aria-hidden')
         expect(screen.getByTestId('separate-folder-hint')).toHaveClass('opacity-100')
         expect(slotBefore().compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-        expect(row).toContainElement(screen.getByTestId('create'))
+        expect(screen.getByTestId('launch-start-slot')).toContainElement(screen.getByTestId('create'))
 
         pickTarget('/srv/notes', false)
         expect(slotBefore()).toHaveClass('h-8')
         expect(slotBefore()).toHaveAttribute('aria-hidden', 'true')
         expect(screen.queryByTestId('separate-folder-hint')).not.toBeInTheDocument()
         expect(slotBefore().querySelector('button')).toHaveClass('opacity-0')
-        expect(row).toContainElement(screen.getByTestId('create'))
+        expect(screen.getByTestId('launch-start-slot')).toContainElement(screen.getByTestId('create'))
 
         pickTarget('/srv/atlas', true)
         expect(slotBefore()).toHaveClass('h-8')

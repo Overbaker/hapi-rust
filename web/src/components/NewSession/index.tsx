@@ -93,6 +93,8 @@ import {
 import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import { PermissionField } from './PermissionField'
 import { Spinner } from '@/components/Spinner'
+import { ActionButtons } from './ActionButtons'
+import { FolderIcon } from '@/components/icons'
 import { CodexSessionSyncDialog } from '@/components/CodexSessionSyncDialog'
 import { PiSessionImportDialog } from '@/components/PiSessionImportDialog'
 import { OpencodeSessionImportDialog } from '@/components/OpencodeSessionImportDialog'
@@ -104,7 +106,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { formatRunnerSpawnError } from '../../utils/formatRunnerSpawnError'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useToast } from '@/lib/toast-context'
-import { getParentDisplayPath } from '@/utils/path'
+import { getFriendlyFolderName, getParentDisplayPath } from '@/utils/path'
 
 const MOBILE_QUERY = '(max-width: 639px)'
 const NO_ROOTS: readonly string[] = []
@@ -157,12 +159,6 @@ function layoutTransitionClasses(properties: string): string {
     return viewTransitions ? '' : `${properties} ${LAYOUT_EASE}`
 }
 
-function isApplePlatform(): boolean {
-    if (typeof navigator === 'undefined') return false
-    const nav = navigator as Navigator & { userAgentData?: { platform?: string } }
-    return /mac|iphone|ipad|ipod/i.test(nav.userAgentData?.platform || nav.platform || nav.userAgent || '')
-}
-
 function isMobileViewport(): boolean {
     return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(MOBILE_QUERY).matches
 }
@@ -172,6 +168,7 @@ export function NewSession(props: {
     machines: Machine[]
     isLoading?: boolean
     onSuccess: (sessionId: string) => void
+    onCancel?: () => void
     initialDirectory?: string
     initialMachineId?: string
 }) {
@@ -2832,38 +2829,19 @@ export function NewSession(props: {
     ) : null
 
     const renderStartButton = (variant: 'desktop' | 'mobile' | 'overlay') => (
-        <button
-            type="button"
-            data-testid="create"
-            title={isSubmitting ? t('newSession.creating') : startLabelFor(variant)}
-            onClick={start}
-            disabled={!canCreate}
-            aria-busy={isSubmitting}
-            aria-keyshortcuts={variant === 'desktop' ? 'Enter Control+Enter Meta+Enter' : undefined}
-            className={`inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-sm transition-[background-color,opacity,box-shadow] duration-150 ease-out hover:bg-blue-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--app-bg)] active:bg-blue-700 disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none ${
-                variant === 'desktop' ? 'h-10 min-w-40 whitespace-nowrap' : 'h-11 w-full'
-            }`}
-        >
-            {isSubmitting ? (
-                <>
-                    <Spinner size="sm" label={null} className="shrink-0 text-white" />
-                    <span className="whitespace-nowrap">{t('newSession.creating')}</span>
-                </>
-            ) : (
-                <>
-                    <span className="whitespace-nowrap">{startLabelFor(variant)}</span>
-                    {variant === 'desktop' && !hasImportSelection ? (
-                        <kbd
-                            aria-hidden="true"
-                            className="hidden shrink-0 rounded border border-b-2 border-white/45 px-1.5 font-mono text-[10.5px] font-medium leading-4 text-white/85 [@media(hover:hover)_and_(pointer:fine)]:inline-block"
-                        >
-                            {isApplePlatform() ? '⌘ ↵' : 'Ctrl ↵'}
-                        </kbd>
-                    ) : null}
-                </>
-            )}
-        </button>
+        <ActionButtons
+            isPending={isSubmitting}
+            canCreate={canCreate}
+            isDisabled={isFormDisabled}
+            createLabel={startLabelFor(variant)}
+            onCancel={variant === 'overlay' ? undefined : props.onCancel}
+            onCreate={start}
+            className={`flex justify-end gap-2 ${variant === 'desktop' ? '' : 'w-full [&>button]:flex-1'}`}
+        />
     )
+
+    const recentChips = recentProjects.slice(0, 5)
+    const currentKey = machineId ? `${machineId}\n${directoryCacheKey(trimmedDirectory, machinePlatform)}` : null
 
     return (
         <div
@@ -2885,9 +2863,38 @@ export function NewSession(props: {
                         <h1 className="text-2xl font-semibold tracking-tight text-[var(--app-fg)] sm:text-[28px]">
                             {t('newSession.heroTitle')}
                         </h1>
-                        <p className="mt-1.5 text-sm text-[var(--app-hint)]">
-                            {t('newSession.heroLead')}
-                        </p>
+                        {recentChips.length > 0 ? (
+                            <div
+                                data-testid="recent-projects-row"
+                                className="mt-3 flex h-8 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                            >
+                                {recentChips.map((folder) => {
+                                    const folderMachine = props.machines.find((machine) => machine.id === folder.machineId)
+                                    const key = `${folder.machineId}\n${directoryCacheKey(folder.path, folderMachine?.metadata?.platform)}`
+                                    const active = key === currentKey
+                                    const otherMachine = folder.machineId !== machineId
+                                    return (
+                                        <button
+                                            key={key}
+                                            type="button"
+                                            disabled={isFormDisabled}
+                                            title={otherMachine ? `${folder.path} · ${folder.machineTitle}` : folder.path}
+                                            aria-pressed={active}
+                                            onClick={() => selectProject({ machineId: folder.machineId, path: folder.path })}
+                                            className={`inline-flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--app-link)] disabled:opacity-50 ${
+                                                active
+                                                    ? 'border-[var(--app-link)]/50 bg-[var(--app-link)]/10 text-[var(--app-fg)]'
+                                                    : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-link)]/40 hover:text-[var(--app-fg)]'
+                                            }`}
+                                        >
+                                            <FolderIcon className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                            <span className="truncate">{getFriendlyFolderName(folder.path)}</span>
+                                            {otherMachine ? <span className="truncate text-[var(--app-hint)]">{folder.machineTitle}</span> : null}
+                                        </button>
+                                    )
+                                })}
+                            </div>
+                        ) : null}
                     </div>
                 </div>
             </div>
@@ -3115,8 +3122,8 @@ export function NewSession(props: {
                         ) : null}
                     </AdvancedSettingsPopover>
                     </div>
-                    {isMobile ? null : <div data-testid="launch-start-slot" className="shrink-0 pl-2">{renderStartButton('desktop')}</div>}
                 </div>
+                {isMobile ? null : <div data-testid="launch-start-slot">{renderStartButton('desktop')}</div>}
 
                 {!props.isLoading && !selectedMachine && (
                     <p className="text-sm text-[var(--app-hint)]">
@@ -3129,7 +3136,7 @@ export function NewSession(props: {
             {isMobile && !mobileOverlay ? (
                 <div
                     data-testid="mobile-start-bar"
-                    className="sticky bottom-0 z-10 -mx-4 mt-auto border-t border-[var(--app-divider)] bg-[var(--app-bg)] px-4 pb-3 pt-3"
+                    className="sticky bottom-0 z-10 -mx-4 mt-auto flex border-t border-[var(--app-divider)] bg-[var(--app-bg)] px-4 pb-3 pt-3"
                     style={{ bottom: 'var(--app-floating-bottom-offset, 0px)' }}
                 >
                     {renderStartButton('mobile')}

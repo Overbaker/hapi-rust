@@ -7,21 +7,26 @@ export function ActionButtons(props: {
     canCreate: boolean
     isDisabled: boolean
     createLabel?: string
-    onCancel: () => void
+    onCancel?: () => void
     onCreate: () => void
+    className?: string
 }) {
     const { t } = useTranslation()
 
     return (
-        <div className="flex w-full justify-end gap-2 px-3 pt-3 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+        <div className={props.className ?? 'flex w-full justify-end gap-2 px-3 pt-3 pb-[calc(env(safe-area-inset-bottom)+1rem)]'}>
+            {props.onCancel ? (
+                <Button
+                    variant="secondary"
+                    data-testid="cancel"
+                    onClick={props.onCancel}
+                    disabled={props.isDisabled}
+                >
+                    {t('button.cancel')}
+                </Button>
+            ) : null}
             <Button
-                variant="secondary"
-                onClick={props.onCancel}
-                disabled={props.isDisabled}
-            >
-                {t('button.cancel')}
-            </Button>
-            <Button
+                data-testid="create"
                 onClick={props.onCreate}
                 disabled={!props.canCreate}
                 aria-busy={props.isPending}

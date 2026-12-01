@@ -30,7 +30,6 @@ const NEW_SESSION_KEYS = [
     'newSession.pathIsFile',
     'newSession.enterFullMachinePath',
     'newSession.machineUnavailable',
-    'newSession.heroLead',
     'newSession.startHere',
     'newSession.browser.showSidebar',
     'newSession.browser.hideSidebar',
