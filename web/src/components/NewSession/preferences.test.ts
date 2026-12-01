@@ -1,12 +1,15 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     loadPreferredAgent,
     loadPreferredLaunchSettings,
     loadPreferredYoloMode,
+    loadProjectAgent,
+    PROJECT_AGENTS_STORAGE_KEY,
     resolvePreferredLaunchSettings,
     savePreferredAgent,
     savePreferredLaunchSettings,
     savePreferredYoloMode,
+    saveProjectAgent,
     seedNewSessionFromPeerSpawnDefaults,
 } from './preferences'
 
@@ -40,6 +43,79 @@ describe('NewSession preferences', () => {
 
         expect(localStorage.getItem('hapi:newSession:agent')).toBe('gemini')
         expect(localStorage.getItem('hapi:newSession:yolo')).toBe('true')
+    })
+
+    it('round-trips and updates the project Agent per machine and path', () => {
+        saveProjectAgent('machine-1', '/repo', 'claude', 1)
+        saveProjectAgent('machine-2', '/repo', 'grok', 2)
+        saveProjectAgent('machine-1', '/other', 'claude', 3)
+        saveProjectAgent('machine-1', '/repo', 'codex', 4)
+
+        expect(loadProjectAgent('machine-1', '/repo')).toBe('codex')
+        expect(loadProjectAgent('machine-2', '/repo')).toBe('grok')
+        expect(loadProjectAgent('machine-1', '/other')).toBe('claude')
+        expect(loadProjectAgent('machine-2', '/other')).toBeNull()
+        expect(JSON.parse(localStorage.getItem(PROJECT_AGENTS_STORAGE_KEY)!)).toEqual([
+            { machineId: 'machine-1', pathKey: '/repo', agent: 'codex', at: 4 },
+            { machineId: 'machine-1', pathKey: '/other', agent: 'claude', at: 3 },
+            { machineId: 'machine-2', pathKey: '/repo', agent: 'grok', at: 2 }
+        ])
+    })
+
+    it('keeps the newest 50 project records by timestamp', () => {
+        for (let at = 55; at >= 1; at -= 1) {
+            saveProjectAgent('machine-1', `/repo-${at}`, 'claude', at)
+        }
+
+        const records = JSON.parse(localStorage.getItem(PROJECT_AGENTS_STORAGE_KEY)!)
+        expect(records).toHaveLength(50)
+        expect(records.map((record: { at: number }) => record.at)).toEqual(
+            Array.from({ length: 50 }, (_, index) => 55 - index)
+        )
+    })
+
+    it.each([
+        'invalid JSON',
+        '{}',
+        '[null]',
+        '[{"machineId":"machine-1","pathKey":"/repo","agent":"gemini","at":1}]',
+        '[{"machineId":"machine-1","pathKey":"/repo","agent":"claude","at":"1"}]'
+    ])('treats corrupt project storage as empty (%s)', (raw) => {
+        localStorage.setItem(PROJECT_AGENTS_STORAGE_KEY, raw)
+        expect(loadProjectAgent('machine-1', '/repo')).toBeNull()
+        saveProjectAgent('machine-1', '/repo', 'codex', 2)
+        expect(loadProjectAgent('machine-1', '/repo')).toBe('codex')
+    })
+
+    it('preserves valid project records while filtering malformed records', () => {
+        const record = { machineId: 'machine-1', pathKey: '/repo', agent: 'claude', at: 1 }
+        localStorage.setItem(PROJECT_AGENTS_STORAGE_KEY, JSON.stringify([
+            record, { agent: 'codex' }, { ...record, agent: 'gemini', at: 3 }, null
+        ]))
+
+        expect(loadProjectAgent('machine-1', '/repo')).toBe('claude')
+        saveProjectAgent('machine-1', '/other', 'codex', 2)
+        expect(JSON.parse(localStorage.getItem(PROJECT_AGENTS_STORAGE_KEY)!)).toEqual([
+            { machineId: 'machine-1', pathKey: '/other', agent: 'codex', at: 2 },
+            record
+        ])
+    })
+
+    it('handles storage throwing on project reads and writes', () => {
+        const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+            throw new Error('Storage is blocked')
+        })
+        const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new Error('Storage is blocked')
+        })
+        try {
+            expect(loadProjectAgent('machine-1', '/repo')).toBeNull()
+            expect(() => saveProjectAgent('machine-1', '/repo', 'codex', 1)).not.toThrow()
+            expect(write).toHaveBeenCalledOnce()
+        } finally {
+            read.mockRestore()
+            write.mockRestore()
+        }
     })
 
     it('round-trips launch settings per machine and agent', () => {

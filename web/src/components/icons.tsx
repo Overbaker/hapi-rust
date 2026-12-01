@@ -294,3 +294,123 @@ export function WrapIcon(props: IconProps) {
         2
     )
 }
+
+export function FolderIcon(props: IconProps) {
+    return createIcon(
+        <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.38a2 2 0 0 1 1.6.8l.9 1.2a2 2 0 0 0 1.6.8h5.52A2.5 2.5 0 0 1 21 10.3v6.2a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z" />,
+        props,
+        1.75
+    )
+}
+
+export function FileIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <path d="M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8z" />
+            <path d="M14 3v5h5" />
+        </>,
+        props,
+        1.75
+    )
+}
+
+export function SidebarIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <rect x="3" y="4" width="18" height="16" rx="2.5" />
+            <path d="M9 4v16" />
+        </>,
+        props,
+        1.75
+    )
+}
+
+export function ExpandIcon(props: IconProps) {
+    return createIcon(
+        <path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7" />,
+        props,
+        1.75
+    )
+}
+
+export function CollapseIcon(props: IconProps) {
+    return createIcon(
+        <path d="M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7" />,
+        props,
+        1.75
+    )
+}
+
+export function FolderPlusIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.38a2 2 0 0 1 1.6.8l.9 1.2a2 2 0 0 0 1.6.8h5.52A2.5 2.5 0 0 1 21 10.3v6.2a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z" />
+            <path d="M12 10.5v5M9.5 13h5" />
+        </>,
+        props,
+        1.75
+    )
+}
+
+export function GitBranchIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <circle cx="6" cy="5.5" r="2" />
+            <circle cx="6" cy="18.5" r="2" />
+            <circle cx="18" cy="7.5" r="2" />
+            <path d="M6 7.5v9M18 9.5a6 6 0 0 1-6 6H6" />
+        </>,
+        props,
+        1.75
+    )
+}
+
+export function HomeIcon(props: IconProps) {
+    return createIcon(
+        <path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" />,
+        props,
+        1.75
+    )
+}
+
+export function DriveIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <path d="M3 14.5 5.6 6.8A2 2 0 0 1 7.5 5.5h9a2 2 0 0 1 1.9 1.3l2.6 7.7" />
+            <rect x="3" y="14.5" width="18" height="5" rx="1.5" />
+            <path d="M7 17h.01" />
+        </>,
+        props,
+        1.75
+    )
+}
+
+export function ComputerIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M8 20h8M12 16v4" />
+        </>,
+        props,
+        1.75
+    )
+}
+
+export function ClockIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <circle cx="12" cy="12" r="8.5" />
+            <path d="M12 7.5V12l3 2" />
+        </>,
+        props,
+        1.75
+    )
+}
+
+export function ChevronRightIcon(props: IconProps) {
+    return createIcon(
+        <path d="m9 6 6 6-6 6" />,
+        props,
+        1.75
+    )
+}

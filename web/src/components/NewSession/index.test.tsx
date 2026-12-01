@@ -1,16 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactElement } from 'react'
+import { useEffect, type ComponentProps, type ReactElement, type ReactNode } from 'react'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { AgentAvailabilityEntry, ClaudeModelSummary, Machine, PiModelSummary, SessionSummary } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
+import type { FolderBrowserTarget } from './FolderBrowser/FolderBrowser'
 import { saveNewSessionFormDraft } from './newSessionFormDraft'
+import { int, mulberry32, pick } from '@/test/seededRandom'
 import {
     loadPreferredLaunchSettings,
+    loadProjectAgent,
+    PROJECT_AGENTS_STORAGE_KEY,
     savePreferredAgent,
     savePreferredLaunchSettings,
-    savePreferredYoloMode
+    savePreferredYoloMode,
+    saveProjectAgent
 } from './preferences'
 
 const mocks = vi.hoisted(() => ({
@@ -35,6 +40,7 @@ const mocks = vi.hoisted(() => ({
     opencodeModels: [] as Array<{ modelId: string; name?: string }>,
     opencodeCurrentModelId: null as string | null,
     opencodeModelsLoading: false,
+    opencodeModelsEnabled: false,
     opencodeVariants: null as Record<string, string[]> | null,
     opencodeVariantsLoading: false,
     opencodeVariantsEnabled: false,
@@ -53,7 +59,27 @@ const mocks = vi.hoisted(() => ({
     directorySuggestions: [] as string[],
     sendMessage: vi.fn(),
     listMachineDirectory: vi.fn(),
-    createMachineDirectory: vi.fn()
+    createMachineDirectory: vi.fn(),
+    pathsChecked: [] as string[][],
+    useRealBrowser: false,
+    browserProps: null as null | {
+        machineId: string | null
+        targetPath: string
+        routeDirectory?: string
+        autoCandidates: { recentPaths: string[]; recentProjectPaths: string[] }
+        recentProjects: Array<{ machineId: string; path: string; machineTitle: string; lastActiveAt: number | null }>
+        knownPaths: readonly string[]
+        disabled: boolean
+        layout: 'half' | 'expanded'
+        onLayoutChange: (layout: 'half' | 'expanded') => void
+        onTargetChange: (target: FolderBrowserTarget | null, pending?: { machineId: string; path: string }) => void
+        onMachineChange: (machineId: string, path?: string) => void
+        mobileStartBar?: ReactNode
+    },
+    nextBrowserTarget: null as null | { machineId: string; path: string; isGitRepo: boolean | null },
+    autoReportTarget: true,
+    availabilityError: null as string | null,
+    refetchAvailability: vi.fn()
 }))
 
 vi.mock('@/lib/use-translation', () => ({
@@ -65,16 +91,29 @@ vi.mock('@/lib/toast-context', () => ({
 vi.mock('@/hooks/usePlatform', () => ({
     usePlatform: () => ({ haptic: { notification: mocks.notification } })
 }))
-vi.mock('@/hooks/mutations/useSpawnSession', () => ({
-    useSpawnSession: () => ({
-        spawnSession: mocks.spawnSession,
-        isPending: false,
-        error: null
-    })
-}))
-vi.mock('@/hooks/queries/useSessions', () => ({
-    useSessions: () => ({ sessions: mocks.sessions, refetch: mocks.refetchSessions })
-}))
+vi.mock('@/hooks/mutations/useSpawnSession', async (importOriginal) => {
+    const { useSpawnSession } = await importOriginal<typeof import('@/hooks/mutations/useSpawnSession')>()
+    return {
+        useSpawnSession: (api: ApiClient, options: Parameters<typeof useSpawnSession>[1]) => {
+            const mutation = useSpawnSession(api, options)
+            return typeof api.spawnSession === 'function' ? mutation : {
+                spawnSession: mocks.spawnSession,
+                isPending: false,
+                error: null
+            }
+        }
+    }
+})
+vi.mock('@/hooks/queries/useSessions', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/hooks/queries/useSessions')>()
+    return {
+        useSessions: (api: ApiClient) => {
+            const enabled = typeof api.getSessions === 'function'
+            const live = original.useSessions(api, { enabled })
+            return enabled ? live : { sessions: mocks.sessions, isLoading: false, refetch: mocks.refetchSessions }
+        }
+    }
+})
 vi.mock('@/hooks/useRecentPaths', () => ({
     useRecentPaths: () => ({
         getRecentPaths: (id: string | null) => (id && mocks.recentByMachine[id]) || mocks.recentPaths,
@@ -83,21 +122,28 @@ vi.mock('@/hooks/useRecentPaths', () => ({
         setLastUsedMachineId: vi.fn()
     })
 }))
-vi.mock('@/hooks/useMachinePathsExists', () => ({
-    useMachinePathsExists: () => ({
-        pathExistence: { 'C:\\repo': mocks.directoryExists },
-        outsideWorkspaceRoots: new Set<string>(),
-        checkPathsExists: mocks.checkPathsExists
-    })
-}))
+vi.mock('@/hooks/useMachinePathsExists', async (importOriginal) => {
+    const { useMachinePathsExists } = await importOriginal<typeof import('@/hooks/useMachinePathsExists')>()
+    return {
+        useMachinePathsExists: (api: ApiClient, machineId: string | null, paths: string[]) => {
+            mocks.pathsChecked.push(paths)
+            const live = useMachinePathsExists(api, typeof api.checkMachinePathsExists === 'function' ? machineId : null, paths)
+            return typeof api.checkMachinePathsExists === 'function' ? live : {
+                pathExistence: { 'C:\\repo': mocks.directoryExists },
+                outsideWorkspaceRoots: new Set<string>(),
+                checkPathsExists: mocks.checkPathsExists
+            }
+        }
+    }
+})
 vi.mock('@/hooks/queries/useAgentAvailability', () => ({
     // Mirror the real hook: no machineId → query disabled → empty agents, not loading.
     useAgentAvailability: (args: { machineId: string | null }) => ({
         agents: args.machineId ? mocks.availableAgents : [],
         isLoading: false,
-        error: null,
+        error: mocks.availabilityError,
         upgradeRequired: false,
-        refetch: vi.fn()
+        refetch: mocks.refetchAvailability
     })
 }))
 vi.mock('@/hooks/useDirectorySuggestions', () => ({
@@ -161,13 +207,16 @@ vi.mock('@/hooks/queries/useCursorModelsForMachine', () => ({
     })
 }))
 vi.mock('@/hooks/queries/useOpencodeModelsForCwd', () => ({
-    useOpencodeModelsForCwd: () => ({
-        availableModels: mocks.opencodeModels,
-        currentModelId: mocks.opencodeCurrentModelId,
-        isLoading: mocks.opencodeModelsLoading,
-        error: null,
-        refetch: vi.fn()
-    })
+    useOpencodeModelsForCwd: ({ enabled }: { enabled: boolean }) => {
+        mocks.opencodeModelsEnabled = enabled
+        return {
+            availableModels: mocks.opencodeModels,
+            currentModelId: mocks.opencodeCurrentModelId,
+            isLoading: mocks.opencodeModelsLoading,
+            error: null,
+            refetch: vi.fn()
+        }
+    }
 }))
 vi.mock('@/hooks/queries/useOpencodeModelVariants', () => ({
     useOpencodeModelVariants: (args: { enabled: boolean }) => {
@@ -216,7 +265,16 @@ vi.mock('../../utils/formatRunnerSpawnError', () => ({
     formatRunnerSpawnError: () => null
 }))
 vi.mock('@/components/CodexSessionSyncDialog', () => ({
-    CodexSessionSyncDialog: () => null
+    CodexSessionSyncDialog: (props: { isOpen: boolean; sessions: Array<{ id: string }>; onConfirm: (ids: string[]) => Promise<void> }) => props.isOpen ? (
+        <>
+            <button type="button" data-testid="select-codex-history" disabled={props.sessions.length === 0} onClick={() => void props.onConfirm([props.sessions[0]!.id])}>
+                select codex history
+            </button>
+            <button type="button" data-testid="bulk-codex-history" disabled={props.sessions.length < 2} onClick={() => void props.onConfirm(props.sessions.map((session) => session.id))}>
+                import all codex history
+            </button>
+        </>
+    ) : null
 }))
 vi.mock('@/components/PiSessionImportDialog', () => ({
     PiSessionImportDialog: (props: { isOpen: boolean; sessions: Array<{ id: string }>; onClose: () => void; onConfirm: (ids: string[]) => Promise<void> }) => props.isOpen ? (
@@ -236,22 +294,38 @@ vi.mock('@/components/ClaudeSessionImportDialog', () => ({
         </button>
     ) : null
 }))
-vi.mock('./SessionTypeSelector', () => ({
-    SessionTypeSelector: (props: {
-        sessionType: 'simple' | 'worktree'
-        onSessionTypeChange: (value: 'simple' | 'worktree') => void
-    }) => (
-        <div data-testid="session-type-selector">
-            <button type="button" data-testid="session-type-simple" onClick={() => props.onSessionTypeChange('simple')}>
-                simple
-            </button>
-            <button type="button" data-testid="session-type-worktree" onClick={() => props.onSessionTypeChange('worktree')}>
-                worktree
-            </button>
-            <span data-testid="session-type-value">{props.sessionType}</span>
-        </div>
-    )
-}))
+vi.mock('./FolderBrowser/FolderBrowser', async (importOriginal) => {
+    const { FolderBrowser } = await importOriginal<typeof import('./FolderBrowser/FolderBrowser')>()
+    function MockFolderBrowser(props: NonNullable<typeof mocks.browserProps>) {
+        mocks.browserProps = props
+        // Like the real browser, report the opened folder once its listing loads.
+        useEffect(() => {
+            if (mocks.autoReportTarget && props.machineId && props.targetPath) {
+                props.onTargetChange({ machineId: props.machineId, path: props.targetPath, isGitRepo: null, confirmedAt: Date.now() })
+            }
+        }, [])
+        return (
+            <div data-testid="folder-browser-mock" data-target={props.targetPath} data-layout={props.layout}>
+                <div role="listbox" tabIndex={0} aria-label="folders" data-testid="browser-list" />
+                <input aria-label="path" data-testid="browser-path-input" />
+                <button
+                    type="button"
+                    data-testid="browser-pick"
+                    onClick={() => props.onTargetChange(mocks.nextBrowserTarget && { ...mocks.nextBrowserTarget, confirmedAt: Date.now() })}
+                >
+                    pick
+                </button>
+                {props.layout === 'expanded' && window.matchMedia('(max-width: 639px)').matches ? (
+                    <div data-testid="browser-overlay">{props.mobileStartBar}</div>
+                ) : null}
+            </div>
+        )
+    }
+    return {
+        FolderBrowser: (props: ComponentProps<typeof FolderBrowser>) =>
+            mocks.useRealBrowser ? <FolderBrowser {...props} /> : <MockFolderBrowser {...props} />,
+    }
+})
 vi.mock('./PermissionField', () => ({
     PermissionField: (props: {
         agent: string
@@ -330,7 +404,30 @@ vi.mock('./ModelSelector', () => ({
     )
 }))
 import { NewSession } from './index'
-import { clearDraft, getDraft } from '@/lib/composer-drafts'
+
+beforeEach(() => {
+    mocks.autoReportTarget = true
+    mocks.useRealBrowser = false
+    mocks.availabilityError = null
+    mocks.refetchAvailability.mockReset()
+})
+
+function mockMobileViewport(): () => void {
+    const original = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+        matches: query === '(max-width: 639px)',
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return false }
+    })) as typeof window.matchMedia
+    return () => {
+        window.matchMedia = original
+    }
+}
 
 function openAgentModelPopover() {
     const trigger = screen.getByTestId('agent-model-trigger')
@@ -364,18 +461,21 @@ const api = {
     createMachineDirectory: mocks.createMachineDirectory,
 } as unknown as ApiClient
 
-function renderWithQuery(ui: ReactElement) {
+function renderWithQuery(
+    ui: ReactElement,
+    peerSpawnDefaults: Awaited<ReturnType<ApiClient['getHubSettings']>>['peerSpawnDefaults'] = {
+        agent: 'claude',
+        permissionMode: 'default',
+        models: { claude: 'sonnet' }
+    }
+) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     // Pre-seed hub settings so useQuery is warm on first paint — a late resolve
     // re-runs the preferred-launch effect and can wipe an in-test model pick.
     client.setQueryData(queryKeys.hubSettings, {
         sessionSummaryContract: false,
         sessionSummaryInChat: false,
-        peerSpawnDefaults: {
-            agent: 'claude',
-            permissionMode: 'default',
-            models: { claude: 'sonnet' }
-        }
+        peerSpawnDefaults
     })
     const wrap = (node: ReactElement) => (
         <QueryClientProvider client={client}>{node}</QueryClientProvider>
@@ -383,6 +483,7 @@ function renderWithQuery(ui: ReactElement) {
     const result = render(wrap(ui))
     return {
         ...result,
+        client,
         rerender: (node: ReactElement) => result.rerender(wrap(node))
     }
 }
@@ -438,7 +539,9 @@ describe('NewSession launch preferences', () => {
         mocks.listMachineDirectory.mockResolvedValue({ success: true, entries: [] })
         mocks.createMachineDirectory.mockReset()
         mocks.createMachineDirectory.mockImplementation(async (_id: string, path: string) => ({ success: true, path }))
-        clearDraft('session-prompt-fail')
+        mocks.pathsChecked = []
+        mocks.browserProps = null
+        mocks.nextBrowserTarget = null
         savePreferredAgent('codex')
     })
 
@@ -538,7 +641,10 @@ describe('NewSession launch preferences', () => {
             />
         )
 
-        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        act(() => mocks.browserProps!.onTargetChange({
+            machineId: 'machine-1', path: 'C:\\repo', isGitRepo: false, confirmedAt: Date.now() - 15_001,
+        }))
+        expect(screen.getByTestId('create')).toBeEnabled()
         fireEvent.click(screen.getByTestId('create'))
 
         await waitFor(() => expect(screen.getByText('newSession.directoryOutsideWorkspaceRoots')).toBeInTheDocument())
@@ -1014,6 +1120,7 @@ describe('NewSession launch preferences', () => {
         settings
     ) => {
         mocks.directoryExists = undefined
+        mocks.autoReportTarget = false
         savePreferredAgent(agent)
         savePreferredLaunchSettings('machine-1', agent, settings)
 
@@ -1339,9 +1446,29 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
     })
 
+    it.each(['agent-model-trigger', 'advanced-settings-trigger'])('starts OpenCode probes only when %s opens during default browsing', async (trigger) => {
+        savePreferredAgent('opencode')
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/one" onSuccess={mocks.onSuccess} />)
+        act(() => mocks.browserProps!.onTargetChange({
+            machineId: 'machine-1', path: '/srv/two', isGitRepo: false, confirmedAt: Date.now(),
+        }))
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 275)))
+        expect(screen.getByTestId('create')).toBeEnabled()
+        expect(mocks.opencodeModelsEnabled).toBe(false)
+        expect(mocks.opencodeVariantsEnabled).toBe(false)
+        fireEvent.click(screen.getByTestId(trigger))
+        expect(mocks.opencodeModelsEnabled).toBe(true)
+        expect(mocks.opencodeVariantsEnabled).toBe(true)
+        fireEvent.click(screen.getByTestId(trigger))
+        expect(mocks.opencodeModelsEnabled).toBe(false)
+        expect(mocks.opencodeVariantsEnabled).toBe(false)
+    })
+
     it('does not probe OpenCode variants until the working directory is verified', () => {
         savePreferredAgent('opencode')
         mocks.directoryExists = undefined
+        mocks.autoReportTarget = false
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
 
         expect(mocks.opencodeVariantsEnabled).toBe(false)
@@ -1411,7 +1538,7 @@ describe('NewSession launch preferences', () => {
         fireEvent.change(screen.getByTestId('agy-model-select'), { target: { value: 'gpt-oss-120b-medium' } })
         openAdvancedSettingsPopover()
         expect(screen.queryByTestId('agy-effort-options')).toBeNull()
-        expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
+        expect(screen.queryByTestId('launch-effort')).toBeNull()
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-oss-120b-medium', effort: undefined }))
@@ -1434,30 +1561,17 @@ describe('NewSession launch preferences', () => {
         expect(loadPreferredLaunchSettings('machine-1', 'agy')?.model).toBe('gemini-3.6-flash-low')
     })
 
-    it('spawns only once when Create is activated twice during directory validation', async () => {
-        let finishDirectoryCheck!: (result: { exists: Record<string, boolean> }) => void
-        mocks.checkPathsExists.mockReturnValue(new Promise((resolve) => {
-            finishDirectoryCheck = resolve
-        }))
+    it('spawns only once when Start is activated twice, with no check for a fresh listing', async () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
-
-        renderWithQuery(
-            <NewSession
-                api={api}
-                machines={[machine]}
-                initialMachineId="machine-1"
-                initialDirectory="C:\\repo"
-                onSuccess={mocks.onSuccess}
-            />
-        )
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         const create = screen.getByTestId('create')
         fireEvent.click(create)
         fireEvent.click(create)
-        finishDirectoryCheck({ exists: { 'C:\\repo': true } })
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
-        expect(mocks.checkPathsExists).toHaveBeenCalledTimes(1)
+        expect(mocks.checkPathsExists).not.toHaveBeenCalled()
         expect(mocks.spawnSession).toHaveBeenCalledTimes(1)
     })
 
@@ -1498,6 +1612,7 @@ describe('NewSession launch preferences', () => {
         fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
         await waitFor(() => expect(screen.getByTestId('select-pi-history')).toBeEnabled())
         fireEvent.click(screen.getByTestId('select-pi-history'))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
         fireEvent.click(screen.getByTestId('create'))
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-imported-1'))
@@ -1508,6 +1623,7 @@ describe('NewSession launch preferences', () => {
         })
         expect(piApi.reopenSession).toHaveBeenCalledWith('hapi-imported-1')
         expect(mocks.spawnSession).not.toHaveBeenCalled()
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
     })
 
     it('imports the selected Claude history with the chosen launch settings before reopening it', async () => {
@@ -1557,7 +1673,7 @@ describe('NewSession launch preferences', () => {
         fireEvent.click(screen.getByRole('button', { name: 'claudeImport.inline.choose' }))
         await waitFor(() => expect(screen.getByTestId('select-claude-history')).toBeEnabled())
         fireEvent.click(screen.getByTestId('select-claude-history'))
-        fireEvent.change(screen.getByTestId('initial-prompt-input'), { target: { value: 'Continue this task' } })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
         fireEvent.click(screen.getByTestId('create'))
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-claude-1'))
@@ -1571,7 +1687,7 @@ describe('NewSession launch preferences', () => {
         })
         expect(calls).toEqual(['import', 'reopen'])
         expect(mocks.spawnSession).not.toHaveBeenCalled()
-        expect(mocks.sendMessage).toHaveBeenCalledWith('hapi-claude-1', 'Continue this task')
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
     })
 
     it('discards a stale Pi scan after switching machines', async () => {
@@ -1613,10 +1729,8 @@ describe('NewSession launch preferences', () => {
         openAdvancedSettingsPopover()
         fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
         fireEvent.click(screen.getByTestId('close-pi-history'))
-        fireEvent.click(screen.getByTestId('folder-picker-trigger'))
-        fireEvent.change(screen.getByLabelText('newSession.machine'), { target: { value: machineB.id } })
-        await waitFor(() => expect(screen.getByTestId('confirm-folder-btn')).toBeEnabled())
-        fireEvent.click(screen.getByTestId('confirm-folder-btn'))
+        act(() => mocks.browserProps!.onMachineChange(machineB.id, 'C:\\repo'))
+        act(() => mocks.browserProps!.onTargetChange({ machineId: machineB.id, path: 'C:\\repo', isGitRepo: null, confirmedAt: Date.now() }))
         openAdvancedSettingsPopover()
         fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
         await act(async () => {
@@ -1641,6 +1755,7 @@ describe('NewSession launch preferences', () => {
         expect(screen.getByTestId('pi-session-ids')).not.toHaveTextContent('pi-machine-a')
 
         fireEvent.click(screen.getByTestId('select-pi-history'))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-machine-b'))
         expect(piApi.importPiSessions).toHaveBeenCalledWith({
@@ -2041,7 +2156,7 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => {
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
         })
-        expect(screen.getByTestId('create')).not.toBeDisabled()
+        await waitFor(() => expect(screen.getByTestId('create')).not.toBeDisabled(), { timeout: 3000 })
     })
 
     it.each([
@@ -2275,6 +2390,7 @@ describe('NewSession launch preferences', () => {
         act(() => {
             mocks.spawnSession.mockImplementation(async () => ({ type: 'success', sessionId: 'session-1' }))
         })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -2327,6 +2443,7 @@ describe('NewSession launch preferences', () => {
         act(() => {
             mocks.spawnSession.mockImplementation(async () => ({ type: 'success', sessionId: 'session-1' }))
         })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -2817,7 +2934,7 @@ describe('NewSession launch preferences', () => {
     })
 })
 
-describe('NewSession focused composer UX', () => {
+describe('NewSession folder-first launch', () => {
     beforeEach(() => {
         localStorage.clear()
         sessionStorage.clear()
@@ -2839,46 +2956,598 @@ describe('NewSession focused composer UX', () => {
         mocks.recentByMachine = {}
         mocks.recentPaths = []
         mocks.directorySuggestions = []
+        mocks.nextModelValue = 'gpt-5.6-terra'
         mocks.sendMessage.mockReset()
         mocks.sendMessage.mockResolvedValue(undefined)
         mocks.listMachineDirectory.mockReset()
         mocks.listMachineDirectory.mockResolvedValue({ success: true, entries: [] })
         mocks.createMachineDirectory.mockReset()
         mocks.createMachineDirectory.mockImplementation(async (_id: string, path: string) => ({ success: true, path }))
-        clearDraft('session-prompt-fail')
+        mocks.pathsChecked = []
+        mocks.browserProps = null
+        mocks.nextBrowserTarget = null
         savePreferredAgent('codex')
     })
 
-    it('opens a blank session on the clicked recent project in one step', async () => {
-        mocks.recentPaths = ['/root/airhub-wt', 'D:\\Projects\\my-website']
-        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'recent-session' })
+    function pickTarget(path: string, isGitRepo: boolean | null = false, machineId = 'machine-1') {
+        act(() => mocks.browserProps!.onTargetChange({ machineId, path, isGitRepo, confirmedAt: Date.now() }))
+    }
 
-        renderWithQuery(
-            <NewSession
-                api={api}
-                machines={[machine]}
-                initialMachineId="machine-1"
-                initialDirectory="/root/airhub-wt"
-                onSuccess={mocks.onSuccess}
-            />
+    it('uses the last launched project Agent and its saved settings while preserving the global Agent', async () => {
+        saveProjectAgent('machine-1', '/work/field-guide', 'claude')
+        mocks.sessions = [{
+            id: 'other-launch',
+            createdAt: 5,
+            metadata: { machineId: 'machine-1', path: '/work/field-guide', flavor: 'grok' }
+        } as SessionSummary]
+        mocks.claudeModels = [{ value: 'opus', displayName: 'Opus' }]
+        savePreferredLaunchSettings('machine-1', 'claude', {
+            model: 'opus', effort: 'high', permissionMode: 'plan'
+        })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+
+        pickTarget('/work/field-guide')
+        expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent(/Claude\s*· Opus/)
+        expect(screen.getByTestId('advanced-settings-trigger')).toHaveTextContent(
+            'newSession.effort.high · newSession.permissionMode.plan'
         )
+        expect(screen.getByTestId('launch-defaults-reuse')).toBeInTheDocument()
+        expect(localStorage.getItem('hapi:newSession:agent')).toBe('codex')
+    })
 
-        expect(screen.getByRole('heading', { name: 'newSession.heroTitle' })).toBeInTheDocument()
-        expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('airhub-wt')
-        expect(screen.getByTestId('recent-projects-row')).toHaveTextContent('newSession.recentProjects')
+    it('keeps a manual Codex choice when switching to a project last launched with Claude', () => {
+        savePreferredAgent('grok')
+        saveProjectAgent('machine-1', '/work/field-guide', 'claude')
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
 
-        fireEvent.click(screen.getByText('my-website'))
-        expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('my-website')
+        openAgentModelPopover()
+        fireEvent.click(screen.getByDisplayValue('codex'))
+        expect(localStorage.getItem('hapi:newSession:agent')).toBe('codex')
 
-        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('recent-session'))
-        expect(mocks.sendMessage).not.toHaveBeenCalled()
-        expect(mocks.spawnSession).toHaveBeenCalledTimes(1)
-        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1', directory: 'D:\\Projects\\my-website',
+        vi.useFakeTimers()
+        try {
+            pickTarget('/work/field-guide')
+            act(() => vi.advanceTimersByTime(250))
+            expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('Codex')
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it.each([
+        { reason: 'an unavailable saved Agent and available session Agent', sessionAgent: 'grok', expected: 'Grok Build' },
+        { reason: 'two unavailable project Agents', sessionAgent: 'pi', expected: 'Codex' },
+        { reason: 'no history', sessionAgent: null, expected: 'Codex' }
+    ])('uses the next available tier when a project has $reason', async ({ sessionAgent, expected }) => {
+        saveProjectAgent('machine-1', '/work/field-guide', 'claude')
+        if (sessionAgent) {
+            saveProjectAgent('machine-1', '/work/other', 'cursor')
+            mocks.sessions = [{
+                id: 'other-launch',
+                createdAt: 5,
+                metadata: { machineId: 'machine-1', path: '/work/other', flavor: sessionAgent }
+            } as SessionSummary]
+        }
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+
+        pickTarget('/work/field-guide')
+        await waitFor(() => expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('Claude'))
+        pickTarget('/work/other')
+        await waitFor(() => expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent(expected))
+        expect(screen.getByTestId('launch-defaults-reuse')).toBeInTheDocument()
+        expect(localStorage.getItem('hapi:newSession:agent')).toBe('codex')
+    })
+
+    it('recomputes the base Agent for each machine using the available global, Hub and first Agent tiers', async () => {
+        const second = { id: 'machine-2' } as Machine
+        const view = renderWithQuery(<NewSession api={api} machines={[machine, second]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+        pickTarget('/work/base')
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('Codex')
+
+        mocks.availableAgents = [{ agent: 'claude', available: true }, { agent: 'grok', available: true }]
+        pickTarget('/work/base', false, 'machine-2')
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('Claude')
+
+        mocks.availableAgents = [{ agent: 'grok', available: true }]
+        view.rerender(<NewSession api={api} machines={[machine, second]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('Grok Build')
+    })
+
+    it('launches immediately with the selected project Agent and saved settings', async () => {
+        saveProjectAgent('machine-1', '/work/field-guide', 'claude')
+        savePreferredLaunchSettings('machine-1', 'claude', { model: 'opus', permissionMode: 'plan' })
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'claude-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/work/start" onSuccess={mocks.onSuccess} />)
+
+        pickTarget('/work/field-guide')
+        expect(screen.getByTestId('create')).toBeEnabled()
+        fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true })
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('claude-session'))
+        expect(mocks.checkPathsExists).not.toHaveBeenCalled()
+        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            directory: '/work/field-guide', agent: 'claude', model: 'opus', permissionMode: 'plan'
         }))
     })
 
-    it('fills the row from connected machines by session activity and merges Windows path spellings', () => {
+    it('keeps Start enabled when the same normalized target reports a Git update', () => {
+        const winMachine = { id: 'machine-1', metadata: { platform: 'win32' } } as Machine
+        renderWithQuery(<NewSession api={api} machines={[winMachine]} initialMachineId="machine-1"
+            initialDirectory={'D:\\Project'} onSuccess={mocks.onSuccess} />)
+        const create = screen.getByTestId('create')
+        expect(create).toBeEnabled()
+        const observer = new MutationObserver(() => {})
+        observer.observe(create, { attributeFilter: ['disabled'] })
+        pickTarget('d:\\PROJECT\\', true)
+        expect(create).toBeEnabled()
+        expect(observer.takeRecords()).toHaveLength(0)
+        observer.disconnect()
+    })
+
+    it('uses a recent child listing when the parent confirmation has aged out', async () => {
+        const path = '/srv/child'
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'child' })
+        const { client } = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={path} onSuccess={mocks.onSuccess} />)
+        act(() => mocks.browserProps!.onTargetChange({
+            machineId: 'machine-1', path, isGitRepo: false, confirmedAt: Date.now() - 15_001,
+        }))
+        client.setQueryData(queryKeys.machineDirectory('machine-1', path, false), [])
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('child'))
+        expect(mocks.checkPathsExists).not.toHaveBeenCalled()
+    })
+
+    it('unlocks a missing folder on browser interaction using the report received while locked', async () => {
+        const winMachine = { id: 'machine-1', metadata: { platform: 'win32' } } as Machine
+        const path = 'C:\\Work\\Project'
+        const { client } = renderWithQuery(<NewSession api={api} machines={[winMachine]} initialMachineId="machine-1"
+            initialDirectory={path} onSuccess={mocks.onSuccess} />)
+        const visibleKey = queryKeys.machineDirectory('machine-1', 'c:/work/project', false)
+        const hiddenKey = queryKeys.machineDirectory('machine-1', 'c:/work/project', true)
+        const parentKey = queryKeys.machineDirectory('machine-1', 'c:/work', false)
+        const otherKey = queryKeys.machineDirectory('machine-2', 'c:/work/project', false)
+        for (const key of [visibleKey, hiddenKey, parentKey, otherKey]) client.setQueryData(key, [], { updatedAt: Date.now() - 15_001 })
+        act(() => mocks.browserProps!.onTargetChange({
+            machineId: 'machine-1', path, isGitRepo: false, confirmedAt: Date.now() - 15_001,
+        }))
+        mocks.checkPathsExists.mockResolvedValueOnce({ exists: { [path]: false } })
+
+        fireEvent.click(screen.getByTestId('create'))
+        await screen.findByText('newSession.browser.notFound')
+        expect(screen.getByTestId('create')).toBeDisabled()
+        expect(client.getQueryState(visibleKey)?.isInvalidated).toBe(true)
+        expect(client.getQueryState(hiddenKey)?.isInvalidated).toBe(true)
+        expect(client.getQueryState(parentKey)?.isInvalidated).toBe(true)
+        expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false)
+        fireEvent.click(screen.getByTestId('create'))
+        expect(mocks.checkPathsExists).toHaveBeenCalledTimes(1)
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+        expect(mocks.createMachineDirectory).not.toHaveBeenCalled()
+
+        pickTarget('C:\\Work')
+        expect(screen.getByTestId('create')).toBeDisabled()
+        expect(screen.getByText('newSession.browser.notFound')).toBeInTheDocument()
+
+        const reportsBefore = mocks.browserProps!.targetPath
+        fireEvent.pointerDown(screen.getByTestId('folder-browser-mock'))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        expect(screen.queryByText('newSession.browser.notFound')).not.toBeInTheDocument()
+        expect(reportsBefore).not.toBe('C:\\Work')
+        expect(screen.getByTestId('folder-browser-mock')).toHaveAttribute('data-target', 'C:\\Work')
+
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'parent-session' })
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: 'machine-1', directory: 'C:\\Work'
+        })))
+    })
+
+    it('unlocks a missing folder on interaction and applies the next report when none arrived while locked', async () => {
+        const path = '/srv/gone'
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={path} onSuccess={mocks.onSuccess} />)
+        act(() => mocks.browserProps!.onTargetChange({
+            machineId: 'machine-1', path, isGitRepo: false, confirmedAt: Date.now() - 15_001,
+        }))
+        mocks.checkPathsExists.mockResolvedValueOnce({ exists: { [path]: false } })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await screen.findByText('newSession.browser.notFound')
+
+        fireEvent.keyDown(screen.getByTestId('browser-list'), { key: 'ArrowDown' })
+        expect(screen.getByTestId('create')).toBeDisabled()
+        pickTarget('/srv')
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        expect(screen.queryByText('newSession.browser.notFound')).not.toBeInTheDocument()
+    })
+
+    it.each([false, true])('handles pending sessions for a deep link with saved project Agent: %s', async (savedAgent) => {
+        const path = '/work/field-guide'
+        if (savedAgent) saveProjectAgent('machine-1', path, 'grok')
+        let resolveSessions!: (response: Awaited<ReturnType<ApiClient['getSessions']>>) => void
+        const sessionsResponse = new Promise<Awaited<ReturnType<ApiClient['getSessions']>>>((resolve) => {
+            resolveSessions = resolve
+        })
+        const sessionApi = { ...api, getSessions: vi.fn(() => sessionsResponse) } as unknown as ApiClient
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        renderWithQuery(<NewSession api={sessionApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={path} onSuccess={mocks.onSuccess} />)
+
+        await waitFor(() => expect(sessionApi.getSessions).toHaveBeenCalledOnce())
+        const create = screen.getByTestId('create')
+        if (savedAgent) {
+            expect(create).toBeEnabled()
+            expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('Grok Build')
+        } else {
+            expect(create).toBeDisabled()
+            fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true })
+            expect(mocks.spawnSession).not.toHaveBeenCalled()
+            expect(mocks.checkPathsExists).not.toHaveBeenCalled()
+        }
+
+        await act(async () => {
+            resolveSessions({
+                sessions: [{
+                    id: 'last-launch',
+                    createdAt: 1,
+                    metadata: { machineId: 'machine-1', path, flavor: 'claude' }
+                } as SessionSummary]
+            })
+            await sessionsResponse
+        })
+        await waitFor(() => expect(create).toBeEnabled())
+        fireEvent.click(create)
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            agent: savedAgent ? 'grok' : 'claude', directory: path
+        })))
+    })
+
+    it('writes the normalized project record and global Agent after a successful launch', async () => {
+        const winMachine = { id: 'machine-1', metadata: { platform: 'win32' } } as Machine
+        mocks.sessions = [{
+            id: 'previous-launch',
+            createdAt: 1,
+            metadata: { machineId: 'machine-1', path: 'C:\\work\\field-guide', flavor: 'claude' }
+        } as SessionSummary]
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'claude-session' })
+        renderWithQuery(<NewSession api={api} machines={[winMachine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+
+        pickTarget('C:/Work/Field-Guide')
+        await waitFor(() => expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('Claude'))
+        expect(localStorage.getItem(PROJECT_AGENTS_STORAGE_KEY)).toBeNull()
+        expect(localStorage.getItem('hapi:newSession:agent')).toBe('codex')
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('claude-session'))
+        expect(loadProjectAgent('machine-1', 'c:/work/field-guide')).toBe('claude')
+        expect(localStorage.getItem('hapi:newSession:agent')).toBe('claude')
+    })
+
+    it('restores Grok Plan after a successful launch on a YOLO Hub', async () => {
+        const defaults = { agent: 'grok', permissionMode: 'bypassPermissions', models: {} } as const
+        savePreferredAgent('grok')
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'grok-session' })
+        const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/work/grok" onSuccess={mocks.onSuccess} />
+        const view = renderWithQuery(form, defaults)
+        openAdvancedSettingsPopover()
+        expect(screen.getByTestId('permission-mode')).toHaveTextContent('bypassPermissions')
+        fireEvent.click(screen.getByTestId('permission-mode-plan'))
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('grok-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'grok', permissionMode: 'plan' }))
+        expect(loadPreferredLaunchSettings('machine-1', 'grok')?.permissionMode).toBe('plan')
+        view.unmount()
+
+        renderWithQuery(form, defaults)
+        openAdvancedSettingsPopover()
+        expect(screen.getByTestId('permission-mode')).toHaveTextContent('plan')
+    })
+
+    it('renders the folder-first page without any task input (P1)', () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/repo" onSuccess={mocks.onSuccess} />)
+
+        expect(screen.getByRole('heading', { name: 'newSession.heroTitle' })).toBeInTheDocument()
+        expect(screen.getByText('newSession.heroLead')).toBeInTheDocument()
+        expect(document.querySelector('textarea')).toBeNull()
+        expect(screen.queryByTestId('initial-prompt-input')).not.toBeInTheDocument()
+        expect(screen.getByTestId('folder-browser-mock')).toHaveAttribute('data-target', '/srv/repo')
+        expect(mocks.browserProps!.routeDirectory).toBe('/srv/repo')
+    })
+
+    it.each(['codex', 'claude', 'grok'] as const)('opens a blank %s session and never sends a message (P1)', async (agent) => {
+        savePreferredAgent(agent)
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: `${agent}-session` })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+
+        expect(screen.getByTestId('create')).toBeDisabled()
+        pickTarget('/home/me/project')
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith(`${agent}-session`))
+        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            agent, machineId: 'machine-1', directory: '/home/me/project', sessionType: 'simple'
+        }))
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
+    })
+
+    it('starts on another machine with its own saved settings after switching (P1)', async () => {
+        const second = { id: 'machine-2', metadata: { displayName: 'Work PC' } } as Machine
+        savePreferredLaunchSettings('machine-2', 'codex', {
+            model: 'gpt-5.6-terra', effort: 'auto', modelReasoningEffort: 'high',
+            cursorSelectedBase: 'auto', permissionMode: 'read-only'
+        })
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'second-machine-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine, second]} initialMachineId="machine-1"
+            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />)
+
+        act(() => mocks.browserProps!.onMachineChange('machine-2'))
+        expect(mocks.browserProps!.machineId).toBe('machine-2')
+        expect(screen.getByTestId('create')).toBeDisabled()
+        pickTarget('D:/work/project', false, 'machine-2')
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('second-machine-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            machineId: 'machine-2', directory: 'D:/work/project', model: 'gpt-5.6-terra',
+            modelReasoningEffort: 'high', permissionMode: 'read-only'
+        }))
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
+    })
+
+    it('disables Start but keeps the folder while the browser has no target', () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={'C:\\repo'} onSuccess={mocks.onSuccess} />)
+        expect(screen.getByTestId('create')).toBeEnabled()
+        act(() => mocks.browserProps!.onTargetChange(null))
+        expect(screen.getByTestId('folder-browser-mock')).toHaveAttribute('data-target', 'C:\\repo')
+        expect(screen.getByTestId('create')).toBeDisabled()
+        pickTarget('C:\\repo')
+        expect(screen.getByTestId('create')).toBeEnabled()
+    })
+
+    it('keeps a Codex history selection while the browser reloads the same Windows folder', async () => {
+        const winMachine = { id: 'machine-1', metadata: { platform: 'win32' } } as Machine
+        saveProjectAgent('machine-1', 'd:/proj/x', 'claude')
+        const codexApi = {
+            getHubSettings: api.getHubSettings,
+            listMachineDirectory: mocks.listMachineDirectory,
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-native-1', title: 'Old task', cwd: 'D:\\Proj\\x\\', file: 'D:\\c.jsonl', modifiedAt: 1 }]
+            }),
+            syncCodexSession: vi.fn().mockResolvedValue({ success: true, hapiSessionIds: ['hapi-codex-1'] }),
+            resumeSession: vi.fn().mockResolvedValue('hapi-codex-1')
+        } as unknown as ApiClient
+        renderWithQuery(<NewSession api={codexApi} machines={[winMachine]} initialMachineId="machine-1"
+            initialDirectory={'C:\\start'} onSuccess={mocks.onSuccess} />)
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        expect(screen.getByTestId('folder-browser-mock')).toHaveAttribute('data-target', 'D:\\Proj\\x\\')
+
+        act(() => mocks.browserProps!.onTargetChange(null, { machineId: 'machine-1', path: 'd:\\proj\\x' }))
+        expect(screen.getByTestId('create')).toBeDisabled()
+        expect(screen.getByTestId('folder-browser-mock')).toHaveAttribute('data-target', 'D:\\Proj\\x\\')
+        pickTarget('d:\\proj\\x')
+        expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('Codex')
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-codex-1'))
+        expect(codexApi.syncCodexSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionIds: ['codex-native-1'], cwd: 'D:\\Proj\\x\\', machineId: 'machine-1'
+        }))
+        expect(mocks.checkPathsExists).toHaveBeenCalledExactlyOnceWith(['D:\\Proj\\x\\'])
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+    })
+
+    it.each(['another folder', 'no target'])('clears history when the browser reports %s', async (destination) => {
+        const path = '/srv/app'
+        const codexApi = {
+            ...api,
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-history', title: 'Old task', cwd: path, file: '/c.jsonl', modifiedAt: 1 }]
+            }),
+            syncCodexSession: vi.fn(),
+        } as unknown as ApiClient
+        renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={path} onSuccess={mocks.onSuccess} />)
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        const create = screen.getByTestId('create')
+        await waitFor(() => expect(create).toBeEnabled())
+        expect(create).toHaveTextContent('newSession.startImport')
+
+        if (destination === 'another folder') pickTarget('/srv/other')
+        else act(() => mocks.browserProps!.onTargetChange(null))
+        expect(create).toHaveAttribute('title', 'newSession.start')
+        pickTarget(path)
+        expect(create).toBeEnabled()
+        expect(create).toHaveAttribute('title', 'newSession.start')
+        expect(codexApi.syncCodexSession).not.toHaveBeenCalled()
+    })
+
+    it('imports history without a recorded cwd into the confirmed folder', async () => {
+        const path = '/srv/app'
+        const codexApi = {
+            ...api,
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-no-cwd', title: 'Old task', cwd: null, file: '/c.jsonl', modifiedAt: 1 }]
+            }),
+            syncCodexSession: vi.fn().mockResolvedValue({ success: true, hapiSessionIds: ['hapi-no-cwd'] }),
+            resumeSession: vi.fn().mockResolvedValue('hapi-no-cwd')
+        } as unknown as ApiClient
+        renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={path} onSuccess={mocks.onSuccess} />)
+        pickTarget(path)
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        const create = screen.getByTestId('create')
+        await waitFor(() => expect(create).toBeEnabled())
+        fireEvent.click(create)
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-no-cwd'))
+        expect(codexApi.syncCodexSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionIds: ['codex-no-cwd'], cwd: path, machineId: 'machine-1'
+        }))
+    })
+
+    it.each(['before', 'after'])('hides and clears the separate folder when history is selected (%s opening it)', async (order) => {
+        const path = '/srv/atlas'
+        const codexApi = {
+            ...api,
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-git', title: 'Old task', cwd: path, file: '/c.jsonl', modifiedAt: 1 }]
+            }),
+            syncCodexSession: vi.fn(),
+        } as unknown as ApiClient
+        renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={path} onSuccess={mocks.onSuccess} />)
+        pickTarget(path, true)
+        if (order === 'after') {
+            fireEvent.click(screen.getByTestId('separate-folder-hint'))
+            expect(screen.getByTestId('separate-folder')).toHaveAttribute('data-expanded', 'true')
+        }
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        await waitFor(() => expect(screen.getByTestId('create')).toHaveTextContent('newSession.startImport'))
+        expect(screen.queryByTestId('separate-folder-hint')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('separate-folder')).not.toBeInTheDocument()
+    })
+
+    it('shows a failed import folder check with Retry and re-checks on Retry or reselection', async () => {
+        const codexApi = {
+            getHubSettings: api.getHubSettings,
+            listMachineDirectory: mocks.listMachineDirectory,
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-x', title: 'X', cwd: '/srv/app', file: '/x.jsonl', modifiedAt: 1 }]
+            })
+        } as unknown as ApiClient
+        renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        mocks.checkPathsExists.mockClear()
+        mocks.checkPathsExists.mockRejectedValueOnce(new Error('Runner offline'))
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+
+        const failure = await screen.findByTestId('import-validation-error')
+        expect(failure).toHaveTextContent('Runner offline')
+        expect(failure).toHaveClass('bg-red-50')
+        expect(screen.getByTestId('create')).toHaveTextContent('newSession.startImport')
+        expect(screen.getByTestId('create')).toBeDisabled()
+
+        mocks.checkPathsExists.mockRejectedValueOnce(new Error('Still offline'))
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        await waitFor(() => expect(screen.getByTestId('import-validation-error')).toHaveTextContent('Still offline'))
+        expect(mocks.checkPathsExists).toHaveBeenCalledTimes(2)
+
+        fireEvent.click(within(screen.getByTestId('import-validation-error')).getByRole('button', { name: 'button.retry' }))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        expect(screen.queryByTestId('import-validation-error')).not.toBeInTheDocument()
+        expect(mocks.checkPathsExists).toHaveBeenCalledTimes(3)
+        expect(mocks.checkPathsExists).toHaveBeenLastCalledWith(['/srv/app'])
+    })
+
+    it('spawns exactly the last reported browser target, or nothing while it has none (P2)', async () => {
+        const machines = [{ id: 'machine-1' } as Machine, { id: 'machine-2' } as Machine]
+        const paths = ['/srv/a', '/srv/b', '/home/me/c']
+        type Report = { machineId: string; path: string; isGitRepo: boolean | null } | null
+        mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'stop' })
+        for (let seed = 1; seed <= 100; seed += 1) {
+            const random = mulberry32(seed)
+            mocks.spawnSession.mockClear()
+            const view = renderWithQuery(<NewSession api={api} machines={machines} initialMachineId="machine-1"
+                onSuccess={mocks.onSuccess} />)
+            let last: Report = null
+            let lastTarget: Exclude<Report, null> | null = null
+            const steps = int(random, 1, 8)
+            for (let step = 0; step < steps; step += 1) {
+                const kind = pick(random, ['target', 'target', 'null', 'git'] as const)
+                let report: Report
+                if (kind === 'null') {
+                    report = null
+                } else if (kind === 'git' && lastTarget) {
+                    report = { machineId: lastTarget.machineId, path: lastTarget.path, isGitRepo: pick(random, [true, false, null]) }
+                } else {
+                    report = {
+                        machineId: pick(random, machines).id,
+                        path: pick(random, paths),
+                        isGitRepo: pick(random, [true, false, null])
+                    }
+                }
+                act(() => mocks.browserProps!.onTargetChange(report && { ...report, confirmedAt: Date.now() }))
+                last = report
+                if (report) lastTarget = report
+            }
+
+            if (last === null) {
+                expect(screen.getByTestId('create'), `seed ${seed}`).toBeDisabled()
+                fireEvent.click(screen.getByTestId('create'))
+                expect(mocks.spawnSession, `seed ${seed}`).not.toHaveBeenCalled()
+            } else {
+                await waitFor(() => expect(screen.getByTestId('create'), `seed ${seed}`).toBeEnabled())
+                fireEvent.click(screen.getByTestId('create'))
+                await waitFor(() => expect(mocks.spawnSession, `seed ${seed}`).toHaveBeenCalledTimes(1))
+                expect(mocks.spawnSession.mock.calls[0]![0], `seed ${seed}`).toMatchObject({
+                    machineId: last.machineId, directory: last.path
+                })
+            }
+            view.unmount()
+        }
+    }, 120_000)
+
+    it('keeps a deep-linked path on its requested machine when only another machine is online', () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="offline-machine"
+            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />)
+        expect(screen.getByTestId('create')).toBeDisabled()
+        expect(screen.getByText('newSession.machineUnavailable')).toBeVisible()
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+    })
+
+    it('does not pre-fill the folder from recent paths and hands them to the browser instead', () => {
         const second = { id: 'machine-2', metadata: { displayName: 'Work PC' } } as Machine
         mocks.recentByMachine = { 'machine-1': ['C:/work/Atlas'] }
         const session = (machineId: string, path: string, lastUserMessageAt: number) => ({
@@ -2893,196 +3562,347 @@ describe('NewSession focused composer UX', () => {
             session('machine-2', '/previous', 10),
         ]
         renderWithQuery(<NewSession api={api} machines={[machine, second]} initialMachineId="machine-1"
-            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />)
-        const buttons = screen.getByTestId('recent-projects-row').querySelectorAll('button')
-        expect(Array.from(buttons).map((button) => button.textContent)).toEqual([
-            'Atlas', 'latestWork PC', 'previousWork PC', 'offline-copyWork PC', 'newSession.chooseFolder'
+            onSuccess={mocks.onSuccess} />)
+
+        const browser = mocks.browserProps!
+        expect(browser.targetPath).toBe('')
+        expect(browser.routeDirectory).toBeUndefined()
+        expect(browser.autoCandidates).toEqual({ recentPaths: ['C:/work/Atlas'], recentProjectPaths: ['C:/work/Atlas'] })
+        expect(browser.recentProjects.map(({ path, machineTitle, lastActiveAt }) => [path, machineTitle, lastActiveAt])).toEqual([
+            ['C:/work/Atlas', expect.any(String), 8],
+            ['/latest', 'Work PC', 12],
+            ['/previous', 'Work PC', 10],
+            ['/offline-copy', 'Work PC', 5],
+            ['/old', 'Work PC', 2],
         ])
-    })
-
-    it('starts on the clicked machine with its own model, permission and the typed prompt', async () => {
-        mocks.codexModelsLoading = true
-        const secondMachine = { id: 'machine-2', metadata: { displayName: 'Work PC' } } as Machine
-        mocks.recentByMachine = { 'machine-1': ['/home/project'], 'machine-2': ['D:/work/project'] }
-        savePreferredLaunchSettings('machine-2', 'codex', {
-            model: 'gpt-5.6-terra', effort: 'auto', modelReasoningEffort: 'high',
-            cursorSelectedBase: 'auto', permissionMode: 'read-only'
-        })
-        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'second-machine-session' })
-        const form = <NewSession api={api} machines={[machine, secondMachine]}
-            initialMachineId="machine-1" initialDirectory="/home/project" onSuccess={mocks.onSuccess} />
-        const view = renderWithQuery(form)
-
-        fireEvent.change(screen.getByTestId('initial-prompt-input'), { target: { value: 'Run the build' } })
-        fireEvent.click(screen.getByText('Work PC'))
-        await waitFor(() => expect(screen.getByTestId('create')).toHaveAttribute('aria-busy', 'true'))
-        fireEvent.click(screen.getByTestId('create'))
-        fireEvent.keyDown(screen.getByTestId('initial-prompt-input'), { key: 'Enter' })
-        expect(mocks.spawnSession).not.toHaveBeenCalled()
-        mocks.codexModelsLoading = false
-        view.rerender(<NewSession {...form.props} />)
-        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('second-machine-session'))
-        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            machineId: 'machine-2', directory: 'D:/work/project', model: 'gpt-5.6-terra',
-            modelReasoningEffort: 'high', permissionMode: 'read-only'
-        }))
-        expect(mocks.sendMessage).toHaveBeenCalledWith('second-machine-session', 'Run the build')
-    })
-
-    it('keeps a deep-linked path on its requested machine when only another machine is online', async () => {
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="offline-machine"
-            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />)
         expect(screen.getByTestId('create')).toBeDisabled()
-        expect(screen.getByText('newSession.machineUnavailable')).toBeVisible()
-        fireEvent.click(screen.getByTestId('folder-picker-trigger'))
-        await waitFor(() => expect(mocks.listMachineDirectory).toHaveBeenCalledWith('machine-1', '/', expect.anything()))
-        await waitFor(() => expect(screen.getByTestId('confirm-folder-btn')).toBeEnabled())
-        fireEvent.click(screen.getByTestId('confirm-folder-btn'))
-        expect(screen.getByTestId('folder-picker-trigger')).not.toHaveTextContent('project')
-        expect(screen.getByTestId('create')).toBeEnabled()
-        expect(mocks.spawnSession).not.toHaveBeenCalled()
     })
 
-    it('allows canceling a change of machine without changing the launch folder', async () => {
-        const machines = [machine, { id: 'machine-2', metadata: { displayName: 'Work PC' } } as Machine]
-        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'original-machine' })
-        renderWithQuery(<NewSession api={api} machines={machines} initialMachineId="machine-1"
-            initialDirectory="/home/original" onSuccess={mocks.onSuccess} />)
-        fireEvent.click(screen.getByTestId('folder-picker-trigger'))
-        fireEvent.change(screen.getByLabelText('newSession.machine'), { target: { value: 'machine-2' } })
-        fireEvent.click(screen.getByRole('button', { name: 'button.cancel' }))
-        fireEvent.click(screen.getByTestId('create'))
-        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('original-machine'))
-        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1', directory: '/home/original'
-        }))
-    })
-
-    it('starts after choosing a folder when Enter was pressed without a project', async () => {
-        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'first-project' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} onSuccess={mocks.onSuccess} />)
-        const prompt = screen.getByTestId('initial-prompt-input')
-        fireEvent.change(prompt, { target: { value: 'Write a guide' } })
-        fireEvent.keyDown(prompt, { key: 'Enter' })
-        await waitFor(() => expect(screen.getByTestId('confirm-folder-btn')).toBeEnabled())
-        fireEvent.click(screen.getByTestId('confirm-folder-btn'))
-        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('first-project'))
-        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            machineId: 'machine-1', directory: '/'
-        }))
-        expect(mocks.sendMessage).toHaveBeenCalledWith('first-project', 'Write a guide')
-    })
-
-    it('keeps the chosen folder and draft when a one-click launch fails', async () => {
-        mocks.recentPaths = ['/home/other-project']
+    it('keeps the chosen folder and settings when a launch fails', async () => {
+        mocks.sessions = [{
+            id: 'previous-launch',
+            createdAt: 1,
+            metadata: { machineId: 'machine-1', path: '/home/other-project', flavor: 'claude' }
+        } as SessionSummary]
         mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'Runner disconnected' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />)
+            onSuccess={mocks.onSuccess} />)
+        pickTarget('/home/other-project')
+        await waitFor(() => expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('Claude'))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
 
-        fireEvent.change(screen.getByTestId('initial-prompt-input'), { target: { value: 'Make the change' } })
-        fireEvent.click(screen.getByText('other-project'))
         await screen.findByText('Runner disconnected')
-        expect(screen.getByTestId('initial-prompt-input')).toHaveValue('Make the change')
-        expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('other-project')
+        expect(screen.getByTestId('folder-browser-mock')).toHaveAttribute('data-target', '/home/other-project')
         expect(screen.getByTestId('create')).toBeEnabled()
+        expect(mocks.onSuccess).not.toHaveBeenCalled()
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
+        expect(localStorage.getItem(PROJECT_AGENTS_STORAGE_KEY)).toBeNull()
+        expect(localStorage.getItem('hapi:newSession:agent')).toBe('codex')
+    })
+
+    it('starts from the keyboard only where Enter is meant to start (P7)', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'enter-session' })
+        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+
+        const list = screen.getByTestId('browser-list')
+        const pathInput = screen.getByTestId('browser-path-input')
+        list.focus()
+        fireEvent.keyDown(list, { key: 'Enter' })
+        pathInput.focus()
+        fireEvent.keyDown(pathInput, { key: 'Enter' })
+        act(() => (document.activeElement as HTMLElement | null)?.blur())
+        expect(document.activeElement).toBe(document.body)
+        fireEvent.keyDown(document.body, { key: 'Enter', isComposing: true })
+        fireEvent.keyDown(document.body, { key: 'Enter', keyCode: 229 })
+        fireEvent.keyDown(document.body, { key: 'Enter', repeat: true })
+        fireEvent.keyDown(document.body, { key: 'Enter', shiftKey: true })
+        fireEvent.keyDown(document.body, { key: 'Enter', altKey: true })
+        fireEvent.keyDown(document.body, { key: 'a' })
+        list.focus()
+        fireEvent.keyDown(list, { key: 'Enter', ctrlKey: true, isComposing: true })
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+
+        act(() => list.blur())
+        fireEvent.keyDown(document.body, { key: 'Enter' })
+        fireEvent.keyDown(document.body, { key: 'Enter' })
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('enter-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledTimes(1)
+
+        mocks.spawnSession.mockClear()
+        mocks.onSuccess.mockClear()
+        list.focus()
+        fireEvent.keyDown(list, { key: 'Enter', ctrlKey: true })
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledTimes(1))
+        pathInput.focus()
+        fireEvent.keyDown(pathInput, { key: 'Enter', metaKey: true })
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledTimes(2))
+        expect(mocks.spawnSession).toHaveBeenCalledTimes(2)
+
+        mocks.spawnSession.mockClear()
+        view.unmount()
+        fireEvent.keyDown(document.body, { key: 'Enter' })
+        fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true })
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
         expect(mocks.sendMessage).not.toHaveBeenCalled()
     })
 
-    it('sends an optional initial prompt when pressing Enter and ignores Shift+Enter', async () => {
-        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'prompt-session' })
-
-        renderWithQuery(
-            <NewSession
-                api={api}
-                machines={[machine]}
-                initialMachineId="machine-1"
-                initialDirectory="/root/hapi-rust"
-                onSuccess={mocks.onSuccess}
-            />
-        )
-
-        const promptInput = screen.getByTestId('initial-prompt-input')
-        fireEvent.change(promptInput, { target: { value: 'Fix the failing build' } })
-        fireEvent.keyDown(promptInput, { key: 'Enter', shiftKey: true })
-        fireEvent.keyDown(promptInput, { key: 'Enter', isComposing: true })
-        fireEvent.keyDown(promptInput, { key: 'Enter', keyCode: 229 })
-        fireEvent.keyDown(promptInput, { key: 'Enter', repeat: true })
+    it('ignores a page Enter while a popover is open (P7)', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'unused' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        openAdvancedSettingsPopover()
+        act(() => (document.activeElement as HTMLElement | null)?.blur())
+        fireEvent.keyDown(document.body, { key: 'Enter' })
         expect(mocks.spawnSession).not.toHaveBeenCalled()
-
-        fireEvent.keyDown(promptInput, { key: 'Enter', shiftKey: false })
-        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('prompt-session'))
-        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
-            directory: '/root/hapi-rust',
-        }))
-        expect(mocks.sendMessage).toHaveBeenCalledWith('prompt-session', 'Fix the failing build')
     })
 
-    it('saves the initial prompt as a draft if sendMessage fails and still opens the session', async () => {
-        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-prompt-fail' })
-        mocks.sendMessage.mockRejectedValueOnce(new Error('network blip'))
-
-        renderWithQuery(
-            <NewSession
-                api={api}
-                machines={[machine]}
-                initialMachineId="machine-1"
-                initialDirectory="/root/hapi-rust"
-                onSuccess={mocks.onSuccess}
-            />
-        )
-
-        fireEvent.change(screen.getByTestId('initial-prompt-input'), {
-            target: { value: 'Do not lose this prompt' }
+    it('spawns a plain folder for a restored worktree draft on a non-Git target (P6)', async () => {
+        saveNewSessionFormDraft({
+            agent: 'codex',
+            model: 'auto',
+            cursorSelectedBase: 'auto',
+            machineId: 'machine-1',
+            effort: 'auto',
+            modelReasoningEffort: 'default',
+            serviceTier: 'standard',
+            collaborationMode: 'default',
+            copilotAgentMode: 'interactive',
+            yoloMode: false,
+            nativePermissionMode: 'default',
+            grokPermissionMode: 'default',
+            sessionType: 'worktree',
+            worktreeName: 'draft-tree'
         })
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'plain' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+        pickTarget('/srv/app', false)
+        expect(screen.queryByTestId('separate-folder-hint')).not.toBeInTheDocument()
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
         fireEvent.click(screen.getByTestId('create'))
 
-        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-prompt-fail'))
-        expect(getDraft('session-prompt-fail')).toBe('Do not lose this prompt')
-        expect(mocks.addToast).toHaveBeenCalled()
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('plain'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            directory: '/srv/app', sessionType: 'simple', worktreeName: undefined
+        }))
     })
 
-    it('opens FolderPickerModal from the direct create button and selects a newly created folder', async () => {
-        mocks.listMachineDirectory.mockResolvedValue({
-            success: true,
-            entries: [{ name: 'existing-app', type: 'directory' }],
-        })
+    it('keeps a requested separate folder while the same repository reloads', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'kept-worktree' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+        pickTarget('/srv/atlas', true)
+        fireEvent.click(screen.getByTestId('separate-folder-hint'))
+        fireEvent.change(screen.getByTestId('separate-folder-name'), { target: { value: 'Hero Layout' } })
 
-        renderWithQuery(
-            <NewSession
-                api={api}
-                machines={[machine]}
-                initialMachineId="machine-1"
-                initialDirectory="/root"
-                onSuccess={mocks.onSuccess}
-            />
-        )
+        // Toggling hidden files reloads the listing: no target, then the same repo again.
+        act(() => mocks.browserProps!.onTargetChange(null, { machineId: 'machine-1', path: '/srv/atlas' }))
+        expect(screen.getByTestId('create')).toBeDisabled()
+        pickTarget('/srv/atlas', null)
+        // Git status still pending: Start must not launch in the original checkout.
+        expect(screen.getByTestId('create')).toBeDisabled()
+        pickTarget('/srv/atlas', true)
+        expect(screen.getByTestId('separate-folder')).toHaveAttribute('data-expanded', 'true')
+        expect(screen.getByTestId('separate-folder-name')).toHaveValue('Hero Layout')
 
-        fireEvent.click(screen.getByTestId('direct-folder-picker-trigger'))
-        const searchInput = await screen.findByTestId('folder-search-input')
-        fireEvent.change(searchInput, { target: { value: '/root/fresh-project' } })
-
-        const createAndUseBtn = await screen.findByTestId('create-and-use-path-btn')
-        fireEvent.click(createAndUseBtn)
-
-        await waitFor(() => {
-            expect(mocks.createMachineDirectory).toHaveBeenCalledWith('machine-1', '/root/fresh-project')
-            expect(screen.getByTestId('folder-picker-trigger')).toHaveTextContent('fresh-project')
-        })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('kept-worktree'))
+        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            directory: '/srv/atlas', sessionType: 'worktree', worktreeName: 'Hero Layout'
+        }))
     })
 
-    it('reveals agent/model controls in AgentModelPopover and effort/permission/sessionType in AdvancedSettingsPopover with indicator dot', async () => {
-        renderWithQuery(
-            <NewSession
-                api={api}
-                machines={[machine]}
-                initialMachineId="machine-1"
-                initialDirectory="C:\\repo"
-                onSuccess={mocks.onSuccess}
-            />
+    it('spawns a worktree only while the separate folder option is visible and open (P6)', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'worktree-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+        pickTarget('/srv/atlas', null)
+        expect(screen.queryByTestId('separate-folder-hint')).not.toBeInTheDocument()
+        pickTarget('/srv/atlas', true)
+
+        fireEvent.click(screen.getByTestId('separate-folder-hint'))
+        expect(screen.getByTestId('separate-folder')).toHaveAttribute('data-expanded', 'true')
+        expect(screen.getByTestId('separate-folder-name')).toHaveFocus()
+        fireEvent.change(screen.getByTestId('separate-folder-name'), { target: { value: '  Hero Layout  ' } })
+        expect(screen.getByTestId('separate-folder-preview')).toHaveTextContent('newSession.separateFolder.expectedLocation')
+
+        pickTarget('/srv/notes', false)
+        expect(screen.queryByTestId('separate-folder')).not.toBeInTheDocument()
+        pickTarget('/srv/atlas', true)
+        expect(screen.getByTestId('separate-folder-hint')).toBeInTheDocument()
+        fireEvent.click(screen.getByTestId('separate-folder-hint'))
+        expect(screen.getByTestId('separate-folder-name')).toHaveValue('')
+        fireEvent.click(screen.getByTestId('separate-folder-dismiss'))
+        expect(screen.getByTestId('separate-folder-hint')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByTestId('separate-folder-hint'))
+        fireEvent.change(screen.getByTestId('separate-folder-name'), { target: { value: '  Hero Layout  ' } })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.keyDown(screen.getByTestId('separate-folder-name'), { key: 'Enter' })
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('worktree-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            directory: '/srv/atlas', sessionType: 'worktree', worktreeName: 'Hero Layout'
+        }))
+    })
+
+    it.each(['directory', 'file'] as const)('checks a hidden .git %s before offering a separate Cursor folder', async (type) => {
+        mocks.availableAgents.push({ agent: 'cursor', available: true })
+        savePreferredAgent('cursor')
+        mocks.listMachineDirectory.mockResolvedValue({ success: true, entries: [{ name: '.git', type }] })
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'cursor-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/work/cursor" onSuccess={mocks.onSuccess} />)
+        expect(mocks.listMachineDirectory).not.toHaveBeenCalled()
+        expect(screen.queryByTestId('separate-folder-hint')).not.toBeInTheDocument()
+
+        pickTarget('/work/cursor', true)
+        await waitFor(() => expect(mocks.listMachineDirectory).toHaveBeenCalledExactlyOnceWith(
+            'machine-1', '/work/cursor', { includeHidden: true }
+        ))
+        if (type === 'directory') {
+            fireEvent.click(await screen.findByTestId('separate-folder-hint'))
+        } else {
+            expect(screen.queryByTestId('separate-folder-hint')).not.toBeInTheDocument()
+        }
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'cursor', sessionType: type === 'directory' ? 'worktree' : 'simple'
+        })))
+        if (type === 'file') expect(screen.queryByTestId('separate-folder-hint')).not.toBeInTheDocument()
+    })
+
+    it('makes no extra existence requests when entering uncached folders from a deep link', async () => {
+        mocks.useRealBrowser = true
+        mocks.directorySuggestions = ['/known/one', '/known/two']
+        const directory = '/srv/deep'
+        const folderApi = {
+            ...api,
+            checkMachinePathsExists: vi.fn(async (_machineId: string, paths: string[]) => ({
+                exists: Object.fromEntries(paths.map((path) => [path, true])),
+            })),
+            listMachineDirectory: vi.fn(async (_machineId: string, path: string) => ({
+                success: true,
+                entries: path === directory
+                    ? [{ name: 'one', type: 'directory', isGitRepo: true }]
+                    : path === `${directory}/one`
+                        ? [{ name: 'two', type: 'directory', isGitRepo: false }]
+                        : [],
+            })),
+        }
+        renderWithQuery(<NewSession api={folderApi as unknown as ApiClient} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={directory} onSuccess={mocks.onSuccess} />)
+        const row = (path: string) => screen.getAllByTestId('folder-row').find((item) => item.dataset.path === path)
+        const create = screen.getByTestId('create')
+        for (const child of [`${directory}/one`, `${directory}/one/two`]) {
+            await waitFor(() => expect(row(child)).toBeDefined())
+            fireEvent.click(row(child)!)
+            expect(create).toBeEnabled()
+            fireEvent.keyDown(screen.getByTestId('folder-browser-list'), { key: 'Enter' })
+            expect(create).toBeEnabled()
+            await waitFor(() => expect(folderApi.listMachineDirectory.mock.calls.filter(([, path]) => path === child)).toHaveLength(1))
+        }
+        expect(folderApi.checkMachinePathsExists.mock.calls).toEqual([
+            ['machine-1', ['/known/one', '/known/two']],
+            ['machine-1', [directory]],
+        ])
+    })
+
+    it('lets the new-session success handler own the sessions refresh after spawn', async () => {
+        const spawnApi = {
+            ...api,
+            spawnSession: vi.fn().mockResolvedValue({ type: 'success', sessionId: 'spawned' }),
+        } as unknown as ApiClient
+        const onSuccess = vi.fn(() => {
+            void client.invalidateQueries({ queryKey: queryKeys.sessions })
+        })
+        const { client } = renderWithQuery(<NewSession api={spawnApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/project" onSuccess={onSuccess} />)
+        const invalidate = vi.spyOn(client, 'invalidateQueries')
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(onSuccess).toHaveBeenCalledExactlyOnceWith('spawned'))
+        expect(invalidate).toHaveBeenCalledExactlyOnceWith({ queryKey: queryKeys.sessions })
+    })
+
+    it('five rapid target changes trigger no batch paths/exists request', async () => {
+        mocks.directorySuggestions = ['/srv/a', '/srv/b']
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+        const before = mocks.pathsChecked.length
+        const baseline = mocks.pathsChecked.at(-1)
+
+        for (const path of ['/srv/one', '/srv/two', '/srv/three', '/srv/four', '/srv/five']) {
+            pickTarget(path)
+        }
+
+        expect(mocks.browserProps!.targetPath).toBe('/srv/five')
+        expect(mocks.pathsChecked.length).toBeGreaterThan(before)
+        for (const paths of mocks.pathsChecked.slice(before)) {
+            expect(paths).toBe(baseline)
+        }
+        expect(mocks.checkPathsExists).not.toHaveBeenCalled()
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+    })
+
+    it('treats per-cwd model probes as pending until the target settles for 250ms', async () => {
+        savePreferredAgent('grok')
+        savePreferredLaunchSettings('machine-1', 'grok', {
+            model: 'grok-remembered', effort: 'auto', modelReasoningEffort: 'default', cursorSelectedBase: 'auto'
+        })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+        pickTarget('/srv/one')
+        pickTarget('/srv/two')
+        expect(screen.getByTestId('create')).toBeDisabled()
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled(), { timeout: 1000 })
+    })
+
+    it('summarizes defaults in one row and drops "Same as last time" after a manual change', async () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
+
+        const row = screen.getByTestId('launch-defaults')
+        expect(row).toContainElement(screen.getByTestId('agent-model-trigger'))
+        expect(row).toContainElement(screen.getByTestId('create'))
+        expect(screen.getByTestId('launch-defaults-reuse')).toHaveTextContent('newSession.defaults.reuse')
+        expect(screen.getByTestId('advanced-settings-trigger')).toHaveTextContent(
+            'newSession.defaults.effortDefault · newSession.defaults.permissionDefault'
         )
+        expect(screen.getByTestId('advanced-settings-trigger')).toHaveAccessibleName(
+            'newSession.defaults.effortDefault · newSession.defaults.permissionDefault – newSession.defaults.adjust'
+        )
+
+        openAgentModelPopover()
+        fireEvent.click(screen.getByTestId('model'))
+        expect(screen.queryByTestId('launch-defaults-reuse')).not.toBeInTheDocument()
+        expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent('GPT-5.6 Terra')
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByTestId('reasoning'))
+        fireEvent.click(screen.getByTestId('permission-mode'))
+        expect(screen.getByTestId('advanced-settings-trigger')).toHaveTextContent(
+            'newSession.effort.max · newSession.permissionMode.yolo'
+        )
+    })
+
+    it('drops the reuse prefix after a manual permission change alone', () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByTestId('permission-mode-plan'))
+        expect(screen.queryByTestId('launch-defaults-reuse')).not.toBeInTheDocument()
+    })
+
+    it('keeps session type out of advanced settings and its indicator', () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
 
         expect(screen.queryByTestId('advanced-settings-indicator')).not.toBeInTheDocument()
-
         openAgentModelPopover()
         expect(screen.getByDisplayValue('codex')).toBeChecked()
         expect(screen.getByTestId('model')).toBeInTheDocument()
@@ -3090,9 +3910,329 @@ describe('NewSession focused composer UX', () => {
         openAdvancedSettingsPopover()
         expect(screen.getByTestId('reasoning')).toBeInTheDocument()
         expect(screen.getByTestId('permission-mode')).toBeInTheDocument()
-        expect(screen.getByTestId('session-type-selector')).toBeInTheDocument()
+        expect(screen.queryByRole('radio', { name: /newSession\.type/ })).not.toBeInTheDocument()
 
-        fireEvent.click(screen.getByTestId('session-type-worktree'))
+        fireEvent.click(screen.getByTestId('permission-mode'))
         expect(screen.getByTestId('advanced-settings-indicator')).toBeInTheDocument()
+    })
+
+    it('returns focus to the separate-folder hint after a keyboard dismiss so Enter does not start', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'unused' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+        pickTarget('/srv/atlas', true)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('separate-folder-hint'))
+        const dismiss = screen.getByTestId('separate-folder-dismiss')
+        dismiss.focus()
+        fireEvent.keyDown(dismiss, { key: 'Enter' })
+        fireEvent.click(dismiss)
+
+        const hint = screen.getByTestId('separate-folder-hint')
+        expect(document.activeElement).toBe(hint)
+        fireEvent.keyDown(hint, { key: 'Enter' })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['dsh', 'newSession.defaults.adjust'],
+        ['cursor', 'newSession.defaults.permissionDefault']
+    ] as const)('summarizes %s defaults without an effort part', (agent, summary) => {
+        mocks.availableAgents.push({ agent, available: true })
+        savePreferredAgent(agent)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+        const trigger = screen.getByTestId('advanced-settings-trigger')
+        expect(trigger).toHaveTextContent(new RegExp(`^${summary.replace(/\./g, '\\.')}$`))
+        expect(trigger).not.toHaveTextContent('newSession.defaults.effortDefault')
+    })
+
+    it('grows Start for the full import label and drops the keycap and "Same as last time"', async () => {
+        const codexApi = {
+            getHubSettings: api.getHubSettings,
+            listMachineDirectory: mocks.listMachineDirectory,
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-native-1', title: 'Old task', cwd: '/srv/app', file: '/c.jsonl', modifiedAt: 1 }]
+            })
+        } as unknown as ApiClient
+        renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+        const create = screen.getByTestId('create')
+        expect(create).toHaveClass('min-w-40')
+        expect(create).not.toHaveClass('w-40')
+        expect(create).toHaveTextContent('newSession.start')
+        expect(create).toHaveAttribute('title', 'newSession.start')
+        expect(create.querySelector('kbd')).toHaveTextContent(/^(Ctrl|⌘) ↵$/)
+        expect(create.querySelector('kbd')).not.toHaveTextContent('Enter')
+        expect(screen.getByTestId('launch-defaults-reuse')).toBeInTheDocument()
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+
+        const importStart = screen.getByTestId('create')
+        expect(importStart).toHaveTextContent(/^newSession\.startImport$/)
+        expect(importStart).toHaveAttribute('title', 'newSession.startImport')
+        expect(importStart).toHaveClass('min-w-40')
+        expect(importStart.querySelector('kbd')).toBeNull()
+        expect(importStart.querySelector('.truncate')).toBeNull()
+        expect(importStart.className).not.toContain('truncate')
+        expect(screen.queryByTestId('launch-defaults-reuse')).not.toBeInTheDocument()
+    })
+
+    it('accepts Ctrl+Enter from inside the open Advanced settings popover', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'popover-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        openAdvancedSettingsPopover()
+        const inside = screen.getByTestId('reasoning')
+        inside.focus()
+        fireEvent.keyDown(inside, { key: 'Enter' })
+        fireEvent.keyDown(inside, { key: 'Enter', ctrlKey: true, repeat: true })
+        fireEvent.keyDown(inside, { key: 'Enter', ctrlKey: true, isComposing: true })
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+        fireEvent.keyDown(inside, { key: 'Enter', ctrlKey: true })
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('popover-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows launch errors beside the Start button of the mobile expanded overlay', async () => {
+        const original = window.matchMedia
+        window.matchMedia = ((query: string) => ({
+            matches: query === '(max-width: 639px)',
+            media: query,
+            onchange: null,
+            addListener() {},
+            removeListener() {},
+            addEventListener() {},
+            removeEventListener() {},
+            dispatchEvent() { return false }
+        })) as typeof window.matchMedia
+        try {
+            mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'Runner disconnected' })
+            renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+            expect(screen.getByTestId('mobile-start-bar')).toHaveClass('pb-3')
+            expect(screen.getByTestId('mobile-start-bar').className).not.toContain('safe-area')
+            act(() => mocks.browserProps!.onLayoutChange('expanded'))
+            const overlay = screen.getByTestId('browser-overlay')
+            const create = within(overlay).getByTestId('create')
+            expect(create).toHaveClass('w-full')
+            await waitFor(() => expect(create).toBeEnabled())
+            fireEvent.click(create)
+            expect(await within(overlay).findByText('Runner disconnected')).toBeVisible()
+        } finally {
+            window.matchMedia = original
+        }
+    })
+
+    it('pins the desktop Start right of a wrapping chip group so label changes never move it', () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+        const row = screen.getByTestId('launch-defaults')
+        const chips = screen.getByTestId('launch-defaults-chips')
+        const startSlot = screen.getByTestId('launch-start-slot')
+        expect(row).toHaveClass('flex-nowrap')
+        expect(row).not.toHaveClass('flex-wrap')
+        expect(chips).toHaveClass('min-w-0', 'flex-1', 'flex-wrap')
+        expect(chips).toContainElement(screen.getByTestId('launch-defaults-reuse'))
+        expect(chips).toContainElement(screen.getByTestId('agent-model-trigger'))
+        expect(chips).toContainElement(screen.getByTestId('advanced-settings-trigger'))
+        expect(chips).not.toContainElement(screen.getByTestId('create'))
+        expect(startSlot).toHaveClass('shrink-0')
+        expect(startSlot).toContainElement(screen.getByTestId('create'))
+        expect(Array.from(row.children)).toEqual([chips, startSlot])
+    })
+
+    it('shows a platform-aware modifier keycap on the desktop Start', () => {
+        const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+        try {
+            renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+            expect(screen.getByTestId('create').querySelector('kbd')).toHaveTextContent('⌘ ↵')
+        } finally {
+            spy.mockRestore()
+        }
+        cleanup()
+        const linuxSpy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64')
+        const uaSpy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (X11; Linux x86_64)')
+        try {
+            renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+            expect(screen.getByTestId('create').querySelector('kbd')).toHaveTextContent('Ctrl ↵')
+        } finally {
+            linuxSpy.mockRestore()
+            uaSpy.mockRestore()
+        }
+    })
+
+    it('reserves no empty separate-folder slot on phones', () => {
+        const restore = mockMobileViewport()
+        try {
+            renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                onSuccess={mocks.onSuccess} />)
+            pickTarget('/srv/notes', false)
+            expect(screen.queryByTestId('separate-folder-hint-slot')).toBeNull()
+            pickTarget('/srv/atlas', true)
+            expect(screen.getByTestId('separate-folder-hint')).toBeInTheDocument()
+        } finally {
+            restore()
+        }
+    })
+
+    it('keeps the separate-folder slot at a fixed height across Git and non-Git targets', () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            onSuccess={mocks.onSuccess} />)
+        const row = screen.getByTestId('launch-defaults')
+        const slotBefore = () => screen.getByTestId('separate-folder-hint-slot')
+
+        pickTarget('/srv/atlas', true)
+        expect(slotBefore()).toHaveClass('h-8')
+        expect(slotBefore()).not.toHaveAttribute('aria-hidden')
+        expect(screen.getByTestId('separate-folder-hint')).toHaveClass('opacity-100')
+        expect(slotBefore().compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        expect(row).toContainElement(screen.getByTestId('create'))
+
+        pickTarget('/srv/notes', false)
+        expect(slotBefore()).toHaveClass('h-8')
+        expect(slotBefore()).toHaveAttribute('aria-hidden', 'true')
+        expect(screen.queryByTestId('separate-folder-hint')).not.toBeInTheDocument()
+        expect(slotBefore().querySelector('button')).toHaveClass('opacity-0')
+        expect(row).toContainElement(screen.getByTestId('create'))
+
+        pickTarget('/srv/atlas', true)
+        expect(slotBefore()).toHaveClass('h-8')
+        expect(screen.getByTestId('separate-folder-hint')).toBeInTheDocument()
+    })
+
+    it('omits the effort part for a non-reasoning Pi model, like the effort field', () => {
+        mocks.availableAgents.push({ agent: 'pi', available: true })
+        savePreferredAgent('pi')
+        mocks.piModels = [{ provider: 'plain-provider', modelId: 'plain', reasoning: false }] as PiModelSummary[]
+        savePreferredLaunchSettings('machine-1', 'pi', {
+            model: 'plain-provider/plain', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default'
+        })
+        try {
+            renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+            expect(screen.getByTestId('advanced-settings-trigger')).toHaveTextContent(/^newSession\.defaults\.adjust$/)
+            openAdvancedSettingsPopover()
+            expect(screen.queryByTestId('launch-effort')).not.toBeInTheDocument()
+        } finally {
+            mocks.piModels = []
+        }
+    })
+
+    it('omits the effort part for an OpenCode model with zero variants, like the effort field', async () => {
+        mocks.availableAgents.push({ agent: 'opencode', available: true })
+        savePreferredAgent('opencode')
+        mocks.opencodeCurrentModelId = 'provider/current'
+        mocks.opencodeVariants = { 'provider/current': [] }
+        try {
+            renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+            await waitFor(() => expect(screen.getByTestId('advanced-settings-trigger'))
+                .toHaveTextContent(/^newSession\.defaults\.permissionDefault$/))
+            openAdvancedSettingsPopover()
+            expect(screen.queryByTestId('launch-effort')).not.toBeInTheDocument()
+        } finally {
+            mocks.opencodeVariants = null
+        }
+    })
+
+    it('shows the blocking availability status with Retry inside the mobile expanded overlay', async () => {
+        const restore = mockMobileViewport()
+        try {
+            mocks.availabilityError = 'boom'
+            renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+            act(() => mocks.browserProps!.onLayoutChange('expanded'))
+            const overlay = screen.getByTestId('browser-overlay')
+            expect(within(overlay).getByText('newSession.agentAvailabilityFailed')).toBeVisible()
+            const retry = within(overlay).getByRole('button', { name: 'button.retry' })
+            fireEvent.click(retry)
+            expect(mocks.refetchAvailability).toHaveBeenCalledTimes(1)
+            expect(within(overlay).getByTestId('create')).toBeDisabled()
+            const status = within(overlay).getByText('newSession.agentAvailabilityFailed')
+            expect(status.compareDocumentPosition(within(overlay).getByTestId('create')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        } finally {
+            restore()
+        }
+    })
+
+    it('ignores Ctrl+Enter inside the duplicate-merge dialog but accepts it in the Agent popover and on the page', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'modal-check' })
+        const codexApi = {
+            getHubSettings: api.getHubSettings,
+            listMachineDirectory: mocks.listMachineDirectory,
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [
+                    { id: 'codex-a', title: 'A', cwd: '/srv/app', file: '/a.jsonl', modifiedAt: 1 },
+                    { id: 'codex-b', title: 'B', cwd: '/srv/app', file: '/b.jsonl', modifiedAt: 2 }
+                ]
+            }),
+            syncCodexSession: vi.fn().mockResolvedValue({ success: true, syncedCount: 2, hapiSessionIds: ['h-a', 'h-b'] }),
+            getCodexDuplicateSessions: vi.fn().mockResolvedValue({
+                success: true,
+                duplicates: [{ codexSessionId: 'codex-a', hapiSessionIds: ['h-a', 'h-old'] }]
+            })
+        } as unknown as ApiClient
+        renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('bulk-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('bulk-codex-history'))
+        const confirm = await screen.findByRole('dialog', { name: 'codexSync.duplicates.confirm.title' })
+        expect(confirm).not.toHaveAttribute('aria-modal')
+        const inside = within(confirm).getByRole('button', { name: 'codexSync.duplicates.confirm.confirm' })
+        inside.focus()
+        fireEvent.keyDown(inside, { key: 'Enter', ctrlKey: true })
+        fireEvent.keyDown(inside, { key: 'Enter', metaKey: true })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+        fireEvent.keyDown(inside, { key: 'Escape' })
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'codexSync.duplicates.confirm.title' })).not.toBeInTheDocument())
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+
+        openAgentModelPopover()
+        const model = screen.getByTestId('model')
+        model.focus()
+        fireEvent.keyDown(model, { key: 'Enter', ctrlKey: true })
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledTimes(1))
+
+        act(() => (document.activeElement as HTMLElement | null)?.blur())
+        fireEvent.keyDown(document.body, { key: 'Enter', metaKey: true })
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledTimes(2))
+    })
+
+    it('drops "Same as last time" after a Fast mode change', async () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+        expect(screen.getByTestId('launch-defaults-reuse')).toBeInTheDocument()
+        openAdvancedSettingsPopover()
+        const fast = await screen.findByRole('combobox', { name: 'newSession.fastMode' })
+        fireEvent.change(fast, { target: { value: 'fast' } })
+        expect(screen.queryByTestId('launch-defaults-reuse')).not.toBeInTheDocument()
+    })
+
+    it('widens the page and folds the title when the browser expands', () => {
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
+        const root = screen.getByTestId('new-session')
+        expect(root).toHaveStyle({ maxWidth: '780px' })
+        act(() => mocks.browserProps!.onLayoutChange('expanded'))
+        expect(root).toHaveStyle({ maxWidth: '960px' })
+        expect(screen.getByTestId('folder-browser-mock')).toHaveAttribute('data-layout', 'expanded')
+        expect(screen.queryByTestId('mobile-start-bar')).not.toBeInTheDocument()
     })
 })

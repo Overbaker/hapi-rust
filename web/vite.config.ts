@@ -251,7 +251,9 @@ export default defineConfig({
                 // The SPA entry contains the complete multi-agent control surface.
                 // Keep it available offline after adding Pi history import instead
                 // of silently dropping the entry chunk from the PWA precache.
-                maximumFileSizeToCacheInBytes: 3 * 1024 * 1024
+                // Raised to 4 MiB when the folder-first new task screen pushed the
+                // entry chunk past 3 MiB (3.21 MB).
+                maximumFileSizeToCacheInBytes: 4 * 1024 * 1024
             },
             devOptions: {
                 enabled: true,
