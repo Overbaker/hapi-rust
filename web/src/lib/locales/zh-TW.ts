@@ -654,7 +654,6 @@ export default {
   'newSession.create': '建立',
   'newSession.creating': '建立中…',
   'newSession.heroTitle': '要在哪裡開始工作？',
-  'newSession.heroLead': '選擇一個專案資料夾。Agent、模型和權限會沿用這個專案上次的設定。',
   'newSession.startHere': '在這裡開始',
   'newSession.browser.showSidebar': '顯示側欄',
   'newSession.browser.hideSidebar': '隱藏側欄',
