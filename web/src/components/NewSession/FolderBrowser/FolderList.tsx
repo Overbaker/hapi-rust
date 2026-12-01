@@ -35,7 +35,7 @@ const SKELETON_WIDTHS = [62, 48, 70, 40, 56, 66, 44, 52]
 export type NewFolderState = { open: boolean; busy: boolean; error: string | null }
 
 export type FolderListProps = {
-    entries: readonly MachineDirectoryEntry[]
+    listingIndex: ReturnType<typeof useFolderListingIndex>
     directory: string | null
     platform?: string
     folderName: string
@@ -45,6 +45,7 @@ export type FolderListProps = {
     error: DirectoryListError | null
     coarsePointer: boolean
     showHeader: boolean
+    showNewFolderRow: boolean
     canCreateFolder: boolean
     newFolder: NewFolderState
     disabled: boolean
@@ -233,10 +234,25 @@ function isTypeAheadKey(event: ReactKeyboardEvent): boolean {
     return event.key.length === 1 && event.key !== '/' && !event.ctrlKey && !event.metaKey && !event.altKey
 }
 
+export function useFolderListingIndex(entries: readonly MachineDirectoryEntry[], directory: string | null, platform?: string) {
+    return useMemo(() => {
+        const folders: MachineDirectoryEntry[] = []
+        const others: MachineDirectoryEntry[] = []
+        for (const entry of entries) (entry.type === 'directory' ? folders : others).push(entry)
+        const items = folders.length && others.length ? [...folders, ...others] : entries
+        const paths = directory ? items.map((entry) => entryPath(directory, entry.name, platform)) : []
+        const indexByKey = new Map<string, number>()
+        for (let index = 0; index < folders.length && index < paths.length; index++) {
+            indexByKey.set(directoryCacheKey(paths[index]!, platform), index)
+        }
+        return { items, folderCount: folders.length, paths, indexByKey }
+    }, [directory, entries, platform])
+}
+
 export function FolderList(props: FolderListProps) {
     const {
-        entries, directory, platform, folderName, selectedPath, isLoading, isPlaceholder, error, coarsePointer,
-        showHeader, canCreateFolder, newFolder, disabled, listRef,
+        listingIndex, directory, platform, folderName, selectedPath, isLoading, isPlaceholder, error, coarsePointer,
+        showHeader, showNewFolderRow: newFolderRowEnabled, canCreateFolder, newFolder, disabled, listRef,
         onSelect, onEnter, onBack, onPrefetch, onRetry, onOpenNewFolder, onCancelNewFolder, onCreateFolder,
     } = props
     const { t } = useTranslation()
@@ -248,24 +264,7 @@ export function FolderList(props: FolderListProps) {
     const rowHeight = coarsePointer ? COARSE_ROW_HEIGHT : ROW_HEIGHT
     const dimmed = useDelayedFlag(isPlaceholder, 120)
 
-    const sorted = useMemo(() => {
-        const folders: MachineDirectoryEntry[] = []
-        const others: MachineDirectoryEntry[] = []
-        for (const entry of entries) (entry.type === 'directory' ? folders : others).push(entry)
-        return { items: folders.length && others.length ? [...folders, ...others] : entries, folderCount: folders.length }
-    }, [entries])
-    const items = sorted.items
-    const folderCount = sorted.folderCount
-
-    const paths = useMemo(
-        () => directory ? items.map((entry) => entryPath(directory, entry.name, platform)) : [],
-        [directory, items, platform]
-    )
-    const indexByKey = useMemo(() => {
-        const map = new Map<string, number>()
-        for (let i = 0; i < folderCount; i++) map.set(directoryCacheKey(paths[i]!, platform), i)
-        return map
-    }, [folderCount, paths, platform])
+    const { items, folderCount, paths, indexByKey } = listingIndex
     const selectedIndex = selectedPath ? indexByKey.get(directoryCacheKey(selectedPath, platform)) ?? -1 : -1
     const optionId = (path: string) => `${idPrefix}-${encodeURIComponent(directoryCacheKey(path, platform))}`
 
@@ -436,7 +435,7 @@ export function FolderList(props: FolderListProps) {
 
     const showSkeleton = isLoading && items.length === 0 && !error
     const showEmpty = !isLoading && !error && items.length === 0
-    const showNewFolderRow = canCreateFolder && !newFolder.open && !error && !isLoading && !isPlaceholder
+    const showNewFolderRow = newFolderRowEnabled && canCreateFolder && !newFolder.open && !error && !isLoading && !isPlaceholder
     const virtualItems = virtualizer.getVirtualItems()
     const activeMounted = selectedIndex >= 0 && virtualItems.some((item) => item.index === selectedIndex)
     const openLabelFor = (name: string) => t('newSession.browser.open', { name })
@@ -513,7 +512,7 @@ export function FolderList(props: FolderListProps) {
                             data-testid="folder-browser-new-folder-row"
                             onClick={onOpenNewFolder}
                             disabled={disabled}
-                            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-[var(--app-link)] transition-colors hover:bg-[var(--app-subtle-bg)]"
+                            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-link)]"
                             style={{ height: rowHeight }}
                         >
                             <PlusIcon className="h-4 w-4 shrink-0" />

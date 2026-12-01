@@ -422,6 +422,21 @@ describe('useGitRootStatus', () => {
         await waitFor(() => expect(result.current).toBe(expected))
     })
 
+    it.each(['file', 'directory'] as const)('reuses the hidden .git %s listing for Cursor', async (type) => {
+        const { api, list, wrapper } = setup()
+        list.mockResolvedValue({ success: true, entries: [{ name: '.git', type }] })
+        const args = { api, machineId: 'a', targetPath: '/repo', parentPath: null }
+        const { result, rerender } = renderHook(({ cursor }: { cursor: boolean }) => ({
+            isGitRepo: useGitRootStatus(args),
+            gitDirectory: useGitRootStatus({ ...args, targetPath: cursor ? args.targetPath : null, requireGitDirectory: true }),
+        }), { initialProps: { cursor: false }, wrapper })
+        await waitFor(() => expect(result.current.isGitRepo).toBe(true))
+        expect(result.current.gitDirectory).toBeNull()
+        rerender({ cursor: true })
+        expect(result.current.gitDirectory).toBe(type === 'directory')
+        expect(list).toHaveBeenCalledExactlyOnceWith('a', '/repo', { includeHidden: true })
+    })
+
     it('returns null on failure or when the target is cleared', async () => {
         const { queryClient, api, list, wrapper } = setup()
         list.mockResolvedValue({ success: false, error: 'EACCES' })

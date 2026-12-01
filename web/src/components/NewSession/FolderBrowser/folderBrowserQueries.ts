@@ -68,7 +68,7 @@ export function useDirectoryListing(api: ApiClient, machineId: string | null, pa
         placeholderData: (previous, previousQuery) =>
             enabled && previousQuery?.queryKey[1] === machineId ? previous : undefined,
     })
-    const { data, isPlaceholderData: isPlaceholder, isFetching, isLoading, refetch } = listing
+    const { data, isPlaceholderData: isPlaceholder, isFetching, isLoading, dataUpdatedAt, status, refetch } = listing
     const entries = data ?? EMPTY_ENTRIES
     const error = listing.error instanceof DirectoryListError ? listing.error : null
     const refetchListing = useCallback(async () => {
@@ -80,9 +80,11 @@ export function useDirectoryListing(api: ApiClient, machineId: string | null, pa
         isPlaceholder,
         isFetching,
         isLoading,
+        dataUpdatedAt,
+        status,
         error,
         refetch: refetchListing,
-    }), [entries, isPlaceholder, isFetching, isLoading, error, refetchListing])
+    }), [entries, isPlaceholder, isFetching, isLoading, dataUpdatedAt, status, error, refetchListing])
 }
 
 export async function prefetchDirectory(queryClient: QueryClient, api: ApiClient, machineId: string, path: string, includeHidden: boolean, platform?: string): Promise<void> {
@@ -158,6 +160,7 @@ export function useGitRootStatus({
     parentPath,
     knownFlag,
     includeHidden = false,
+    requireGitDirectory = false,
 }: {
     api: ApiClient
     machineId: string | null
@@ -166,27 +169,31 @@ export function useGitRootStatus({
     parentPath: string | null
     knownFlag?: boolean | null
     includeHidden?: boolean
+    requireGitDirectory?: boolean
 }): boolean | null {
-    const needsEvidence = Boolean(machineId && targetPath && typeof knownFlag !== 'boolean')
+    const parentEnabled = !requireGitDirectory && Boolean(parentPath)
+    const known = requireGitDirectory ? undefined : knownFlag
+    const needsEvidence = Boolean(machineId && targetPath && typeof known !== 'boolean')
     const parent = useQuery({
         ...machineDirectoryQueryOptions(api, machineId ?? '', parentPath ?? '', includeHidden, platform),
-        enabled: needsEvidence && Boolean(parentPath),
+        enabled: needsEvidence && parentEnabled,
     })
-    const parentPending = needsEvidence && Boolean(parentPath) && parent.isPending
+    const parentPending = needsEvidence && parentEnabled && parent.isPending
     const targetKey = targetPath ? directoryCacheKey(targetPath, platform) : null
-    const parentFlag = parent.isSuccess && parentPath && targetKey
-        ? parent.data.find((entry) => directoryCacheKey(entryPath(parentPath, entry.name, platform), platform) === targetKey)?.isGitRepo
-        : undefined
+    const parentEntries = needsEvidence && parentEnabled && parent.isSuccess ? parent.data : undefined
+    const parentFlag = useMemo(() => parentEntries && parentPath && targetKey
+        ? parentEntries.find((entry) => directoryCacheKey(entryPath(parentPath, entry.name, platform), platform) === targetKey)?.isGitRepo
+        : undefined, [parentEntries, parentPath, platform, targetKey])
     const listing = useQuery({
         ...machineDirectoryQueryOptions(api, machineId ?? '', targetPath ?? '', true, platform),
         enabled: needsEvidence && !parentPending && typeof parentFlag !== 'boolean',
     })
-    if (typeof knownFlag === 'boolean') return knownFlag
-    if (!needsEvidence || parentPending) return null
-    if (typeof parentFlag === 'boolean') return parentFlag
-    if (!listing.isSuccess) return null
-    return listing.data.some((entry) =>
-        (entry.type === 'file' || entry.type === 'directory')
+    const entries = listing.isSuccess ? listing.data : undefined
+    const hasGitMarker = useMemo(() => entries?.some((entry) =>
+        (entry.type === 'directory' || (!requireGitDirectory && entry.type === 'file'))
         && (platform === 'win32' ? entry.name.toLowerCase() : entry.name) === '.git'
-    )
+    ) ?? null, [entries, platform, requireGitDirectory])
+    if (typeof known === 'boolean') return known
+    if (!needsEvidence || parentPending) return null
+    return typeof parentFlag === 'boolean' ? parentFlag : hasGitMarker
 }

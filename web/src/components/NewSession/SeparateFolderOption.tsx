@@ -29,6 +29,7 @@ function BranchOffIcon(props: { className?: string }) {
 
 export function SeparateFolderOption(props: {
     visible: boolean
+    reserveSpace?: boolean
     expanded: boolean
     targetPath: string
     worktreeName: string
@@ -76,7 +77,7 @@ export function SeparateFolderOption(props: {
 
     return (
         <div ref={rootRef} data-testid="separate-folder-slot" className="w-full">
-            {expanded ? null : (
+            {expanded || (!available && props.reserveSpace === false) ? null : (
                 <div
                     data-testid="separate-folder-hint-slot"
                     className="flex h-8 items-center"

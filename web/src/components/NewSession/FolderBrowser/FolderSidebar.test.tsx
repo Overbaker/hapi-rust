@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { Machine, MachineListDirectoryResponse } from '@/types/api'
@@ -115,6 +115,19 @@ describe('FolderSidebar', () => {
     })
 })
 
+describe('FolderSidebar density', () => {
+    const many = Array.from({ length: 10 }, (_, index) => ({
+        machineId: 'studio', path: `/home/alex/project-${index}`, machineTitle: 'Studio PC', lastActiveAt: null,
+    }))
+
+    it('can omit computers and cap recent projects so places stay reachable', () => {
+        render(<FolderSidebar {...baseProps({ recentProjects: many, showMachines: false, recentLimit: 4 })} />)
+        const groups = screen.getAllByRole('group').map((group) => group.getAttribute('aria-label'))
+        expect(groups).toEqual(['newSession.recentProjects', 'newSession.browser.places'])
+        expect(within(screen.getByRole('group', { name: 'newSession.recentProjects' })).getAllByRole('button')).toHaveLength(4)
+    })
+})
+
 describe('FolderSidebar inside FolderBrowser', () => {
     const originalMatchMedia = window.matchMedia
     const listings: Record<string, Record<string, MachineListDirectoryResponse>> = {
@@ -128,7 +141,7 @@ describe('FolderSidebar inside FolderBrowser', () => {
         },
     }
 
-    function setup(mobile: boolean, layout: 'half' | 'expanded' = 'half') {
+    function setup(mobile: boolean, layout: 'half' | 'expanded' = 'half', recentProjects = baseProps().recentProjects) {
         window.matchMedia = ((query: string) => ({
             matches: mobile && query === '(max-width: 639px)',
             media: query,
@@ -151,7 +164,7 @@ describe('FolderSidebar inside FolderBrowser', () => {
             machines: [studio, laptop],
             targetPath: '',
             autoCandidates: { recentPaths: ['/home/alex/atlas-web'], recentProjectPaths: [] },
-            recentProjects: baseProps().recentProjects as Array<{ machineId: string; path: string; machineTitle: string; lastActiveAt: number | null }>,
+            recentProjects: recentProjects as Array<{ machineId: string; path: string; machineTitle: string; lastActiveAt: number | null }>,
             knownPaths: [],
             disabled: false,
             layout,
@@ -186,6 +199,43 @@ describe('FolderSidebar inside FolderBrowser', () => {
         expect(screen.getByTestId('folder-browser-target')).toHaveTextContent('/Users/alex/atlas-notes')
         await waitFor(() => expect(onTargetChange.mock.calls.at(-1)?.[0]).toMatchObject({ machineId: 'laptop', path: '/Users/alex/atlas-notes' }))
         expect(screen.getByTestId('folder-browser-sidebar')).toBeInTheDocument()
+    })
+
+    it('names the machine once on desktop: toolbar select, no sidebar computers, no footer suffix', async () => {
+        setup(false)
+        await screen.findByText('src')
+        expect(screen.getByTestId('folder-browser-machine')).toBeInTheDocument()
+        fireEvent.click(screen.getByTestId('folder-browser-sidebar-toggle'))
+        const sidebar = screen.getByTestId('folder-browser-sidebar')
+        expect(within(sidebar).queryByRole('group', { name: 'newSession.browser.computers' })).toBeNull()
+        expect(screen.getByTestId('folder-browser-footer')).not.toHaveTextContent('Studio PC')
+    })
+
+    it('keeps computers in the phone drawer where the toolbar has no machine select', async () => {
+        setup(true)
+        await screen.findByText('src')
+        expect(screen.queryByTestId('folder-browser-machine')).toBeNull()
+        fireEvent.click(screen.getByTestId('folder-browser-sidebar-toggle'))
+        const drawer = await screen.findByRole('dialog')
+        expect(within(drawer).getByRole('group', { name: 'newSession.browser.computers' })).toBeInTheDocument()
+    })
+
+    it('caps recent projects at four in the half layout and eight when expanded', async () => {
+        const many = Array.from({ length: 10 }, (_, index) => ({
+            machineId: 'studio', path: `/home/alex/project-${index}`, machineTitle: 'Studio PC', lastActiveAt: null,
+        }))
+        const recentCount = () => within(within(screen.getByTestId('folder-browser-sidebar')).getByRole('group', { name: 'newSession.recentProjects' })).getAllByRole('button').length
+        setup(false, 'half', many)
+        await screen.findByText('src')
+        fireEvent.click(screen.getByTestId('folder-browser-sidebar-toggle'))
+        expect(recentCount()).toBe(4)
+        const groups = within(screen.getByTestId('folder-browser-sidebar')).getAllByRole('group').map((group) => group.getAttribute('aria-label'))
+        expect(groups).toEqual(['newSession.recentProjects', 'newSession.browser.places'])
+        cleanup()
+        setup(false, 'expanded', many)
+        await screen.findByText('src')
+        if (!screen.queryByTestId('folder-browser-sidebar')) fireEvent.click(screen.getByTestId('folder-browser-sidebar-toggle'))
+        expect(recentCount()).toBe(8)
     })
 
     it('opens as a drawer on phones and closes after choosing a place', async () => {

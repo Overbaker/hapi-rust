@@ -613,7 +613,6 @@ export default {
   'newSession.browser.columnModified': '更新日時',
   'newSession.browser.startHereLabel': '開始する場所',
   'newSession.browser.noTarget': 'フォルダーを選ぶか、新しく作成してください',
-  'newSession.browser.openHint': 'フォルダーをダブルクリックで開く',
   'newSession.browser.open': '{name} を開く',
   'newSession.browser.empty': 'このフォルダーは空です',
   'newSession.browser.largeFolder': 'このフォルダーには {count} 個の項目があります。パスバーで検索すると早く見つかります。',

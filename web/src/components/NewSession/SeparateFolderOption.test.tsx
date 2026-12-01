@@ -47,6 +47,13 @@ describe('SeparateFolderOption', () => {
         expect(slot.querySelector('button')).toHaveAttribute('tabindex', '-1')
     })
 
+    it('drops the reserved slot when space need not be reserved (phones)', () => {
+        const view = renderOption({ visible: false, reserveSpace: false })
+        expect(screen.queryByTestId('separate-folder-hint-slot')).toBeNull()
+        view.rerender(<SeparateFolderOption {...view.props} visible />)
+        expect(screen.getByTestId('separate-folder-hint')).toBeInTheDocument()
+    })
+
     it('fades the hint in place when availability changes, keeping the slot height', () => {
         const view = renderOption()
         expect(screen.getByTestId('separate-folder-hint')).toHaveClass('opacity-100', 'duration-150', 'motion-reduce:transition-none')

@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import type { MachineDirectoryEntry } from '@/types/api'
 import { int, mulberry32, pick, string } from '@/test/seededRandom'
-import { FolderList, type FolderListProps } from './FolderList'
+import { FolderList as IndexedFolderList, useFolderListingIndex, type FolderListProps as IndexedFolderListProps } from './FolderList'
 import { DirectoryListError } from './folderBrowserQueries'
 
 vi.mock('@/lib/use-translation', () => ({
@@ -54,6 +54,13 @@ const ENTRIES: MachineDirectoryEntry[] = [
     { name: 'tests', type: 'directory' },
 ]
 
+type FolderListProps = Omit<IndexedFolderListProps, 'listingIndex'> & { entries: readonly MachineDirectoryEntry[] }
+
+function FolderList({ entries, ...props }: FolderListProps) {
+    const listingIndex = useFolderListingIndex(entries, props.directory, props.platform)
+    return <IndexedFolderList {...props} listingIndex={listingIndex} />
+}
+
 function baseProps(overrides: Partial<FolderListProps> = {}): FolderListProps {
     return {
         entries: ENTRIES,
@@ -66,6 +73,7 @@ function baseProps(overrides: Partial<FolderListProps> = {}): FolderListProps {
         error: null,
         coarsePointer: false,
         showHeader: false,
+        showNewFolderRow: true,
         canCreateFolder: true,
         newFolder: { open: false, busy: false, error: null },
         disabled: false,
@@ -80,6 +88,21 @@ function baseProps(overrides: Partial<FolderListProps> = {}): FolderListProps {
         ...overrides,
     }
 }
+
+it('keeps one normalized index while the selection changes', () => {
+    const entries = Array.from({ length: 10_000 }, (_, index) => ({
+        name: `Item-${index}`, type: 'directory' as const,
+    }))
+    const { result, rerender } = renderHook(({ selected }: { selected: string }) => {
+        const listing = useFolderListingIndex(entries, 'C:\\Projects', 'win32')
+        return { listing, index: listing.indexByKey.get(selected) }
+    }, { initialProps: { selected: 'c:/projects/item-1' } })
+    const listing = result.current.listing
+    expect(result.current.index).toBe(1)
+    rerender({ selected: 'c:/projects/item-9999' })
+    expect(result.current.index).toBe(9999)
+    expect(result.current.listing).toBe(listing)
+})
 
 function Harness(props: Partial<FolderListProps> & { onSelectSpy?: (path: string | null) => void }) {
     const [selectedPath, setSelectedPath] = useState<string | null>(props.selectedPath ?? null)
@@ -272,6 +295,14 @@ describe('FolderList', () => {
         expect(props.onBack).not.toHaveBeenCalled()
         rerender(<FolderList {...props} />)
         expect(list()).not.toHaveAttribute('inert')
+    })
+
+    it('renders the list-end new-folder row quietly and only when enabled', () => {
+        const view = render(<FolderList {...baseProps()} />)
+        const row = screen.getByTestId('folder-browser-new-folder-row')
+        expect(row).toHaveClass('text-[var(--app-hint)]', 'hover:text-[var(--app-link)]')
+        view.rerender(<FolderList {...baseProps({ showNewFolderRow: false })} />)
+        expect(screen.queryByTestId('folder-browser-new-folder-row')).toBeNull()
     })
 
     it('opens the inline new-folder input from the list end and submits the name', () => {

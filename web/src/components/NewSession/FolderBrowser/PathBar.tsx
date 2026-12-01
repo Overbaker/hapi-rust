@@ -282,23 +282,28 @@ function PathEditor(props: PathBarProps) {
         return { parentDir: completionParent, status: 'loaded', entries: completionData ?? [] }
     }, [completionParent, debouncedParent, completionStatus, completionData, completionError])
 
-    const rows = useMemo(() => computeSuggestionRows({
-        query,
-        machineId,
-        currentDir,
-        entries,
-        dirError: listError,
-        listingIsPlaceholder,
-        completionState,
-        recentPaths,
-        knownPaths,
-        workspaceRoots,
-        homeDir,
-        platform,
-        showHidden,
-        missingTypedPath,
-    }), [query, machineId, currentDir, entries, listingIsPlaceholder, listError, completionState, recentPaths, knownPaths, workspaceRoots,
-        homeDir, platform, showHidden, missingTypedPath])
+    const rows = useMemo(() => {
+        const suggestions = computeSuggestionRows({
+            query,
+            machineId,
+            currentDir,
+            entries,
+            dirError: listError,
+            listingIsPlaceholder,
+            completionState,
+            recentPaths,
+            knownPaths,
+            workspaceRoots,
+            homeDir,
+            platform,
+            showHidden,
+            missingTypedPath,
+        })
+        if (filePath === null) return suggestions
+        const fileKey = directoryCacheKey(filePath, platform)
+        return suggestions.filter((row) => directoryCacheKey(row.path, platform) !== fileKey)
+    }, [query, machineId, currentDir, entries, listingIsPlaceholder, listError, completionState, recentPaths, knownPaths, workspaceRoots,
+        homeDir, platform, showHidden, missingTypedPath, filePath])
 
     const typedPathIsFile = (absoluteQuery && !outsideRoots && rows[0]?.key !== 'typed-path' && sanitizedQuery.length > 0)
         || (filePath !== null && filePath === sanitizedQuery)

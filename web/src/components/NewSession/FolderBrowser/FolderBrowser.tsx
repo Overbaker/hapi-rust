@@ -15,7 +15,7 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { apiErrorMessage, type ApiClient } from '@/api/client'
 import type { Machine } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
@@ -42,11 +42,11 @@ import {
     useGitRootStatus,
     useWindowsDrives,
 } from './folderBrowserQueries'
-import { FolderList, GitBadge, type NewFolderState } from './FolderList'
-import { FolderSidebar, type RecentProject } from './FolderSidebar'
+import { FolderList, GitBadge, useFolderListingIndex, type NewFolderState } from './FolderList'
+import { FolderSidebar, HALF_SIDEBAR_RECENT, MAX_SIDEBAR_RECENT, type RecentProject } from './FolderSidebar'
 import { PathBar, refreshAfterCreate } from './PathBar'
 
-export type FolderBrowserTarget = { machineId: string; path: string; isGitRepo: boolean | null }
+export type FolderBrowserTarget = { machineId: string; path: string; isGitRepo: boolean | null; confirmedAt: number }
 
 export type FolderBrowserProps = {
     api: ApiClient
@@ -60,7 +60,7 @@ export type FolderBrowserProps = {
     disabled: boolean
     layout: 'half' | 'expanded'
     onLayoutChange: (layout: 'half' | 'expanded') => void
-    onTargetChange: (target: FolderBrowserTarget | null) => void
+    onTargetChange: (target: FolderBrowserTarget | null, pending?: { machineId: string; path: string }) => void
     onMachineChange: (machineId: string, path?: string) => void
     mobileStartBar?: ReactNode
 }
@@ -88,6 +88,7 @@ type NavState = {
     selectedPath: string | null
     interacted: boolean
     blockedError: DirectoryListError | null
+    carriedTarget?: FolderBrowserTarget
 }
 
 function inertOutside(element: HTMLElement): HTMLElement[] {
@@ -229,12 +230,8 @@ export function FolderBrowser(props: FolderBrowserProps) {
     const blockedError = sameMachine ? nav.blockedError : null
     const listingPath = blockedError ? null : currentDir
     const listing = useDirectoryListing(api, activeMachineId, listingPath, showHidden, platform)
-    const listingStatus = useQuery({
-        ...machineDirectoryQueryOptions(api, activeMachineId ?? '', listingPath ?? '', showHidden, platform),
-        enabled: false,
-    })
-    const listingSucceeded = Boolean(activeMachineId && listingPath && listingStatus.isSuccess)
-    const listingPending = Boolean(activeMachineId && listingPath && listingStatus.status === 'pending')
+    const listingSucceeded = Boolean(activeMachineId && listingPath && listing.status === 'success')
+    const listingPending = Boolean(activeMachineId && listingPath && (listing.status === 'pending' || listing.isPlaceholder))
     const listError = blockedError ?? listing.error
     const [listedDir, setListedDir] = useState<string | null>(null)
     if (!listing.isPlaceholder && listedDir !== currentDir) setListedDir(currentDir)
@@ -310,13 +307,6 @@ export function FolderBrowser(props: FolderBrowserProps) {
         ? workspaceRoots.length === 0
         : isWithinWorkspaceRoots(path, workspaceRoots, platform), [platform, workspaceRoots])
 
-    const navigateTo = useCallback((path: string, select: string | null = null) => {
-        if (!canNavigateTo(path)) return
-        dismissNewFolder()
-        setNav((state) => ({ ...state, currentDir: path, selectedPath: select, interacted: true, blockedError: null }))
-        setEditing(false)
-    }, [canNavigateTo, dismissNewFolder])
-
     const parentDir = computeParentPath({ currentDir, workspaceRoots, isWindowsMachine, drivesViewSupported })
     const listSettled = Boolean(currentDir && listingSucceeded && !listing.isPlaceholder && !listing.error)
 
@@ -325,21 +315,26 @@ export function FolderBrowser(props: FolderBrowserProps) {
         void prefetchDirectory(queryClient, api, activeMachineId, parentDir, showHidden, platform)
     }, [activeMachineId, api, listSettled, parentDir, platform, queryClient, showHidden])
 
-    const selectedEntry = useMemo(() => {
-        if (!selectedPath || !currentDir || !listSettled) return undefined
-        const key = directoryCacheKey(selectedPath, platform)
-        return listing.freshEntries.find((entry) => entry.type === 'directory'
-            && directoryCacheKey(entryPath(currentDir, entry.name, platform), platform) === key)
-    }, [currentDir, listSettled, listing.freshEntries, platform, selectedPath])
+    const listingIndex = useFolderListingIndex(listing.entries, entriesDir, platform)
+    const selectedIndex = listSettled && selectedPath
+        ? listingIndex.indexByKey.get(directoryCacheKey(selectedPath, platform))
+        : undefined
+    const selectedEntry = selectedIndex === undefined ? undefined : listingIndex.items[selectedIndex]
 
     useEffect(() => {
         if (!listSettled || !selectedPath || selectedEntry) return
         setNav((state) => state.selectedPath === selectedPath ? { ...state, selectedPath: null } : state)
     }, [listSettled, selectedEntry, selectedPath])
 
+    const disprovedTarget = Boolean(listError && listError.code !== 'OTHER')
+    const carriedTarget = sameMachine && !disprovedTarget ? nav.carriedTarget : undefined
+    useEffect(() => {
+        if (!disprovedTarget || !nav.carriedTarget) return
+        setNav((state) => state.carriedTarget === nav.carriedTarget ? { ...state, carriedTarget: undefined } : state)
+    }, [disprovedTarget, nav.carriedTarget])
     const rawTarget = activeMachineId
         ? resolveBrowserTarget({
-            currentDir: listSettled ? currentDir : null,
+            currentDir: listSettled ? currentDir : carriedTarget?.path ?? null,
             selectedPath: selectedEntry ? selectedPath : null,
             homeDir,
         })
@@ -354,17 +349,33 @@ export function FolderBrowser(props: FolderBrowserProps) {
     const footerBusy = useDelayedFlag(pendingTarget !== null || resolvingInitial, FOOTER_BUSY_DELAY_MS)
     const targetIsSelection = target !== null && selectedEntry !== undefined && target === selectedPath
 
-    const gitParent = targetIsSelection
-        ? currentDir
-        : target ? computeParentPath({ currentDir: target, workspaceRoots, isWindowsMachine, drivesViewSupported }) : null
+    const matchingCarry = target && carriedTarget
+        && directoryCacheKey(target, platform) === directoryCacheKey(carriedTarget.path, platform)
+        ? carriedTarget : undefined
+    const confirmedAt = Math.max(listSettled ? listing.dataUpdatedAt : 0, matchingCarry?.confirmedAt ?? 0)
+    const gitParent = target && !targetIsSelection
+        ? computeParentPath({ currentDir: target, workspaceRoots, isWindowsMachine, drivesViewSupported })
+        : null
     const isGitRepo = useGitRootStatus({
         api,
         machineId: activeMachineId,
         platform,
         targetPath: target,
         parentPath: gitParent && gitParent !== DRIVES_VIEW ? gitParent : null,
-        knownFlag: targetIsSelection ? selectedEntry?.isGitRepo : undefined,
+        knownFlag: targetIsSelection ? selectedEntry?.isGitRepo : !listSettled ? matchingCarry?.isGitRepo : undefined,
+        includeHidden: showHidden,
     })
+
+    const navigateTo = useCallback((path: string, select: string | null = null) => {
+        if (!canNavigateTo(path)) return
+        const pathKey = directoryCacheKey(path, platform)
+        const carriedTarget = activeMachineId && target && pathKey === directoryCacheKey(target, platform)
+            ? { machineId: activeMachineId, path, isGitRepo, confirmedAt }
+            : undefined
+        dismissNewFolder()
+        setNav((state) => ({ ...state, currentDir: path, selectedPath: select, interacted: true, blockedError: null, carriedTarget }))
+        setEditing(false)
+    }, [activeMachineId, canNavigateTo, confirmedAt, dismissNewFolder, isGitRepo, platform, target])
 
     const footerLoading = pendingTarget !== null || resolvingInitial
     const liveVisual = { linked: target !== null, git: target !== null && isGitRepo === true }
@@ -376,10 +387,13 @@ export function FolderBrowser(props: FolderBrowserProps) {
     const lastReportRef = useRef<string | null>(null)
     const lastReportedPathRef = useRef('')
     const pendingEchoesRef = useRef<string[]>([])
-    const reportTarget = useEffectEvent((value: FolderBrowserTarget | null) => onTargetChange(value))
+    const reportTarget = useEffectEvent(onTargetChange)
     useEffect(() => {
-        const value = target && activeMachineId ? { machineId: activeMachineId, path: target, isGitRepo } : null
-        const signature = value ? `${value.machineId}\n${value.path}\n${String(value.isGitRepo)}` : ''
+        const value = target && activeMachineId ? { machineId: activeMachineId, path: target, isGitRepo, confirmedAt } : null
+        const pending = activeMachineId && pendingTarget ? { machineId: activeMachineId, path: pendingTarget } : undefined
+        const signature = value
+            ? `${value.machineId}\n${value.path}\n${String(value.isGitRepo)}\n${value.confirmedAt}`
+            : pending ? `${pending.machineId}\n${pending.path}` : ''
         if (signature === lastReportRef.current) return
         lastReportRef.current = signature
         const pathKey = value ? `${value.machineId}\n${directoryCacheKey(value.path, platform)}` : ''
@@ -387,8 +401,9 @@ export function FolderBrowser(props: FolderBrowserProps) {
             lastReportedPathRef.current = pathKey
             if (pathKey) pendingEchoesRef.current = [...pendingEchoesRef.current.slice(-(MAX_PENDING_ECHOES - 1)), pathKey]
         }
-        reportTarget(value)
-    }, [activeMachineId, isGitRepo, platform, target])
+        if (pending) reportTarget(value, pending)
+        else reportTarget(value)
+    }, [activeMachineId, confirmedAt, isGitRepo, pendingTarget, platform, target])
 
     const initialTargetPathRef = useRef(targetPath)
     const followTargetPath = useEffectEvent((path: string) => {
@@ -504,7 +519,7 @@ export function FolderBrowser(props: FolderBrowserProps) {
     const changeLayout = (next: 'half' | 'expanded') => runViewTransition(() => onLayoutChange(next))
     const toggleSidebar = () => {
         if (isMobile) setDrawerOpen(true)
-        else runViewTransition(() => setSidebarOpen((open) => !open))
+        else setSidebarOpen((open) => !open)
     }
     const closeDrawer = () => setDrawerOpen(false)
     const sidebarVisible = isMobile ? drawerOpen : sidebarOpen
@@ -597,6 +612,8 @@ export function FolderBrowser(props: FolderBrowserProps) {
             showHidden={showHidden}
             refreshing={listing.isFetching}
             coarse={coarsePointer}
+            showMachines={isMobile}
+            recentLimit={!isMobile && layout === 'half' ? HALF_SIDEBAR_RECENT : MAX_SIDEBAR_RECENT}
             onNavigate={(path) => {
                 navigateTo(normalizeMachinePath(path, platform))
                 closeDrawer()
@@ -653,9 +670,6 @@ export function FolderBrowser(props: FolderBrowserProps) {
                     />
                 ) : footerVisual.git ? <GitBadge /> : null}
             </span>
-            {machines.length > 1 ? (
-                <span className="min-w-0 shrink truncate text-[var(--app-hint)]">· {getMachineTitle(machine)}</span>
-            ) : null}
         </div>
     )
 
@@ -752,7 +766,7 @@ export function FolderBrowser(props: FolderBrowserProps) {
 
             <div
                 inert={disabled || undefined}
-                className={`grid min-h-0 flex-1 overflow-hidden ${cssTransitions ? `transition-[grid-template-columns] ${TRANSITION_CLASSES}` : ''}`}
+                className={`grid min-h-0 flex-1 overflow-hidden transition-[grid-template-columns] ${TRANSITION_CLASSES}`}
                 style={{ gridTemplateColumns: `${desktopSidebarOpen ? SIDEBAR_WIDTH : 0}px minmax(0, 1fr)` }}
             >
                 <div
@@ -764,7 +778,7 @@ export function FolderBrowser(props: FolderBrowserProps) {
                 </div>
                 <div className="flex min-h-0 min-w-0 flex-col">
                     <FolderList
-                        entries={listing.entries}
+                        listingIndex={listingIndex}
                         directory={entriesDir}
                         platform={platform}
                         folderName={folderName}
@@ -774,6 +788,7 @@ export function FolderBrowser(props: FolderBrowserProps) {
                         error={listError}
                         coarsePointer={coarsePointer}
                         showHeader={layout === 'expanded' && !isMobile}
+                        showNewFolderRow={layout === 'expanded'}
                         canCreateFolder={canCreateFolder}
                         newFolder={newFolder}
                         disabled={disabled}
@@ -801,9 +816,6 @@ export function FolderBrowser(props: FolderBrowserProps) {
             ) : (
                 <div data-testid="folder-browser-footer" className="flex h-10 shrink-0 items-center gap-3 rounded-b-xl border-t border-[var(--app-divider)] px-3.5 text-xs">
                     {targetLine}
-                    {isMobile || coarsePointer ? null : (
-                        <span className="shrink-0 text-[11px] text-[var(--app-hint)]">{t('newSession.browser.openHint')}</span>
-                    )}
                 </div>
             )}
 

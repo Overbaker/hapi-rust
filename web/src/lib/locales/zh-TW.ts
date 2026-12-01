@@ -663,7 +663,6 @@ export default {
   'newSession.browser.columnModified': '修改時間',
   'newSession.browser.startHereLabel': '將在這裡開始',
   'newSession.browser.noTarget': '選擇一個資料夾，或新增一個',
-  'newSession.browser.openHint': '按兩下資料夾即可進入',
   'newSession.browser.open': '進入 {name}',
   'newSession.browser.empty': '這個資料夾是空的',
   'newSession.browser.largeFolder': '這個資料夾有 {count} 項，在路徑列中搜尋會更快。',
