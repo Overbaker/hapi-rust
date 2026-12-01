@@ -2448,6 +2448,9 @@ export function NewSession(props: {
     const canCreate = Boolean(
         selectedMachine
         && !browserTargetMissing
+        // A requested separate folder whose eligibility is still being checked
+        // (e.g. Cursor's .git listing) must not fall back to the original checkout.
+        && !(requestedSessionType === 'worktree' && !hasImportSelection && separateFolderPending)
         && (hasImportSelection
             ? importTarget && browserTargetCommitted && isCommittedTarget(importTarget) && validatedImportTarget === importTarget
             : trimmedDirectory && browserTargetCommitted && !directoryOutsideWorkspaceRoots)
