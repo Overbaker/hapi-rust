@@ -1,4 +1,6 @@
+import { suggestMcpToolTier, type AppBridgeTierSuggestion } from '@hapi/protocol/appBridge'
 import type {
+    AppBridgeMcpBulkReview,
     AppBridgeMcpReviewResponse,
     AppBridgeMcpReviewServer,
     AppBridgeMcpReviewTool,
@@ -76,5 +78,87 @@ export function formatMcpInputSchema(schema: unknown): string {
         return JSON.stringify(schema, null, 2) ?? ''
     } catch {
         return String(schema)
+    }
+}
+
+/** One choice in the "review all" panel of a server. */
+export type McpBulkChoice = 'read' | 'write' | 'writeConfirm' | 'script' | 'reject'
+
+export const MCP_BULK_CHOICES: readonly McpBulkChoice[] = ['read', 'write', 'writeConfirm', 'script', 'reject']
+
+export type McpBulkRow = {
+    toolName: string
+    version: AppBridgeMcpToolVersion
+    suggestion: AppBridgeTierSuggestion
+    suggested: McpBulkChoice
+}
+
+export function mcpSuggestionToChoice(suggestion: AppBridgeTierSuggestion): McpBulkChoice {
+    if (suggestion.decision === 'reject') return 'reject'
+    if (suggestion.tier === 'script') return 'script'
+    if (suggestion.tier === 'write') return suggestion.confirmInApp ? 'writeConfirm' : 'write'
+    return 'read'
+}
+
+/** Tools whose newest version waits for review, with the suggested decision for each. */
+export function buildMcpBulkRows(server: AppBridgeMcpReviewServer): McpBulkRow[] {
+    const rows: McpBulkRow[] = []
+    for (const tool of server.tools) {
+        const newest = tool.versions[0]
+        if (newest?.status !== 'pending') continue
+        const suggestion = suggestMcpToolTier({ name: tool.name, description: newest.description, inputSchema: newest.inputSchema })
+        rows.push({ toolName: tool.name, version: newest, suggestion, suggested: mcpSuggestionToChoice(suggestion) })
+    }
+    return rows
+}
+
+export function mcpBulkRowKey(row: Pick<McpBulkRow, 'toolName' | 'version'>): string {
+    return `${row.toolName}\u0000${row.version.fingerprint}`
+}
+
+export function buildMcpBulkReview(
+    serverId: string,
+    rows: ReadonlyArray<{ toolName: string; fingerprint: string; choice: McpBulkChoice }>
+): AppBridgeMcpBulkReview {
+    return {
+        serverId,
+        items: rows.map(({ toolName, fingerprint, choice }) => {
+            switch (choice) {
+                case 'reject': return { decision: 'reject', toolName, fingerprint }
+                case 'read': return { decision: 'approve', toolName, fingerprint, tier: 'read', confirmInApp: false }
+                case 'write': return { decision: 'approve', toolName, fingerprint, tier: 'write', confirmInApp: false }
+                case 'writeConfirm': return { decision: 'approve', toolName, fingerprint, tier: 'write', confirmInApp: true }
+                case 'script': return { decision: 'approve', toolName, fingerprint, tier: 'script', confirmInApp: true }
+            }
+        })
+    }
+}
+
+export function countMcpBulkChoices(choices: Iterable<McpBulkChoice>): Record<McpBulkChoice, number> {
+    const counts: Record<McpBulkChoice, number> = { read: 0, write: 0, writeConfirm: 0, script: 0, reject: 0 }
+    for (const choice of choices) counts[choice] += 1
+    return counts
+}
+
+/** First non-empty line of an untrusted description, for a compact plain-text preview. */
+export function firstDescriptionLine(description: string): string {
+    return description.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? ''
+}
+
+/** The hub copied this decision from an earlier version because the server keeps approvals on updates. */
+export function isMcpVersionCarriedOver(version: Pick<AppBridgeMcpToolVersion, 'carriedOver'>): boolean {
+    return version.carriedOver === true
+}
+
+/** Tool names from a 404 bulk response (`{ error, unknown: string[] }`); empty when the body is unusable. */
+export function parseMcpBulkUnknown(body: string | undefined): string[] {
+    if (!body) return []
+    try {
+        const parsed: unknown = JSON.parse(body)
+        if (!parsed || typeof parsed !== 'object') return []
+        const unknown = (parsed as { unknown?: unknown }).unknown
+        return Array.isArray(unknown) ? unknown.filter((name): name is string => typeof name === 'string') : []
+    } catch {
+        return []
     }
 }

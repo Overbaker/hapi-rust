@@ -52,7 +52,9 @@ import type {
 } from '@/types/api'
 import type {
     AppBridgeApp,
+    AppBridgeMcpBulkReview,
     AppBridgeMcpReviewDecision,
+    AppBridgeMcpServerSettingsUpdate,
     AppBridgeMcpReviewResponse,
     AppBridgeOverview,
     AppBridgeSessionTargetsResponse
@@ -1369,6 +1371,21 @@ export class ApiClient {
         return await this.request<AppBridgeMcpReviewResponse>('/api/app-bridges/mcp-review', {
             method: 'POST',
             body: JSON.stringify(decision)
+        })
+    }
+
+    /** Atomic: on 404 (`{ error, unknown: string[] }`) nothing was applied. */
+    async bulkReviewAppBridgeMcpTools(bulk: AppBridgeMcpBulkReview): Promise<AppBridgeMcpReviewResponse> {
+        return await this.request<AppBridgeMcpReviewResponse>('/api/app-bridges/mcp-review/bulk', {
+            method: 'POST',
+            body: JSON.stringify(bulk)
+        })
+    }
+
+    async updateAppBridgeMcpServerSettings(update: AppBridgeMcpServerSettingsUpdate): Promise<AppBridgeMcpReviewResponse> {
+        return await this.request<AppBridgeMcpReviewResponse>('/api/app-bridges/mcp-review/server-settings', {
+            method: 'PUT',
+            body: JSON.stringify(update)
         })
     }
 

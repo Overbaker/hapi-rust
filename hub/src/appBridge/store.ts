@@ -60,6 +60,12 @@ const SCHEMA_SQL = `
         last_seen_at INTEGER NOT NULL,
         PRIMARY KEY (server_id, tool_name, fingerprint, namespace, server_name, server_version)
     );
+    CREATE TABLE IF NOT EXISTS app_bridge_mcp_servers (
+        server_id TEXT PRIMARY KEY,
+        carry_over INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS app_bridge_kv (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -322,6 +328,34 @@ export class AppBridgeStore {
                 status = excluded.status, tier = excluded.tier, confirm_in_app = excluded.confirm_in_app,
                 reviewed_at = excluded.reviewed_at, reviewed_by = excluded.reviewed_by
         `).run(serverId, toolName, fingerprint, review.status, review.tier, review.confirmInApp ? 1 : 0, review.reviewedAt, review.reviewedBy)
+    }
+
+    /** The most recent approval of any other version of this tool. */
+    latestApprovedReview(serverId: string, toolName: string): McpToolReview | null {
+        const row = this.db.prepare(`
+            SELECT status, tier, confirm_in_app, reviewed_at, reviewed_by FROM app_bridge_mcp_reviews
+            WHERE server_id = ? AND tool_name = ? AND status = 'approved' ORDER BY reviewed_at DESC LIMIT 1
+        `).get(serverId, toolName) as {
+            status: 'approved'; tier: McpToolReview['tier']; confirm_in_app: number; reviewed_at: number; reviewed_by: string
+        } | null
+        return row ? { status: row.status, tier: row.tier, confirmInApp: row.confirm_in_app === 1, reviewedAt: row.reviewed_at, reviewedBy: row.reviewed_by } : null
+    }
+
+    getCarryOver(serverId: string): boolean {
+        const row = this.db.prepare('SELECT carry_over FROM app_bridge_mcp_servers WHERE server_id = ?').get(serverId) as { carry_over: number } | null
+        return row?.carry_over === 1
+    }
+
+    setCarryOver(serverId: string, enabled: boolean, by: string): void {
+        this.db.prepare(`
+            INSERT INTO app_bridge_mcp_servers (server_id, carry_over, updated_at, updated_by) VALUES (?, ?, ?, ?)
+            ON CONFLICT(server_id) DO UPDATE SET carry_over = excluded.carry_over, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+        `).run(serverId, enabled ? 1 : 0, Date.now(), by)
+    }
+
+    /** Runs `fn` in one SQLite transaction. */
+    transaction<T>(fn: () => T): T {
+        return this.db.transaction(fn)()
     }
 
     clearMcpReview(serverId: string, toolName: string, fingerprint: string): void {

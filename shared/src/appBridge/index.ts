@@ -5,3 +5,5 @@ export {
     APP_BRIDGE_DEFAULT_WRITE_ENABLED
 } from './catalog'
 export type { AppBridgeToolDefinition, AppBridgeToolTier } from './catalog'
+export { suggestMcpToolTier } from './suggest'
+export type { AppBridgeSuggestionCode, AppBridgeTierSuggestion } from './suggest'

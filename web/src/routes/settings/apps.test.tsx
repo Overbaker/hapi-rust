@@ -136,13 +136,14 @@ describe('SettingsAppsPage', () => {
     it('shows reviewers a link to the MCP tool review with the pending count', async () => {
         api.getAppBridgeOverview.mockResolvedValue(overview({ isMcpReviewer: true }))
         const version = (fingerprint: string, status: 'pending' | 'approved' | 'rejected') => ({
-            fingerprint, description: '', inputSchema: {}, status, serverVersions: [], firstSeenAt: 1, lastSeenAt: 1, reportedBy: [],
+            fingerprint, description: '', inputSchema: {}, status, serverVersions: [], firstSeenAt: 1, lastSeenAt: 1, reportedBy: [], carriedOver: false,
         })
         const review: AppBridgeMcpReviewResponse = {
             reviewerSync: { hubReviewers: ['jovian'], portal: { configured: false, reviewers: [], lastSyncAt: null, lastError: null } },
             servers: [{
                 id: 'rhinomcp',
                 names: ['RhinoMCP'],
+                carryOverApprovals: false,
                 tools: [
                     { name: 'get_document_info', versions: [version('a'.repeat(64), 'pending'), version('b'.repeat(64), 'approved')] },
                     { name: 'create_box', versions: [version('c'.repeat(64), 'pending')] },
