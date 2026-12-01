@@ -12,6 +12,7 @@ import {
     APP_BRIDGE_MAX_MCP_TOOL_NAME,
     APP_BRIDGE_MAX_MCP_TOOLS,
     type AppBridgeApp,
+    type AppBridgeMcpBulkReview,
     type AppBridgeMcpReviewDecision,
     type AppBridgeMcpReviewResponse,
     type AppBridgeMcpServer,
@@ -102,6 +103,9 @@ export function mcpToolFingerprint(tool: AppBridgeMcpTool): string {
         .update(canonicalJson({ name: tool.name, title: tool.title ?? null, description: tool.description, inputSchema: tool.inputSchema }))
         .digest('hex')
 }
+
+/** Marks a decision the hub copied from an earlier approved version. */
+const CARRIED_OVER_SUFFIX = ' (carried over)'
 
 export type AppBridgeServiceOptions = {
     /** Namespaces allowed to review third-party MCP tools. Empty: only the `default` namespace. */
@@ -461,9 +465,33 @@ export class AppBridgeService {
                 description: tool.description,
                 inputSchema
             })
-            if (stored) result.set(tool.name, { tool, fingerprint })
+            if (stored) {
+                result.set(tool.name, { tool, fingerprint })
+                this.carryOverApproval(server.id, tool.name, fingerprint)
+            }
         }
         return result
+    }
+
+    /**
+     * With carry-over on for the server, a new version of a tool that had an approved version
+     * inherits that decision (recorded as carried over, so the review page shows it).
+     */
+    private carryOverApproval(serverId: string, toolName: string, fingerprint: string): boolean {
+        if (!this.store.getCarryOver(serverId) || this.store.getMcpReview(serverId, toolName, fingerprint)) return false
+        const previous = this.store.latestApprovedReview(serverId, toolName)
+        if (!previous?.tier) return false
+        const origin = previous.reviewedBy.endsWith(CARRIED_OVER_SUFFIX)
+            ? previous.reviewedBy.slice(0, -CARRIED_OVER_SUFFIX.length)
+            : previous.reviewedBy
+        this.store.setMcpReview(serverId, toolName, fingerprint, {
+            status: 'approved',
+            tier: previous.tier,
+            confirmInApp: previous.confirmInApp,
+            reviewedAt: Date.now(),
+            reviewedBy: origin + CARRIED_OVER_SUFFIX
+        })
+        return true
     }
 
     // ---------- third-party MCP review (admins) ----------
@@ -503,6 +531,7 @@ export class AppBridgeService {
                 status: version.review?.status ?? 'pending',
                 ...(version.review?.tier ? { tier: version.review.tier } : {}),
                 ...(version.review ? { confirmInApp: version.review.confirmInApp, reviewedAt: version.review.reviewedAt, reviewedBy: version.review.reviewedBy } : {}),
+                carriedOver: version.review?.reviewedBy.endsWith(CARRIED_OVER_SUFFIX) ?? false,
                 serverVersions: [...new Set(version.reports.map((report) => report.serverVersion))],
                 firstSeenAt: version.firstSeenAt,
                 lastSeenAt: version.lastSeenAt,
@@ -514,12 +543,44 @@ export class AppBridgeService {
             servers: [...servers.entries()].map(([id, server]) => ({
                 id,
                 names: [...server.names],
+                carryOverApprovals: this.store.getCarryOver(id),
                 tools: [...server.tools.values()].map((tool) => ({
                     ...tool,
                     versions: tool.versions.sort((a, b) => b.lastSeenAt - a.lastSeenAt)
                 }))
             }))
         }
+    }
+
+    /**
+     * All-or-nothing: every listed version must be one a workstation reported, otherwise nothing
+     * is applied (a stale page must not half-approve a server).
+     */
+    decideMcpToolsBulk(reviewer: string, bulk: AppBridgeMcpBulkReview): { ok: true; applied: number } | { ok: false; unknown: string[] } {
+        const unknown = bulk.items
+            .filter((item) => !this.store.hasMcpTool(bulk.serverId, item.toolName, item.fingerprint))
+            .map((item) => item.toolName)
+        if (unknown.length > 0) return { ok: false, unknown }
+        const reviewedAt = Date.now()
+        this.store.transaction(() => {
+            for (const item of bulk.items) {
+                this.store.setMcpReview(bulk.serverId, item.toolName, item.fingerprint, item.decision === 'approve'
+                    ? { status: 'approved', tier: item.tier, confirmInApp: item.tier === 'script' ? true : item.confirmInApp, reviewedAt, reviewedBy: reviewer }
+                    : { status: 'rejected', tier: null, confirmInApp: false, reviewedAt, reviewedBy: reviewer })
+            }
+        })
+        return { ok: true, applied: bulk.items.length }
+    }
+
+    /** Turning carry-over on also applies it to versions that are already waiting. Returns how many were carried over. */
+    setMcpCarryOver(reviewer: string, serverId: string, enabled: boolean): number {
+        this.store.setCarryOver(serverId, enabled, reviewer)
+        if (!enabled) return 0
+        let carried = 0
+        for (const version of this.store.listMcpTools()) {
+            if (version.serverId === serverId && !version.review && this.carryOverApproval(serverId, version.toolName, version.fingerprint)) carried++
+        }
+        return carried
     }
 
     decideMcpTool(reviewer: string, decision: AppBridgeMcpReviewDecision): boolean {

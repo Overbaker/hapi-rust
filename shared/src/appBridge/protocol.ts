@@ -381,6 +381,8 @@ export const AppBridgeMcpToolVersionSchema = z.object({
     lastSeenAt: z.number(),
     reviewedAt: z.number().optional(),
     reviewedBy: z.string().optional(),
+    /** The decision was copied from an earlier approved version (server carry-over), not made for this text. */
+    carriedOver: z.boolean(),
     /** Namespaces whose workstations reported this version (helps spot a tampered report). */
     reportedBy: z.array(z.string())
 })
@@ -396,6 +398,11 @@ export type AppBridgeMcpReviewTool = z.infer<typeof AppBridgeMcpReviewToolSchema
 export const AppBridgeMcpReviewServerSchema = z.object({
     id: z.string(),
     names: z.array(z.string()),
+    /**
+     * When the server changes an approved tool's text, keep the previous decision for the new
+     * version instead of hiding the tool until it is reviewed again.
+     */
+    carryOverApprovals: z.boolean(),
     tools: z.array(AppBridgeMcpReviewToolSchema)
 })
 export type AppBridgeMcpReviewServer = z.infer<typeof AppBridgeMcpReviewServerSchema>
@@ -415,7 +422,9 @@ export type AppBridgeReviewerSync = z.infer<typeof AppBridgeReviewerSyncSchema>
 
 export const AppBridgeMcpReviewResponseSchema = z.object({
     reviewerSync: AppBridgeReviewerSyncSchema,
-    servers: z.array(AppBridgeMcpReviewServerSchema)
+    servers: z.array(AppBridgeMcpReviewServerSchema),
+    /** Only on the carry-over settings response: pending versions approved by turning carry-over on. */
+    carriedOverCount: z.number().int().optional()
 })
 export type AppBridgeMcpReviewResponse = z.infer<typeof AppBridgeMcpReviewResponseSchema>
 
@@ -436,3 +445,29 @@ export const AppBridgeMcpReviewDecisionSchema = z.discriminatedUnion('decision',
     })
 ])
 export type AppBridgeMcpReviewDecision = z.infer<typeof AppBridgeMcpReviewDecisionSchema>
+
+/** Approve or reject many tool versions of one server in one atomic step. */
+export const AppBridgeMcpBulkReviewSchema = z.object({
+    serverId: AppBridgeMcpServerIdSchema,
+    items: z.array(z.discriminatedUnion('decision', [
+        z.object({
+            decision: z.literal('approve'),
+            toolName: z.string().min(1).max(128),
+            fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+            tier: AppBridgeToolTierSchema,
+            confirmInApp: z.boolean()
+        }),
+        z.object({
+            decision: z.literal('reject'),
+            toolName: z.string().min(1).max(128),
+            fingerprint: z.string().regex(/^[0-9a-f]{64}$/)
+        })
+    ])).min(1).max(512)
+})
+export type AppBridgeMcpBulkReview = z.infer<typeof AppBridgeMcpBulkReviewSchema>
+
+export const AppBridgeMcpServerSettingsUpdateSchema = z.object({
+    serverId: AppBridgeMcpServerIdSchema,
+    carryOverApprovals: z.boolean()
+})
+export type AppBridgeMcpServerSettingsUpdate = z.infer<typeof AppBridgeMcpServerSettingsUpdateSchema>

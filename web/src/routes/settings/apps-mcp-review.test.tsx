@@ -10,6 +10,8 @@ const api = {
     getAppBridgeOverview: vi.fn(),
     getAppBridgeMcpReview: vi.fn(),
     decideAppBridgeMcpTool: vi.fn(),
+    bulkReviewAppBridgeMcpTools: vi.fn(),
+    updateAppBridgeMcpServerSettings: vi.fn(),
 }
 
 vi.mock('@/lib/app-context', () => ({
@@ -37,6 +39,7 @@ function version(fingerprint: string, overrides: Partial<AppBridgeMcpToolVersion
         firstSeenAt: Date.UTC(2026, 10, 1),
         lastSeenAt: Date.UTC(2026, 10, 2),
         reportedBy: ['alice', 'bob'],
+        carriedOver: false,
         ...overrides,
     }
 }
@@ -47,6 +50,7 @@ function review(): AppBridgeMcpReviewResponse {
         servers: [{
             id: 'rhinomcp',
             names: ['RhinoMCP', 'rhino-mcp'],
+            carryOverApprovals: false,
             tools: [
                 {
                     name: 'get_document_info',
@@ -58,6 +62,33 @@ function review(): AppBridgeMcpReviewResponse {
                 { name: 'create_box', versions: [version(FP_BOX, { status: 'approved', tier: 'write', confirmInApp: true })] },
                 { name: 'run_python_script', versions: [version(FP_EXEC, { status: 'rejected' })] },
                 { name: 'run_rhino_python', versions: [version('e'.repeat(64), { status: 'approved', tier: 'script', confirmInApp: true })] },
+            ],
+        }],
+    }
+}
+
+const FP_SAVE = '1'.repeat(64)
+const FP_DELETE = '2'.repeat(64)
+const FP_LATER = '3'.repeat(64)
+const FP_LATER_OLD = '4'.repeat(64)
+
+/** Pending newest versions with one of each suggestion, plus tools that must stay out of the bulk panel. */
+function bulkReview(): AppBridgeMcpReviewResponse {
+    const base = review()
+    return {
+        ...base,
+        servers: [{
+            id: 'rhinomcp',
+            names: ['RhinoMCP'],
+            carryOverApprovals: false,
+            tools: [
+                base.servers[0].tools[0],
+                { name: 'create_box', versions: [version(FP_BOX)] },
+                { name: 'run_python_script', versions: [version(FP_EXEC, { description: 'Runs Python.\nSecond line.' })] },
+                { name: 'save_file', versions: [version(FP_SAVE, { inputSchema: { type: 'object', properties: { path: { type: 'string' } } } })] },
+                { name: 'delete_objects', versions: [version(FP_DELETE)] },
+                // Newest decided, an older one still pending: not part of the bulk review.
+                { name: 'get_layers', versions: [version(FP_LATER, { status: 'approved', tier: 'read', confirmInApp: false }), version(FP_LATER_OLD)] },
             ],
         }],
     }
@@ -186,7 +217,7 @@ describe('SettingsAppsMcpReviewPage', () => {
     })
 
     it('shows an empty state when nothing is pending', async () => {
-        api.getAppBridgeMcpReview.mockResolvedValue({ ...review(), servers: [{ id: 'rhinomcp', names: [], tools: [review().servers[0].tools[1]] }] })
+        api.getAppBridgeMcpReview.mockResolvedValue({ ...review(), servers: [{ id: 'rhinomcp', names: [], carryOverApprovals: false, tools: [review().servers[0].tools[1]] }] })
         renderPage()
         expect(await screen.findByText('Nothing waiting for review.')).toBeInTheDocument()
     })
@@ -242,5 +273,177 @@ describe('SettingsAppsMcpReviewPage', () => {
 
         fireEvent.click(within(newestVersion('get_document_info')).getByRole('button', { name: 'Reject' }))
         expect(await screen.findByRole('alert')).toHaveTextContent('That tool version no longer exists.')
+    })
+
+    describe('review all', () => {
+        beforeEach(() => {
+            api.getAppBridgeMcpReview.mockResolvedValue(bulkReview())
+            api.bulkReviewAppBridgeMcpTools.mockResolvedValue(review())
+        })
+
+        async function openBulk(): Promise<HTMLElement> {
+            renderPage()
+            fireEvent.click(await screen.findByRole('button', { name: 'Review all' }))
+            return screen.getByTestId('mcp-bulk-panel')
+        }
+
+        function row(panel: HTMLElement, tool: string): HTMLElement {
+            const found = within(panel).getAllByTestId('mcp-bulk-row').find((el) => el.dataset.tool === tool)
+            if (!found) throw new Error(`no bulk row for ${tool}`)
+            return found
+        }
+
+        it('is offered only when a newest version is pending', async () => {
+            api.getAppBridgeMcpReview.mockResolvedValue({ ...review(), servers: [{ ...bulkReview().servers[0], tools: [bulkReview().servers[0].tools[5]] }] })
+            renderPage()
+            expect(await screen.findByText('get_layers')).toBeInTheDocument()
+            expect(screen.queryByRole('button', { name: 'Review all' })).not.toBeInTheDocument()
+        })
+
+        it('lists only pending newest versions with the suggestion preselected', async () => {
+            const panel = await openBulk()
+            const rows = within(panel).getAllByTestId('mcp-bulk-row')
+            expect(rows.map((el) => el.dataset.tool)).toEqual(['get_document_info', 'create_box', 'run_python_script', 'save_file', 'delete_objects'])
+
+            const selected = (tool: string) => within(row(panel, tool)).getByRole('combobox', { name: `Decision for ${tool}` })
+            expect(selected('get_document_info')).toHaveValue('read')
+            expect(selected('create_box')).toHaveValue('write')
+            expect(selected('run_python_script')).toHaveValue('script')
+            expect(selected('save_file')).toHaveValue('reject')
+            expect(selected('delete_objects')).toHaveValue('writeConfirm')
+
+            // First line of the description only, as plain text, with the reason.
+            expect(row(panel, 'run_python_script')).toHaveTextContent('Runs Python.')
+            expect(row(panel, 'run_python_script')).not.toHaveTextContent('Second line.')
+            expect(row(panel, 'run_python_script')).toHaveTextContent('Runs code or commands')
+            expect(row(panel, 'get_document_info')).toHaveTextContent('Reads the document.')
+            expect(panel.querySelector('img')).toBeNull()
+
+            expect(row(panel, 'run_python_script')).toHaveAttribute('data-flagged', 'true')
+            expect(row(panel, 'save_file')).toHaveAttribute('data-flagged', 'true')
+            expect(row(panel, 'create_box')).not.toHaveAttribute('data-flagged')
+
+            expect(within(panel).getByTestId('mcp-bulk-summary')).toHaveTextContent('Will save: 1 read, 1 write, 1 write + confirm, 1 script, 1 rejected')
+        })
+
+        it('sends one request with every row as selected', async () => {
+            const panel = await openBulk()
+            fireEvent.change(within(row(panel, 'run_python_script')).getByRole('combobox'), { target: { value: 'reject' } })
+            fireEvent.change(within(row(panel, 'create_box')).getByRole('combobox'), { target: { value: 'writeConfirm' } })
+            expect(within(panel).getByTestId('mcp-bulk-summary')).toHaveTextContent('Will save: 1 read, 2 write + confirm, 2 rejected')
+
+            fireEvent.click(within(panel).getByRole('button', { name: 'Approve as selected' }))
+            await waitFor(() => expect(api.bulkReviewAppBridgeMcpTools).toHaveBeenCalledTimes(1))
+            expect(api.bulkReviewAppBridgeMcpTools.mock.calls[0][0]).toStrictEqual({
+                serverId: 'rhinomcp',
+                items: [
+                    { decision: 'approve', toolName: 'get_document_info', fingerprint: FP_NEW, tier: 'read', confirmInApp: false },
+                    { decision: 'approve', toolName: 'create_box', fingerprint: FP_BOX, tier: 'write', confirmInApp: true },
+                    { decision: 'reject', toolName: 'run_python_script', fingerprint: FP_EXEC },
+                    { decision: 'reject', toolName: 'save_file', fingerprint: FP_SAVE },
+                    { decision: 'approve', toolName: 'delete_objects', fingerprint: FP_DELETE, tier: 'write', confirmInApp: true },
+                ],
+            })
+            expect(api.decideAppBridgeMcpTool).not.toHaveBeenCalled()
+            // Collapses and confirms.
+            expect(await screen.findByRole('status')).toHaveTextContent('Saved 5 decisions.')
+            expect(screen.queryByTestId('mcp-bulk-panel')).not.toBeInTheDocument()
+        })
+
+        it('rejects every row with "Reject all"', async () => {
+            const panel = await openBulk()
+            fireEvent.click(within(panel).getByRole('button', { name: 'Reject all' }))
+            await waitFor(() => expect(api.bulkReviewAppBridgeMcpTools).toHaveBeenCalledTimes(1))
+            expect(api.bulkReviewAppBridgeMcpTools.mock.calls[0][0]).toStrictEqual({
+                serverId: 'rhinomcp',
+                items: [
+                    { decision: 'reject', toolName: 'get_document_info', fingerprint: FP_NEW },
+                    { decision: 'reject', toolName: 'create_box', fingerprint: FP_BOX },
+                    { decision: 'reject', toolName: 'run_python_script', fingerprint: FP_EXEC },
+                    { decision: 'reject', toolName: 'save_file', fingerprint: FP_SAVE },
+                    { decision: 'reject', toolName: 'delete_objects', fingerprint: FP_DELETE },
+                ],
+            })
+        })
+
+        it('cancels without sending', async () => {
+            const panel = await openBulk()
+            fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }))
+            expect(screen.queryByTestId('mcp-bulk-panel')).not.toBeInTheDocument()
+            expect(api.bulkReviewAppBridgeMcpTools).not.toHaveBeenCalled()
+        })
+
+        it('names the tools that changed on a 404 and refetches', async () => {
+            api.bulkReviewAppBridgeMcpTools.mockRejectedValue(
+                new ApiError('HTTP 404', 404, undefined, JSON.stringify({ error: 'Tool version not found', unknown: ['create_box', 'save_file'] })),
+            )
+            const panel = await openBulk()
+            expect(api.getAppBridgeMcpReview).toHaveBeenCalledTimes(1)
+            fireEvent.click(within(panel).getByRole('button', { name: 'Approve as selected' }))
+
+            expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was saved because these tools changed or disappeared: create_box, save_file.')
+            await waitFor(() => expect(api.getAppBridgeMcpReview).toHaveBeenCalledTimes(2))
+            // The panel stays open so the reviewer can look at the refreshed versions.
+            expect(screen.getByTestId('mcp-bulk-panel')).toBeInTheDocument()
+        })
+    })
+
+    describe('carry-over', () => {
+        beforeEach(() => {
+            const updated = review()
+            updated.servers[0].carryOverApprovals = true
+            api.updateAppBridgeMcpServerSettings.mockResolvedValue(updated)
+        })
+
+        const LABEL = 'Keep approvals when this server updates a tool’s text'
+
+        it('asks for confirmation before turning it on', async () => {
+            renderPage()
+            const toggle = await screen.findByRole('checkbox', { name: LABEL })
+            expect(toggle).not.toBeChecked()
+            fireEvent.click(toggle)
+
+            const dialog = await screen.findByRole('dialog')
+            expect(dialog).toHaveTextContent(/could change what the AI is told a tool does/)
+            expect(dialog).toHaveTextContent(/Autodesk/)
+            expect(api.updateAppBridgeMcpServerSettings).not.toHaveBeenCalled()
+
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Keep approvals' }))
+            await waitFor(() => expect(api.updateAppBridgeMcpServerSettings).toHaveBeenCalledTimes(1))
+            expect(api.updateAppBridgeMcpServerSettings.mock.calls[0][0]).toStrictEqual({ serverId: 'rhinomcp', carryOverApprovals: true })
+            await waitFor(() => expect(screen.getByRole('checkbox', { name: LABEL })).toBeChecked())
+        })
+
+        it('sends nothing when the confirmation is cancelled', async () => {
+            renderPage()
+            fireEvent.click(await screen.findByRole('checkbox', { name: LABEL }))
+            fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+            expect(api.updateAppBridgeMcpServerSettings).not.toHaveBeenCalled()
+        })
+
+        it('turns it off without confirmation', async () => {
+            const on = review()
+            on.servers[0].carryOverApprovals = true
+            api.getAppBridgeMcpReview.mockResolvedValue(on)
+            api.updateAppBridgeMcpServerSettings.mockResolvedValue(review())
+            renderPage()
+            fireEvent.click(await screen.findByRole('checkbox', { name: LABEL }))
+            await waitFor(() => expect(api.updateAppBridgeMcpServerSettings).toHaveBeenCalledTimes(1))
+            expect(api.updateAppBridgeMcpServerSettings.mock.calls[0][0]).toStrictEqual({ serverId: 'rhinomcp', carryOverApprovals: false })
+            expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+        })
+
+        it('marks versions whose approval was carried over', async () => {
+            const carried = review()
+            carried.servers[0].tools[1].versions[0] = version(FP_BOX, { status: 'approved', tier: 'write', confirmInApp: true, reviewedAt: 6, reviewedBy: 'jovian (carried over)', carriedOver: true })
+            api.getAppBridgeMcpReview.mockResolvedValue(carried)
+            renderPage()
+            await screen.findByText('rhinomcp')
+            fireEvent.click(screen.getByRole('radio', { name: 'All' }))
+
+            expect(within(newestVersion('create_box')).getByTestId('mcp-carried-over')).toHaveTextContent('carried over')
+            expect(screen.getAllByTestId('mcp-carried-over')).toHaveLength(1)
+        })
     })
 })

@@ -1,7 +1,9 @@
 import { Hono } from 'hono'
 import {
     AppBridgeCallBodySchema,
+    AppBridgeMcpBulkReviewSchema,
     AppBridgeMcpReviewDecisionSchema,
+    AppBridgeMcpServerSettingsUpdateSchema,
     AppBridgePairClaimRequestSchema,
     AppBridgePairConfirmRequestSchema,
     AppBridgePairStartRequestSchema,
@@ -107,6 +109,29 @@ export function createAppBridgeWebRoutes(getSyncEngine: () => SyncEngine | null)
         if (!parsed.success) return c.json({ error: 'Invalid body' }, 400)
         if (!service.decideMcpTool(namespace, parsed.data)) return c.json({ error: 'Tool version not found' }, 404)
         return c.json(service.mcpReview())
+    })
+
+    app.post('/app-bridges/mcp-review/bulk', async (c) => {
+        const service = getAppBridge()
+        if (!service) return c.json(NOT_READY, 503)
+        const namespace = c.get('namespace')
+        if (!service.isMcpReviewer(namespace)) return c.json({ error: 'Not allowed' }, 403)
+        const parsed = AppBridgeMcpBulkReviewSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid body' }, 400)
+        const result = service.decideMcpToolsBulk(namespace, parsed.data)
+        if (!result.ok) return c.json({ error: 'Tool version not found', unknown: result.unknown }, 404)
+        return c.json(service.mcpReview())
+    })
+
+    app.put('/app-bridges/mcp-review/server-settings', async (c) => {
+        const service = getAppBridge()
+        if (!service) return c.json(NOT_READY, 503)
+        const namespace = c.get('namespace')
+        if (!service.isMcpReviewer(namespace)) return c.json({ error: 'Not allowed' }, 403)
+        const parsed = AppBridgeMcpServerSettingsUpdateSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid body' }, 400)
+        const carriedOverCount = service.setMcpCarryOver(namespace, parsed.data.serverId, parsed.data.carryOverApprovals)
+        return c.json({ ...service.mcpReview(), carriedOverCount })
     })
 
     const resolveSession = (sessionId: string, namespace: string): string | null => {

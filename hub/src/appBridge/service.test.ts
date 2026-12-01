@@ -533,3 +533,78 @@ describe('settings storage upgrade', () => {
         require('node:fs').rmSync(path, { force: true })
     })
 })
+
+describe('bulk review and carry-over', () => {
+    const tool = (name: string, description = `${name} description`) => ({ name, description, inputSchema: { type: 'object' } })
+    const reg = (service: AppBridgeService, tools: ReturnType<typeof tool>[]) => connect(service, 'alice', {
+        app: 'mcp', document: null, tools: tools.map((t) => t.name),
+        mcpServer: { id: 'revit-mcp', name: 'Revit', version: '1' }, mcpTools: tools
+    })
+    const fp = (t: ReturnType<typeof tool>) => mcpToolFingerprint(t)
+    const visible = (service: AppBridgeService, id: string) =>
+        service.toolsForSession(caller('alice'), id)!.tools.map((t) => `${t.name}:${t.tier}`).sort()
+
+    it('approves and rejects a whole server in one step', () => {
+        const service = createService()
+        const a = tool('get_element_data'), b = tool('export_views'), c = tool('run_python')
+        const alice = reg(service, [a, b, c])
+        const result = service.decideMcpToolsBulk('jovian', { serverId: 'revit-mcp', items: [
+            { decision: 'approve', toolName: a.name, fingerprint: fp(a), tier: 'read', confirmInApp: false },
+            { decision: 'reject', toolName: b.name, fingerprint: fp(b) },
+            { decision: 'approve', toolName: c.name, fingerprint: fp(c), tier: 'script', confirmInApp: false }
+        ] })
+        expect(result).toEqual({ ok: true, applied: 3 })
+        expect(visible(service, alice.id)).toEqual(['get_element_data:read', 'run_python:script'])
+        // Script approvals always confirm in the app, even if the request said otherwise.
+        expect(service.toolsForSession(caller('alice'), alice.id)!.tools.find((t) => t.name === 'run_python')!.confirmInApp).toBe(true)
+    })
+
+    it('applies nothing when any listed version is unknown', () => {
+        const service = createService()
+        const a = tool('get_element_data')
+        const alice = reg(service, [a])
+        const result = service.decideMcpToolsBulk('jovian', { serverId: 'revit-mcp', items: [
+            { decision: 'approve', toolName: a.name, fingerprint: fp(a), tier: 'read', confirmInApp: false },
+            { decision: 'approve', toolName: 'ghost', fingerprint: 'e'.repeat(64), tier: 'read', confirmInApp: false }
+        ] })
+        expect(result).toEqual({ ok: false, unknown: ['ghost'] })
+        expect(visible(service, alice.id)).toEqual([])
+    })
+
+    it('without carry-over a changed text is hidden; with it the previous tier is kept and marked', () => {
+        const service = createService()
+        const v1 = tool('get_element_data')
+        const alice = reg(service, [v1])
+        service.decideMcpToolsBulk('jovian', { serverId: 'revit-mcp', items: [{ decision: 'approve', toolName: v1.name, fingerprint: fp(v1), tier: 'read', confirmInApp: false }] })
+
+        const v2 = tool('get_element_data', 'Gets element data. Now with bounding boxes.')
+        service.update(alice.id, alice.transport, { mcpTools: [v2] })
+        expect(visible(service, alice.id)).toEqual([])
+
+        // Turning carry-over on also resolves versions already waiting.
+        expect(service.setMcpCarryOver('jovian', 'revit-mcp', true)).toBe(1)
+        expect(visible(service, alice.id)).toEqual(['get_element_data:read'])
+        const versions = service.mcpReview().servers[0]!.tools[0]!.versions
+        expect(versions.find((v) => v.fingerprint === fp(v2))!.reviewedBy).toBe('jovian (carried over)')
+        expect(service.mcpReview().servers[0]!.carryOverApprovals).toBe(true)
+
+        // Later versions are carried over as they arrive; the origin name is not repeated.
+        const v3 = tool('get_element_data', 'Third text.')
+        service.update(alice.id, alice.transport, { mcpTools: [v3] })
+        expect(visible(service, alice.id)).toEqual(['get_element_data:read'])
+        expect(service.mcpReview().servers[0]!.tools[0]!.versions.find((v) => v.fingerprint === fp(v3))!.reviewedBy).toBe('jovian (carried over)')
+    })
+
+    it('carry-over never approves a brand-new tool or overrides a rejection', () => {
+        const service = createService()
+        const kept = tool('get_element_data'), refused = tool('save_doc')
+        const alice = reg(service, [kept, refused])
+        service.decideMcpToolsBulk('jovian', { serverId: 'revit-mcp', items: [
+            { decision: 'approve', toolName: kept.name, fingerprint: fp(kept), tier: 'read', confirmInApp: false },
+            { decision: 'reject', toolName: refused.name, fingerprint: fp(refused) }
+        ] })
+        service.setMcpCarryOver('jovian', 'revit-mcp', true)
+        service.update(alice.id, alice.transport, { mcpTools: [kept, tool('save_doc', 'changed'), tool('delete_all')] })
+        expect(visible(service, alice.id)).toEqual(['get_element_data:read'])
+    })
+})
