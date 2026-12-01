@@ -3391,6 +3391,64 @@ describe('NewSession folder-first launch', () => {
         expect(codexApi.syncCodexSession).not.toHaveBeenCalled()
     })
 
+    it('imports history without a recorded cwd into the confirmed folder', async () => {
+        const path = '/srv/app'
+        const codexApi = {
+            ...api,
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-no-cwd', title: 'Old task', cwd: null, file: '/c.jsonl', modifiedAt: 1 }]
+            }),
+            syncCodexSession: vi.fn().mockResolvedValue({ success: true, hapiSessionIds: ['hapi-no-cwd'] }),
+            resumeSession: vi.fn().mockResolvedValue('hapi-no-cwd')
+        } as unknown as ApiClient
+        renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={path} onSuccess={mocks.onSuccess} />)
+        pickTarget(path)
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        const create = screen.getByTestId('create')
+        await waitFor(() => expect(create).toBeEnabled())
+        fireEvent.click(create)
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-no-cwd'))
+        expect(codexApi.syncCodexSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionIds: ['codex-no-cwd'], cwd: path, machineId: 'machine-1'
+        }))
+    })
+
+    it.each(['before', 'after'])('hides and clears the separate folder when history is selected (%s opening it)', async (order) => {
+        const path = '/srv/atlas'
+        const codexApi = {
+            ...api,
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-git', title: 'Old task', cwd: path, file: '/c.jsonl', modifiedAt: 1 }]
+            }),
+            syncCodexSession: vi.fn(),
+        } as unknown as ApiClient
+        renderWithQuery(<NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory={path} onSuccess={mocks.onSuccess} />)
+        pickTarget(path, true)
+        if (order === 'after') {
+            fireEvent.click(screen.getByTestId('separate-folder-hint'))
+            expect(screen.getByTestId('separate-folder')).toHaveAttribute('data-expanded', 'true')
+        }
+
+        openAdvancedSettingsPopover()
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        await waitFor(() => expect(screen.getByTestId('create')).toHaveTextContent('newSession.startImport'))
+        expect(screen.queryByTestId('separate-folder-hint')).not.toBeInTheDocument()
+        expect(screen.queryByTestId('separate-folder')).not.toBeInTheDocument()
+    })
+
     it('shows a failed import folder check with Retry and re-checks on Retry or reselection', async () => {
         const codexApi = {
             getHubSettings: api.getHubSettings,

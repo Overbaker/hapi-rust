@@ -830,6 +830,15 @@ describe('FolderBrowser', () => {
         expect(browser.style.height).toBe('clamp(360px, 48dvh, 460px)')
     })
 
+    it('offers the online machines when the selected one is offline', () => {
+        const onMachineChange = vi.fn()
+        renderBrowser({ api: createApi({}), machines: [linux, laptop], machineId: 'offline', onMachineChange })
+        const picker = screen.getByTestId('folder-browser-machine-fallback')
+        expect(screen.getByTestId('folder-browser')).not.toHaveTextContent('misc.noMachines')
+        fireEvent.change(picker, { target: { value: 'laptop' } })
+        expect(onMachineChange.mock.calls[0]?.[0]).toBe('laptop')
+    })
+
     it('P2: the last reported target always equals the footer', async () => {
         const treeFs = (machineId: string, path: string): Listing | undefined => {
             const root = machineId === 'linux' ? '/root' : '/home/alex'
