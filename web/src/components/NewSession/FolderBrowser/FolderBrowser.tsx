@@ -554,7 +554,9 @@ export function FolderBrowser(props: FolderBrowserProps) {
         }
     }
 
-    const mobileOverlay = isMobile && layout === 'expanded'
+    // A machine that disappears releases the full-screen phone overlay, so the
+    // page behind it never stays inert.
+    const mobileOverlay = isMobile && layout === 'expanded' && machine !== null
     const overlayWasOpenRef = useRef(false)
     useLayoutEffect(() => {
         const overlay = rootRef.current
@@ -590,7 +592,29 @@ export function FolderBrowser(props: FolderBrowserProps) {
                 className="flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] px-6 text-center text-sm text-[var(--app-hint)]"
                 style={{ height: isMobile ? MOBILE_HALF_HEIGHT : HALF_HEIGHT }}
             >
-                {t('misc.noMachines')}
+                {machines.length === 0 ? t('misc.noMachines') : (
+                    // The selected runner is offline (or none is chosen yet):
+                    // offer the online ones instead of a dead end.
+                    // The page states why (newSession.machineUnavailable).
+                    <div className="flex flex-col items-center gap-3">
+                        <SelectControl
+                            data-testid="folder-browser-machine-fallback"
+                            aria-label={t('newSession.machine')}
+                            value=""
+                            disabled={disabled}
+                            onChange={(event) => {
+                                if (event.target.value) changeMachine(event.target.value)
+                            }}
+                            containerClassName="w-48"
+                            className="h-9 truncate rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] pl-2.5 text-xs text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]/40"
+                        >
+                            <option value="" disabled>{t('newSession.machine')}</option>
+                            {machines.map((candidate) => (
+                                <option key={candidate.id} value={candidate.id}>{getMachineTitle(candidate)}</option>
+                            ))}
+                        </SelectControl>
+                    </div>
+                )}
             </div>
         )
     }

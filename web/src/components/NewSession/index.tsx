@@ -1905,7 +1905,9 @@ export function NewSession(props: {
     }
     const selectedImport = importSelections[agent]
     const hasImportSelection = Boolean(selectedImport?.session)
+    // History without a recorded cwd imports into the folder confirmed in the browser.
     const importPath = selectedImport?.session?.cwd?.trim()
+        || (hasImportSelection && browserTargetCommitted ? trimmedDirectory || undefined : undefined)
     const importMachineId = selectedImport?.machineId ?? machineId
     const importTarget = useMemo(() => {
         if (!importPath || !machineId || importMachineId !== machineId
@@ -1932,6 +1934,14 @@ export function NewSession(props: {
             cancelled = true
         }
     }, [checkPathsExists, importTarget, importValidationNonce])
+    // Importing history resumes in the recorded folder and never creates a
+    // worktree, so a requested separate folder must not survive the selection.
+    useEffect(() => {
+        if (hasImportSelection) {
+            setSessionType('simple')
+            setWorktreeName('')
+        }
+    }, [hasImportSelection])
     const projectInferenceEnabled = !editedAgentRef.current && !preserveRestoredDraftRef.current && !hasImportSelection
     const projectAgent = useMemo(() => {
         if (!projectInferenceEnabled || hubDefaultsPending
@@ -2893,7 +2903,7 @@ export function NewSession(props: {
 
             <div inert={pageInert} className="mt-3 flex w-full flex-col gap-3">
                 <SeparateFolderOption
-                    visible={separateFolderVisible}
+                    visible={separateFolderVisible && !hasImportSelection}
                     reserveSpace={!isMobile}
                     expanded={sessionType === 'worktree'}
                     targetPath={trimmedDirectory}
