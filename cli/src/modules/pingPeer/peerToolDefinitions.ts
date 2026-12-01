@@ -194,7 +194,9 @@ export function createPeerToolHandlers(ctx: PeerToolContext): PeerToolHandlers {
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
                 })
-                const replyNote = await forwardReplyIfRequested(args.waitForReply, result)
+                const replyNote = args.waitForReply && args.sessionIdPrefix.includes('@')
+                    ? '; use inspect_peer to read the team peer reply'
+                    : await forwardReplyIfRequested(args.waitForReply, result)
                 return textResult(result.delivery === 'accepted'
                     ? `Accepted for ${result.sessionId}${result.resumed ? ' (resumed)' : ''} (${result.name}) localId=${result.localId} — delivery shows in the recipient chat when its runtime consumes it${result.steerNote ? ` (${result.steerNote})` : ''}${replyNote}`
                     : `${result.delivery} to ${result.sessionId}${result.resumed ? ' (resumed)' : ''} (${result.name}) localId=${result.localId}${replyNote}`, false)

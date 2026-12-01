@@ -3,6 +3,7 @@ import {
     PingPeerError,
     formatInspectPeerReport,
     inspectPeer,
+    pingPeer,
     type PingPeerSessionSummary
 } from './pingPeer'
 
@@ -34,6 +35,27 @@ function createHttpMock(handlers: {
 describe('inspectPeer', () => {
     beforeEach(() => {
         vi.clearAllMocks()
+    })
+
+    it('routes qualified targets with their expected namespace and rejects remote wake', async () => {
+        const id = '7d55ed21-8a9f-4309-b4f8-30069df36b4b'
+        const target = 'http://hub/api/team-peers/' + id + '?namespace=bob'
+        const http = createHttpMock({
+            get: url => {
+                expect(url).toBe(target)
+                return { status: 200, data: { namespace: 'bob', messages: [] } }
+            },
+            post: (url, body) => {
+                if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
+                expect(url).toBe(target)
+                expect(body).toEqual({ message: 'hello' })
+                return { status: 200, data: { delivery: 'accepted' } }
+            }
+        })
+        const options = { sessionIdPrefix: id + '@bob', apiUrl: 'http://hub', accessToken: 'token:alice', http: http as never }
+        expect(await inspectPeer(options)).toMatchObject({ namespace: 'bob' })
+        expect(await pingPeer({ ...options, message: 'hello' })).toMatchObject({ delivery: 'accepted' })
+        await expect(pingPeer({ ...options, message: 'hello', wake: true })).rejects.toThrow('online')
     })
 
     it('loads metadata and recent messages without calling resume', async () => {
