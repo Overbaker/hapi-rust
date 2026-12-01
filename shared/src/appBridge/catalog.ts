@@ -25,11 +25,14 @@ export const APP_BRIDGE_DEFAULT_WRITE_ENABLED: Record<AppBridgeApp, boolean> = {
     mcp: true
 }
 
-/** Script tools run agent-written code: off everywhere until the user turns them on. */
+/**
+ * Script tools run agent-written code. On by default (a namespace can turn them off);
+ * every run is still shown in the app and must be confirmed there.
+ */
 export const APP_BRIDGE_DEFAULT_SCRIPT_ENABLED: Record<AppBridgeApp, boolean> = {
-    rhino: false,
-    revit: false,
-    mcp: false
+    rhino: true,
+    revit: true,
+    mcp: true
 }
 
 export const APP_BRIDGE_APP_LABELS: Record<AppBridgeApp, string> = {

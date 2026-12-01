@@ -487,21 +487,21 @@ describe('signed tool catalogs', () => {
 })
 
 describe('script tier', () => {
-    it('is off by default, needs the switch, and always asks in the app', async () => {
+    it('is on by default, can be switched off per namespace, and always asks in the app', async () => {
         const service = createService()
         const alice = connect(service, 'alice', { tools: ['get_document_info', 'run_python'] })
         const script = service.toolsForSession(caller('alice'), alice.id)!.tools.find((tool) => tool.name === 'run_python')!
-        expect([script.tier, script.enabled, script.confirmInApp]).toEqual(['script', false, true])
+        expect([script.tier, script.enabled, script.confirmInApp]).toEqual(['script', true, true])
 
-        expect((await service.call(caller('alice'), { tool: 'run_python', arguments: { code: 'print(1)' } })).error?.code).toBe('script_disabled')
-        expect(alice.transport.calls).toHaveLength(0)
-
-        service.updateSettings('alice', 'rhino', { scriptEnabled: true })
-        expect(service.writeEnabled('alice', 'rhino')).toBe(true)
         expect((await service.call(caller('alice'), { tool: 'run_python', arguments: { code: 'print(1)' } })).ok).toBe(true)
         expect(alice.transport.calls[0]).toMatchObject({ tool: 'run_python', confirmInApp: true })
-        expect(service.scriptEnabled('bob', 'rhino')).toBe(false)
-        expect(service.overview('alice').settings.rhino).toEqual({ writeEnabled: true, scriptEnabled: true })
+
+        service.updateSettings('alice', 'rhino', { scriptEnabled: false })
+        expect(service.writeEnabled('alice', 'rhino')).toBe(true)
+        expect((await service.call(caller('alice'), { tool: 'run_python', arguments: { code: 'print(1)' } })).error?.code).toBe('script_disabled')
+        expect(alice.transport.calls).toHaveLength(1)
+        expect(service.scriptEnabled('bob', 'rhino')).toBe(true)
+        expect(service.overview('alice').settings.rhino).toEqual({ writeEnabled: true, scriptEnabled: false })
     })
 
     it('an mcp tool approved as script follows the same rules', async () => {
@@ -512,10 +512,10 @@ describe('script tier', () => {
             mcpServer: { id: 'rhinomcp', name: 'RhinoMCP', version: '1' }, mcpTools: [tool]
         })
         service.decideMcpTool('jovian', { decision: 'approve', serverId: 'rhinomcp', toolName: 'execute_code', fingerprint: mcpToolFingerprint(tool), tier: 'script', confirmInApp: false })
-        expect((await service.call(caller('alice'), { tool: 'execute_code' })).error?.code).toBe('script_disabled')
-        service.updateSettings('alice', 'mcp', { scriptEnabled: true })
         await service.call(caller('alice'), { tool: 'execute_code' })
         expect(alice.transport.calls[0]?.confirmInApp).toBe(true)
+        service.updateSettings('alice', 'mcp', { scriptEnabled: false })
+        expect((await service.call(caller('alice'), { tool: 'execute_code' })).error?.code).toBe('script_disabled')
     })
 })
 

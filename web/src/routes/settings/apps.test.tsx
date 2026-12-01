@@ -255,7 +255,7 @@ describe('SettingsAppsPage', () => {
         expect(api.updateAppBridgeSettings).toHaveBeenCalledTimes(1)
     })
 
-    it('keeps scripts off by default and turns them on per app with a warning', async () => {
+    it('shows a script switch per app and changes it with a warning', async () => {
         api.updateAppBridgeSettings.mockResolvedValue(overview({
             settings: {
                 rhino: { writeEnabled: true, scriptEnabled: true },

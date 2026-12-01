@@ -1565,7 +1565,7 @@ export default {
   'settings.apps.write.revit': '既定ではオフ: Revit のワークシェアリングモデルでの編集はチーム全体に反映されます。',
   'settings.apps.write.error': '設定を保存できませんでした。',
   'settings.apps.script.title': 'スクリプト',
-  'settings.apps.script.description': 'スクリプトツールは AI が書いたコードをアプリ内で実行します（例: Rhino の Python）。既定ではオフです。',
+  'settings.apps.script.description': 'スクリプトツールは AI が書いたコードをアプリ内で実行します（例: Rhino の Python）。既定でオンです。実行のたびにアプリ内で確認が必要です。',
   'settings.apps.script.toggle': '{app} でスクリプトを許可',
   'settings.apps.script.warning': 'AI が自分で書いたコードをアプリ内で実行できます。実行のたびにアプリに表示され、アプリで確認する必要があります。',
   'settings.apps.write.mcp': '「書き込み」として承認されたすべてのサードパーティ MCP ツールに適用されます。',
