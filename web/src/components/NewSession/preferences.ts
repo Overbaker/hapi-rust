@@ -21,6 +21,7 @@ import {
 } from './types'
 
 const AGENT_STORAGE_KEY = 'hapi:newSession:agent'
+export const PROJECT_AGENTS_STORAGE_KEY = 'hapi:newSession:projectAgents:v1'
 const YOLO_STORAGE_KEY = 'hapi:newSession:yolo'
 const LAUNCH_SETTINGS_STORAGE_PREFIX = 'hapi:newSession:launchSettings:v1'
 
@@ -36,6 +37,54 @@ export type PreferredLaunchSettings = {
 // Only launchable flavors are valid defaults; a stale 'gemini' preference
 // (no longer creatable) falls back to 'claude'.
 const VALID_AGENTS = CREATABLE_AGENT_FLAVORS
+
+type ProjectAgent = { machineId: string; pathKey: string; agent: AgentType; at: number }
+
+function isProjectAgent(value: unknown): value is ProjectAgent {
+    if (!value || typeof value !== 'object') return false
+    const record = value as Partial<ProjectAgent>
+    return typeof record.machineId === 'string'
+        && typeof record.pathKey === 'string'
+        && VALID_AGENTS.includes(record.agent as AgentType)
+        && Number.isFinite(record.at)
+}
+
+function loadProjectAgents(): ProjectAgent[] {
+    try {
+        const records: unknown = JSON.parse(localStorage.getItem(PROJECT_AGENTS_STORAGE_KEY) ?? '[]')
+        return Array.isArray(records)
+            ? records.filter(isProjectAgent).sort((a, b) => b.at - a.at)
+            : []
+    } catch {
+        return []
+    }
+}
+
+export function loadProjectAgent(machineId: string, pathKey: string): AgentType | null {
+    return loadProjectAgents().find((record) => record.machineId === machineId && record.pathKey === pathKey)?.agent ?? null
+}
+
+export function saveProjectAgent(machineId: string, pathKey: string, agent: AgentType, now = Date.now()): void {
+    const record = { machineId, pathKey, agent, at: now }
+    if (!isProjectAgent(record)) return
+
+    const records = [record, ...loadProjectAgents()].sort((a, b) => b.at - a.at)
+    const seen = new Set<string>()
+    const newest: ProjectAgent[] = []
+    for (const entry of records) {
+        const key = JSON.stringify([entry.machineId, entry.pathKey])
+        if (seen.has(key)) continue
+        seen.add(key)
+        newest.push(entry)
+        if (newest.length === 50) break
+    }
+
+    try {
+        localStorage.setItem(PROJECT_AGENTS_STORAGE_KEY, JSON.stringify(newest))
+    } catch {
+        return
+    }
+}
 
 const YOLO_STYLE_PERMISSION_MODES: ReadonlySet<PermissionMode> = new Set([
     'yolo',
@@ -76,6 +125,10 @@ export function seedNewSessionFromPeerSpawnDefaults(
 }
 
 export function loadPreferredAgent(): AgentType {
+    return loadSavedPreferredAgent() ?? 'claude'
+}
+
+export function loadSavedPreferredAgent(): AgentType | null {
     try {
         const stored = localStorage.getItem(AGENT_STORAGE_KEY)
         if (stored && VALID_AGENTS.includes(stored as AgentType)) {
@@ -84,7 +137,7 @@ export function loadPreferredAgent(): AgentType {
     } catch {
         // Ignore storage errors
     }
-    return 'claude'
+    return null
 }
 
 export function savePreferredAgent(agent: AgentType): void {
@@ -243,7 +296,7 @@ export function resolvePreferredLaunchSettings(
             return availablePermissionModes.includes(mapped) ? mapped : undefined
         })()
         : undefined
-    const permissionMode = usesSharedPermissionMode
+    const permissionMode = usesSharedPermissionMode || agent === 'grok'
         ? preferredPermissionMode && availablePermissionModes.includes(preferredPermissionMode)
             ? preferredPermissionMode
             : preferredPermissionMode !== undefined

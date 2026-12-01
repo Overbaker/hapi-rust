@@ -21,7 +21,7 @@ type SpawnInput = {
     startingMode?: 'remote' | 'pty'
 }
 
-export function useSpawnSession(api: ApiClient | null): {
+export function useSpawnSession(api: ApiClient | null, { invalidateSessions = true }: { invalidateSessions?: boolean } = {}): {
     spawnSession: (input: SpawnInput) => Promise<SpawnResponse>
     isPending: boolean
     error: string | null
@@ -51,7 +51,7 @@ export function useSpawnSession(api: ApiClient | null): {
             )
         },
         onSuccess: () => {
-            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+            if (invalidateSessions) void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
         },
     })
 
