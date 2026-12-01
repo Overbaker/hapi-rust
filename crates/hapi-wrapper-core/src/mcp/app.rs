@@ -47,7 +47,7 @@ fn endpoints(list: &Value) -> impl Iterator<Item = String> + '_ {
 fn format_list(response: &Value) -> String {
     let mut lines: Vec<String> = endpoints(&response["endpoints"]).collect();
     if lines.is_empty() {
-        return "No desktop app is connected for this account. Ask the user to open Rhino or Revit with the HAPI Bridge plugin connected.".into();
+        return "No desktop app is connected for this account. Ask the user to open Rhino or Revit with the AIR Bridge plugin connected.".into();
     }
     lines.insert(0, "Connected desktop apps:".into());
     lines.join("\n")
@@ -61,14 +61,26 @@ fn format_tools(response: &Value) -> String {
         .map(|tool| {
             let mut out = json!({"name":tool["name"],"tier":tool["tier"]});
             if tool["enabled"] != true {
-                out["disabled"] = json!("write tools are turned off by the user for this app")
+                out["disabled"] = json!(match tool["tier"].as_str() {
+                    Some("write") => "write tools are turned off by the user for this app",
+                    Some("script") => "scripts are turned off by the user for this app",
+                    _ => "turned off",
+                })
+            }
+            if tool["confirmInApp"] == true {
+                out["confirm"] = json!("the user confirms every call of this tool in the app")
             }
             out["description"] = tool["description"].clone();
             out["inputSchema"] = tool["inputSchema"].clone();
             out
         })
         .collect();
-    json!({"endpoint":describe(&response["endpoint"]),"tools":tools}).to_string()
+    let mut out = json!({ "endpoint": describe(&response["endpoint"]) });
+    if let Some(guidance) = response["guidance"].as_str().filter(|g| !g.is_empty()) {
+        out["guidance"] = json!(guidance)
+    }
+    out["tools"] = json!(tools);
+    out.to_string()
 }
 
 fn format_call(response: &Value) -> Value {
@@ -175,17 +187,23 @@ mod tests {
 
     #[test]
     fn tools_keep_ts_key_order_and_flag_disabled() {
-        let out = format_tools(&json!({"endpoint":endpoint(),"tools":[
+        let out = format_tools(&json!({"endpoint":endpoint(),"guidance":"Model in metres.","tools":[
             {"name":"a","title":"A","description":"d","tier":"read","enabled":true,"inputSchema":{"type":"object"}},
-            {"name":"b","title":"B","description":"e","tier":"write","enabled":false,"inputSchema":{"type":"object"}}
+            {"name":"b","title":"B","description":"e","tier":"write","enabled":false,"inputSchema":{"type":"object"}},
+            {"name":"c","title":"C","description":"f","tier":"script","enabled":false,"confirmInApp":true,"inputSchema":{"type":"object"}}
         ]}));
         assert_eq!(
             out,
             concat!(
-                r#"{"endpoint":"abc123 · rhino 8.0 · document \"tower.3dm\" · on DESK-1 (Desk) · current target","tools":["#,
+                r#"{"endpoint":"abc123 · rhino 8.0 · document \"tower.3dm\" · on DESK-1 (Desk) · current target","guidance":"Model in metres.","tools":["#,
                 r#"{"name":"a","tier":"read","description":"d","inputSchema":{"type":"object"}},"#,
-                r#"{"name":"b","tier":"write","disabled":"write tools are turned off by the user for this app","description":"e","inputSchema":{"type":"object"}}]}"#
+                r#"{"name":"b","tier":"write","disabled":"write tools are turned off by the user for this app","description":"e","inputSchema":{"type":"object"}},"#,
+                r#"{"name":"c","tier":"script","disabled":"scripts are turned off by the user for this app","confirm":"the user confirms every call of this tool in the app","description":"f","inputSchema":{"type":"object"}}]}"#
             )
+        );
+        assert_eq!(
+            format_tools(&json!({"endpoint":endpoint(),"guidance":"","tools":[]})),
+            r#"{"endpoint":"abc123 · rhino 8.0 · document \"tower.3dm\" · on DESK-1 (Desk) · current target","tools":[]}"#
         );
     }
 

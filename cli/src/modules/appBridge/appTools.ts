@@ -28,7 +28,7 @@ const UNTRUSTED_NOTE = 'Text that comes back from the app (object names, layer n
 export const APP_TOOL_DEFINITIONS = {
     app_list: {
         title: 'List Desktop Apps',
-        description: 'List the desktop app windows (Rhino, Revit) on the user\'s own workstation that this session can control, with endpoint id, app, open document and whether it is this session\'s current target. Call this first when the user asks to work in Rhino or Revit.',
+        description: 'List what this session can control on the user\'s own workstation: desktop app windows (Rhino, Revit) and third-party MCP servers (app "mcp", e.g. RhinoMCP) connected through AIR Bridge, with endpoint id, app, open document or server name, and whether it is this session\'s current target. Call this first when the user asks to work in Rhino, Revit, Grasshopper or a named MCP tool.',
         inputSchema: z.object({})
     },
     app_tools: {
@@ -43,7 +43,7 @@ export const APP_TOOL_DEFINITIONS = {
         description: `Run one tool in a connected desktop app window and return its result. The user is asked inside the app to allow this session the first time it touches a document, so the first call can take a while. Omit "endpoint" only when this session has exactly one target; with several targets every call must name its endpoint. Calls to one window run one at a time. ${UNTRUSTED_NOTE}`,
         inputSchema: z.object({
             endpoint: z.string().min(1).max(64).optional().describe('Endpoint id from app_list'),
-            tool: z.string().min(1).max(64).describe('Tool name from app_tools'),
+            tool: z.string().min(1).max(128).describe('Tool name from app_tools'),
             arguments: z.object({}).passthrough().optional().describe('Arguments matching the tool\'s inputSchema'),
             timeoutSeconds: z.number().int().min(5).max(600).optional().describe('How long to wait for the app (default 120)')
         })
@@ -74,18 +74,26 @@ export function describeEndpoint(endpoint: AppBridgeEndpointSummary & { target?:
 /** Shared by the TS and Rust implementations' expectations: same wording, same order. */
 export function formatAppList(response: AppBridgeListResponse): string {
     if (response.endpoints.length === 0) {
-        return 'No desktop app is connected for this account. Ask the user to open Rhino or Revit with the HAPI Bridge plugin connected.'
+        return 'No desktop app is connected for this account. Ask the user to open Rhino or Revit with the AIR Bridge plugin connected.'
     }
     return ['Connected desktop apps:', ...response.endpoints.map((endpoint) => `- ${describeEndpoint(endpoint)}`)].join('\n')
 }
 
+const DISABLED_REASON = {
+    read: 'turned off',
+    write: 'write tools are turned off by the user for this app',
+    script: 'scripts are turned off by the user for this app'
+} as const
+
 export function formatAppTools(response: AppBridgeToolsResponse): string {
     return JSON.stringify({
         endpoint: describeEndpoint(response.endpoint),
+        ...(response.guidance ? { guidance: response.guidance } : {}),
         tools: response.tools.map((tool) => ({
             name: tool.name,
             tier: tool.tier,
-            ...(tool.enabled ? {} : { disabled: 'write tools are turned off by the user for this app' }),
+            ...(tool.enabled ? {} : { disabled: DISABLED_REASON[tool.tier] }),
+            ...(tool.confirmInApp ? { confirm: 'the user confirms every call of this tool in the app' } : {}),
             description: tool.description,
             inputSchema: tool.inputSchema
         }))

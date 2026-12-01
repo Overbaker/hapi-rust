@@ -54,5 +54,6 @@ export const queryKeys = {
     scratchlist: (sessionId: string) => ['scratchlist', sessionId] as const,
     features: ['features'] as const,
     appBridges: ['app-bridges'] as const,
+    appBridgeMcpReview: ['app-bridges', 'mcp-review'] as const,
     sessionAppTargets: (sessionId: string) => ['session-app-targets', sessionId] as const,
 }

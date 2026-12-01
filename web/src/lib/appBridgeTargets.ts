@@ -1,12 +1,28 @@
 import { APP_BRIDGE_APP_LABELS, type AppBridgeEndpointSummary } from '@hapi/protocol/appBridge'
 
-/** "Rhino · tower.3dm", or the app name with the no-document label. */
+/**
+ * What an endpoint is working on: the open document, or for a third-party MCP
+ * server its reported name (falling back to the configured server id).
+ */
+export function getAppEndpointSubject(
+    endpoint: Pick<AppBridgeEndpointSummary, 'app' | 'document' | 'mcpServer'>
+): string | null {
+    if (endpoint.app === 'mcp') {
+        return endpoint.mcpServer?.name.trim() || endpoint.mcpServer?.id || null
+    }
+    return endpoint.document?.name.trim() || null
+}
+
+/** "Rhino · tower.3dm", "MCP · RhinoMCP", or the app name with the no-document label. */
 export function formatAppEndpointLabel(
-    endpoint: Pick<AppBridgeEndpointSummary, 'app' | 'document'>,
+    endpoint: Pick<AppBridgeEndpointSummary, 'app' | 'document' | 'mcpServer'>,
     noDocumentLabel: string
 ): string {
-    const name = endpoint.document?.name.trim()
-    return `${APP_BRIDGE_APP_LABELS[endpoint.app]} · ${name || noDocumentLabel}`
+    const app = APP_BRIDGE_APP_LABELS[endpoint.app] ?? endpoint.app
+    const subject = getAppEndpointSubject(endpoint)
+    if (subject) return `${app} · ${subject}`
+    // An mcp endpoint has no document by design; the app name alone is clearer.
+    return endpoint.app === 'mcp' ? app : `${app} · ${noDocumentLabel}`
 }
 
 /**

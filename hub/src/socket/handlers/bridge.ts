@@ -69,7 +69,14 @@ export function registerBridgeNamespace(ns: BridgeNamespace, getService: () => A
                 socket.disconnect(true)
                 return
             }
-            endpointId = service.register(token, transport, parsed.data)
+            try {
+                endpointId = service.register(token, transport, parsed.data)
+            } catch (error) {
+                // Tell the plugin why (e.g. an unsigned or outdated catalog) before dropping it.
+                ack(callback, { ok: false, error: error instanceof Error ? error.message : 'Registration refused' })
+                socket.disconnect(true)
+                return
+            }
             clearTimeout(registerDeadline)
             ack(callback, { ok: true, endpointId })
         })

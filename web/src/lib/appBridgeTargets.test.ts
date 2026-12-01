@@ -82,4 +82,11 @@ describe('formatAppEndpointLabel', () => {
         expect(formatAppEndpointLabel(endpoint('x', { app: 'revit', document: null }), 'No document')).toBe('Revit · No document')
         expect(formatAppEndpointLabel(endpoint('x', { document: { id: 'd', name: '  ' } }), 'No document')).toBe('Rhino · No document')
     })
+
+    it('names a third-party MCP server instead of a document', () => {
+        const server = { id: 'rhinomcp', name: 'RhinoMCP', version: '0.3.1' }
+        expect(formatAppEndpointLabel(endpoint('x', { app: 'mcp', document: null, mcpServer: server }), 'No document')).toBe('MCP · RhinoMCP')
+        expect(formatAppEndpointLabel(endpoint('x', { app: 'mcp', document: null, mcpServer: { ...server, name: ' ' } }), 'No document')).toBe('MCP · rhinomcp')
+        expect(formatAppEndpointLabel(endpoint('x', { app: 'mcp', document: null }), 'No document')).toBe('MCP')
+    })
 })

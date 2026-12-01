@@ -87,6 +87,7 @@ import SettingsVoiceAdvancedPage from '@/routes/settings/voice-advanced'
 import SettingsMachinesPage from '@/routes/settings/machines'
 import SettingsAboutPage from '@/routes/settings/about'
 import SettingsAppsPage from '@/routes/settings/apps'
+import SettingsAppsMcpReviewPage from '@/routes/settings/apps-mcp-review'
 import SettingsStoragePage from '@/routes/settings/storage'
 import SettingsUsagePage from '@/routes/settings/usage'
 import SharePage from '@/routes/share'
@@ -1564,6 +1565,12 @@ const settingsAppsRoute = createRoute({
     component: SettingsAppsPage,
 })
 
+const settingsAppsMcpReviewRoute = createRoute({
+    getParentRoute: () => settingsRoute,
+    path: 'apps/mcp-review',
+    component: SettingsAppsMcpReviewPage,
+})
+
 const settingsAboutRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'about',
@@ -1616,6 +1623,7 @@ export const routeTree = rootRoute.addChildren([
         settingsVoiceAdvancedRoute,
         settingsMachinesRoute,
         settingsAppsRoute,
+        settingsAppsMcpReviewRoute,
         settingsStorageRoute,
         settingsUsageRoute,
         settingsAboutRoute,

@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import {
     AppBridgeCallBodySchema,
+    AppBridgeMcpReviewDecisionSchema,
     AppBridgePairClaimRequestSchema,
     AppBridgePairConfirmRequestSchema,
     AppBridgePairStartRequestSchema,
@@ -83,8 +84,27 @@ export function createAppBridgeWebRoutes(getSyncEngine: () => SyncEngine | null)
         if (!service) return c.json(NOT_READY, 503)
         const parsed = AppBridgeSettingsUpdateSchema.safeParse(await c.req.json().catch(() => null))
         if (!parsed.success) return c.json({ error: 'Invalid body' }, 400)
-        service.setWriteEnabled(c.get('namespace'), parsed.data.app, parsed.data.writeEnabled)
+        service.updateSettings(c.get('namespace'), parsed.data.app, parsed.data)
         return c.json(service.overview(c.get('namespace')))
+    })
+
+    // Third-party MCP tool review. Hub admins only (HAPI_APP_BRIDGE_ADMINS).
+    app.get('/app-bridges/mcp-review', (c) => {
+        const service = getAppBridge()
+        if (!service) return c.json(NOT_READY, 503)
+        if (!service.isMcpReviewer(c.get('namespace'))) return c.json({ error: 'Not allowed' }, 403)
+        return c.json(service.mcpReview())
+    })
+
+    app.post('/app-bridges/mcp-review', async (c) => {
+        const service = getAppBridge()
+        if (!service) return c.json(NOT_READY, 503)
+        const namespace = c.get('namespace')
+        if (!service.isMcpReviewer(namespace)) return c.json({ error: 'Not allowed' }, 403)
+        const parsed = AppBridgeMcpReviewDecisionSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) return c.json({ error: 'Invalid body' }, 400)
+        if (!service.decideMcpTool(namespace, parsed.data)) return c.json({ error: 'Tool version not found' }, 404)
+        return c.json(service.mcpReview())
     })
 
     const resolveSession = (sessionId: string, namespace: string): string | null => {

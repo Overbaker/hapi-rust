@@ -2,11 +2,21 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
     APP_BRIDGE_APPS,
     APP_BRIDGE_DEFAULT_CALL_TIMEOUT_MS,
+    APP_BRIDGE_DEFAULT_SCRIPT_ENABLED,
     APP_BRIDGE_DEFAULT_WRITE_ENABLED,
+    APP_BRIDGE_PRODUCT_NAME,
     AppBridgeCallResultSchema,
-    findAppBridgeTool,
-    getAppBridgeCatalog,
+    APP_BRIDGE_MAX_MCP_DESCRIPTION,
+    APP_BRIDGE_MAX_MCP_SCHEMA_CHARS,
+    APP_BRIDGE_MAX_MCP_TITLE,
+    APP_BRIDGE_MAX_MCP_TOOL_NAME,
+    APP_BRIDGE_MAX_MCP_TOOLS,
     type AppBridgeApp,
+    type AppBridgeMcpReviewDecision,
+    type AppBridgeMcpReviewResponse,
+    type AppBridgeMcpServer,
+    type AppBridgeMcpTool,
+    type AppBridgeToolDefinition,
     type AppBridgeCallBody,
     type AppBridgeCallRequest,
     type AppBridgeCallResponse,
@@ -21,8 +31,10 @@ import {
     type AppBridgeSessionTargetsResponse,
     type AppBridgeToolsResponse
 } from '@hapi/protocol/appBridge'
+import { CatalogVerifier } from './catalog'
 import { AppBridgePairings } from './pairing'
 import { AppBridgeStore, type StoredBridgeToken } from './store'
+import { DEFAULT_NAMESPACE } from '../utils/accessToken'
 
 /** Bytes of base64 image data a single call may return. */
 const MAX_RESULT_IMAGE_CHARS = 12 * 1024 * 1024
@@ -48,6 +60,12 @@ type Endpoint = {
     machineName: string
     document: AppBridgeEndpointRegister['document']
     tools: Set<string>
+    /** rhino/revit: the verified signed catalog, keyed by tool name. */
+    catalogTools: Map<string, AppBridgeToolDefinition>
+    guidance: string
+    /** mcp endpoints: server identity and the tools it listed, keyed by name. */
+    mcpServer?: AppBridgeMcpServer
+    mcpTools: Map<string, { tool: AppBridgeMcpTool; fingerprint: string }>
     paused: boolean
     connectedAt: number
     /** Tail of this endpoint's serial call queue. */
@@ -64,6 +82,34 @@ export type BridgeCaller = {
 function endpointId(tokenId: string, instanceId: string): string {
     return createHash('sha256').update(`${tokenId}:${instanceId}`).digest('hex').slice(0, 12)
 }
+
+/** Key order independent JSON, so the same tool text always hashes the same. */
+function canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+    if (value && typeof value === 'object') {
+        const entries = Object.entries(value as Record<string, unknown>)
+            .filter(([, v]) => v !== undefined)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`
+    }
+    return JSON.stringify(value)
+}
+
+/** Identity of one exact tool text. Anything an agent reads (title, description, schema) is covered. */
+export function mcpToolFingerprint(tool: AppBridgeMcpTool): string {
+    return createHash('sha256')
+        .update(canonicalJson({ name: tool.name, title: tool.title ?? null, description: tool.description, inputSchema: tool.inputSchema }))
+        .digest('hex')
+}
+
+export type AppBridgeServiceOptions = {
+    /** Namespaces allowed to review third-party MCP tools. Empty: only the `default` namespace. */
+    mcpReviewers?: string[]
+    /** Public keys that may sign plugin tool catalogs (see parseCatalogKeys). */
+    catalogKeys?: Map<string, import('node:crypto').KeyObject>
+}
+
+export class BridgeRegistrationError extends Error {}
 
 function failure(
     code: AppBridgeErrorCode,
@@ -86,8 +132,14 @@ export class AppBridgeService {
     /** sessionId -> selected endpoint ids. In-memory: lost on hub restart. */
     private readonly targets = new Map<string, { namespace: string; endpointIds: string[] }>()
 
-    constructor(readonly store: AppBridgeStore) {
+    private readonly mcpReviewers: Set<string>
+    private readonly catalogs: CatalogVerifier
+
+    constructor(readonly store: AppBridgeStore, options: AppBridgeServiceOptions = {}) {
         this.pairings = new AppBridgePairings(store)
+        const reviewers = (options.mcpReviewers ?? []).map((ns) => ns.trim()).filter(Boolean)
+        this.mcpReviewers = new Set(reviewers.length > 0 ? reviewers : [DEFAULT_NAMESPACE])
+        this.catalogs = new CatalogVerifier(options.catalogKeys ?? new Map())
     }
 
     // ---------- plugin side ----------
@@ -96,7 +148,18 @@ export class AppBridgeService {
         return this.store.findActiveToken(rawToken)
     }
 
+    /** Throws BridgeRegistrationError when a first-party catalog does not verify. */
     register(token: StoredBridgeToken, transport: BridgeTransport, info: AppBridgeEndpointRegister): string {
+        const catalogTools: Endpoint['catalogTools'] = new Map()
+        let guidance = ''
+        if (info.app !== 'mcp') {
+            const checked = info.catalog ? this.catalogs.check(info.app, info.catalog) : { ok: false as const, reason: 'no catalog' }
+            if (!checked.ok) throw new BridgeRegistrationError(`Tool catalog rejected: ${checked.reason}. Update ${APP_BRIDGE_PRODUCT_NAME}.`)
+            guidance = checked.catalog.guidance
+            for (const tool of checked.catalog.tools) {
+                catalogTools.set(tool.name, { ...tool, confirmInApp: tool.tier === 'script' ? true : tool.confirmInApp })
+            }
+        }
         const id = endpointId(token.id, info.instanceId)
         const previous = this.endpoints.get(id)
         if (previous && previous.transport !== transport) {
@@ -114,6 +177,10 @@ export class AppBridgeService {
             machineName: info.machineName,
             document: info.document,
             tools: new Set(info.tools),
+            catalogTools,
+            guidance,
+            mcpServer: info.mcpServer,
+            mcpTools: this.ingestMcpTools(token.namespace, info.mcpServer, info.mcpTools),
             paused: info.paused,
             connectedAt: Date.now(),
             queue: previous?.queue ?? Promise.resolve()
@@ -129,6 +196,9 @@ export class AppBridgeService {
         }
         if (update.document !== undefined) endpoint.document = update.document
         if (update.tools !== undefined) endpoint.tools = new Set(update.tools)
+        if (update.mcpTools !== undefined && endpoint.app === 'mcp') {
+            endpoint.mcpTools = this.ingestMcpTools(endpoint.namespace, endpoint.mcpServer, update.mcpTools)
+        }
         if (update.paused !== undefined) endpoint.paused = update.paused
     }
 
@@ -144,14 +214,15 @@ export class AppBridgeService {
     overview(namespace: string): AppBridgeOverview {
         const settings = {} as AppBridgeOverview['settings']
         for (const app of APP_BRIDGE_APPS) {
-            settings[app] = { writeEnabled: this.writeEnabled(namespace, app) }
+            settings[app] = { writeEnabled: this.writeEnabled(namespace, app), scriptEnabled: this.scriptEnabled(namespace, app) }
         }
         return {
             tokens: this.store.listTokens(namespace).map(({ id, label, createdAt, lastSeenAt }) => ({
                 id, label, createdAt, lastSeenAt
             })),
             endpoints: this.listEndpoints(namespace),
-            settings
+            settings,
+            isMcpReviewer: this.isMcpReviewer(namespace)
         }
     }
 
@@ -169,11 +240,27 @@ export class AppBridgeService {
     }
 
     setWriteEnabled(namespace: string, app: AppBridgeApp, enabled: boolean): void {
-        this.store.setWriteEnabled(namespace, app, enabled)
+        this.updateSettings(namespace, app, { writeEnabled: enabled })
+    }
+
+    updateSettings(namespace: string, app: AppBridgeApp, values: { writeEnabled?: boolean; scriptEnabled?: boolean }): void {
+        this.store.setSettings(namespace, app, {
+            writeEnabled: values.writeEnabled ?? this.writeEnabled(namespace, app),
+            scriptEnabled: values.scriptEnabled ?? this.scriptEnabled(namespace, app)
+        })
     }
 
     writeEnabled(namespace: string, app: AppBridgeApp): boolean {
-        return this.store.getWriteEnabled(namespace, app) ?? APP_BRIDGE_DEFAULT_WRITE_ENABLED[app]
+        return this.store.getSettings(namespace, app).writeEnabled ?? APP_BRIDGE_DEFAULT_WRITE_ENABLED[app]
+    }
+
+    scriptEnabled(namespace: string, app: AppBridgeApp): boolean {
+        return this.store.getSettings(namespace, app).scriptEnabled ?? APP_BRIDGE_DEFAULT_SCRIPT_ENABLED[app]
+    }
+
+    private tierEnabled(namespace: string, app: AppBridgeApp, tier: AppBridgeToolDefinition['tier']): boolean {
+        if (tier === 'read') return true
+        return tier === 'write' ? this.writeEnabled(namespace, app) : this.scriptEnabled(namespace, app)
     }
 
     listEndpoints(namespace: string): AppBridgeEndpointSummary[] {
@@ -218,19 +305,20 @@ export class AppBridgeService {
         if (!endpoint) {
             return null
         }
-        const writeEnabled = this.writeEnabled(caller.namespace, endpoint.app)
         const sessionEndpoint: AppBridgeSessionEndpoint = {
             ...this.summarize(endpoint),
             target: this.targetIds(caller.namespace, caller.sessionId).includes(endpoint.id)
         }
         return {
             endpoint: sessionEndpoint,
+            guidance: endpoint.guidance,
             tools: this.availableTools(endpoint).map((tool) => ({
                 name: tool.name,
                 title: tool.title,
                 description: tool.description,
                 tier: tool.tier,
-                enabled: tool.tier === 'read' || writeEnabled,
+                enabled: this.tierEnabled(caller.namespace, endpoint.app, tool.tier),
+                ...(tool.confirmInApp ? { confirmInApp: true } : {}),
                 inputSchema: tool.inputSchema
             }))
         }
@@ -244,9 +332,15 @@ export class AppBridgeService {
         const endpoint = resolved.endpoint
         const summary = this.summarize(endpoint)
 
-        const tool = endpoint.tools.has(body.tool) ? findAppBridgeTool(endpoint.app, body.tool) : undefined
+        const tool = this.availableTools(endpoint).find((candidate) => candidate.name === body.tool)
         if (!tool) {
-            return failure('unknown_tool', `Tool "${body.tool}" is not available on this ${endpoint.app} endpoint. Use app_tools to list its tools.`, { endpoint: summary })
+            const hint = endpoint.app === 'mcp'
+                ? ' Third-party MCP tools are usable only after a hub admin approved them.'
+                : ''
+            return failure('unknown_tool', `Tool "${body.tool}" is not available on this ${endpoint.app} endpoint. Use app_tools to list its tools.${hint}`, { endpoint: summary })
+        }
+        if (tool.tier === 'script' && !this.scriptEnabled(caller.namespace, endpoint.app)) {
+            return failure('script_disabled', `Script tools are turned off for ${endpoint.app} in this account. The user can turn them on under Settings > Desktop apps; every run is then shown in the app for confirmation.`, { endpoint: summary })
         }
         if (tool.tier === 'write' && !this.writeEnabled(caller.namespace, endpoint.app)) {
             return failure('write_disabled', `Write tools are turned off for ${endpoint.app} in this account. The user can turn them on under Settings > Desktop apps.`, { endpoint: summary })
@@ -266,7 +360,8 @@ export class AppBridgeService {
             sessionTitle: caller.sessionTitle,
             tool: tool.name,
             arguments: body.arguments ?? {},
-            timeoutMs
+            timeoutMs,
+            confirmInApp: tool.confirmInApp === true
         }
 
         const startedAt = Date.now()
@@ -302,8 +397,124 @@ export class AppBridgeService {
         return entry && entry.namespace === namespace ? entry.endpointIds : []
     }
 
-    private availableTools(endpoint: Endpoint) {
-        return getAppBridgeCatalog(endpoint.app).filter((tool) => endpoint.tools.has(tool.name))
+    /**
+     * Built-in apps: hub catalog ∩ what the plugin implements.
+     * mcp: only tool versions an admin approved, matched by exact fingerprint, so a changed
+     * description from the workstation is never shown to an agent until reviewed again.
+     */
+    private availableTools(endpoint: Endpoint): AppBridgeToolDefinition[] {
+        if (endpoint.app !== 'mcp') {
+            return [...endpoint.catalogTools.values()].filter((tool) => endpoint.tools.has(tool.name))
+        }
+        const serverId = endpoint.mcpServer?.id
+        if (!serverId) return []
+        const tools: AppBridgeToolDefinition[] = []
+        for (const { tool, fingerprint } of endpoint.mcpTools.values()) {
+            const review = this.store.getMcpReview(serverId, tool.name, fingerprint)
+            if (review?.status !== 'approved' || !review.tier) continue
+            tools.push({
+                name: tool.name,
+                title: tool.title ?? tool.name,
+                description: tool.description,
+                tier: review.tier,
+                confirmInApp: review.tier === 'script' ? true : review.confirmInApp,
+                inputSchema: tool.inputSchema
+            })
+        }
+        return tools
+    }
+
+    private ingestMcpTools(
+        namespace: string,
+        server: AppBridgeMcpServer | undefined,
+        tools: AppBridgeMcpTool[] | undefined
+    ): Endpoint['mcpTools'] {
+        const result: Endpoint['mcpTools'] = new Map()
+        if (!server || !tools) return result
+        for (const tool of tools) {
+            if (result.size >= APP_BRIDGE_MAX_MCP_TOOLS) break
+            const inputSchema = JSON.stringify(tool.inputSchema)
+            // Oversized or duplicate entries are dropped one by one: they can never be approved or called.
+            if (
+                inputSchema.length > APP_BRIDGE_MAX_MCP_SCHEMA_CHARS
+                || tool.name.length > APP_BRIDGE_MAX_MCP_TOOL_NAME
+                || (tool.title?.length ?? 0) > APP_BRIDGE_MAX_MCP_TITLE
+                || tool.description.length > APP_BRIDGE_MAX_MCP_DESCRIPTION
+                || result.has(tool.name)
+            ) continue
+            const fingerprint = mcpToolFingerprint(tool)
+            const stored = this.store.recordMcpTool({
+                serverId: server.id,
+                serverName: server.name,
+                serverVersion: server.version,
+                namespace,
+                toolName: tool.name,
+                fingerprint,
+                title: tool.title ?? null,
+                description: tool.description,
+                inputSchema
+            })
+            if (stored) result.set(tool.name, { tool, fingerprint })
+        }
+        return result
+    }
+
+    // ---------- third-party MCP review (admins) ----------
+
+    isMcpReviewer(namespace: string): boolean {
+        return this.mcpReviewers.has(namespace)
+    }
+
+    mcpReview(): AppBridgeMcpReviewResponse {
+        const servers = new Map<string, { names: Set<string>; tools: Map<string, AppBridgeMcpReviewResponse['servers'][number]['tools'][number]> }>()
+        for (const version of this.store.listMcpTools()) {
+            const server = servers.get(version.serverId) ?? { names: new Set<string>(), tools: new Map() }
+            servers.set(version.serverId, server)
+            for (const report of version.reports) server.names.add(report.serverName)
+            const tool = server.tools.get(version.toolName) ?? { name: version.toolName, versions: [] }
+            server.tools.set(version.toolName, tool)
+            tool.versions.push({
+                fingerprint: version.fingerprint,
+                ...(version.title ? { title: version.title } : {}),
+                description: version.description,
+                inputSchema: version.inputSchema,
+                status: version.review?.status ?? 'pending',
+                ...(version.review?.tier ? { tier: version.review.tier } : {}),
+                ...(version.review ? { confirmInApp: version.review.confirmInApp, reviewedAt: version.review.reviewedAt, reviewedBy: version.review.reviewedBy } : {}),
+                serverVersions: [...new Set(version.reports.map((report) => report.serverVersion))],
+                firstSeenAt: version.firstSeenAt,
+                lastSeenAt: version.lastSeenAt,
+                reportedBy: [...new Set(version.reports.map((report) => report.namespace))]
+            })
+        }
+        return {
+            servers: [...servers.entries()].map(([id, server]) => ({
+                id,
+                names: [...server.names],
+                tools: [...server.tools.values()].map((tool) => ({
+                    ...tool,
+                    versions: tool.versions.sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+                }))
+            }))
+        }
+    }
+
+    decideMcpTool(reviewer: string, decision: AppBridgeMcpReviewDecision): boolean {
+        if (!this.store.hasMcpTool(decision.serverId, decision.toolName, decision.fingerprint)) {
+            return false
+        }
+        if (decision.decision === 'reset') {
+            this.store.clearMcpReview(decision.serverId, decision.toolName, decision.fingerprint)
+            return true
+        }
+        this.store.setMcpReview(decision.serverId, decision.toolName, decision.fingerprint, {
+            status: decision.decision === 'approve' ? 'approved' : 'rejected',
+            tier: decision.decision === 'approve' ? decision.tier : null,
+            confirmInApp: decision.decision === 'approve' ? decision.confirmInApp : false,
+            reviewedAt: Date.now(),
+            reviewedBy: reviewer
+        })
+        return true
     }
 
     private summarize(endpoint: Endpoint): AppBridgeEndpointSummary {
@@ -317,7 +528,8 @@ export class AppBridgeService {
             document: endpoint.document,
             paused: endpoint.paused,
             toolCount: this.availableTools(endpoint).length,
-            connectedAt: endpoint.connectedAt
+            connectedAt: endpoint.connectedAt,
+            ...(endpoint.mcpServer ? { mcpServer: endpoint.mcpServer } : {})
         }
     }
 
@@ -356,7 +568,7 @@ export class AppBridgeService {
             return { endpoint, adopt: false }
         }
         if (online.length === 0) {
-            return { error: failure('no_endpoint', 'No desktop app is connected for this account. Ask the user to open Rhino or Revit with the HAPI Bridge plugin connected.') }
+            return { error: failure('no_endpoint', 'No desktop app is connected for this account. Ask the user to open Rhino or Revit with the AIR Bridge plugin connected.') }
         }
         if (online.length > 1) {
             return { error: failure('ambiguous_endpoint', 'Several app windows are connected. Pass "endpoint" to choose one.', { candidates }) }

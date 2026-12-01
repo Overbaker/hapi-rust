@@ -52,6 +52,8 @@ import type {
 } from '@/types/api'
 import type {
     AppBridgeApp,
+    AppBridgeMcpReviewDecision,
+    AppBridgeMcpReviewResponse,
     AppBridgeOverview,
     AppBridgeSessionTargetsResponse
 } from '@hapi/protocol/appBridge'
@@ -1347,10 +1349,26 @@ export class ApiClient {
         await this.request(`/api/app-bridges/${encodeURIComponent(tokenId)}`, { method: 'DELETE' })
     }
 
-    async updateAppBridgeSettings(app: AppBridgeApp, writeEnabled: boolean): Promise<AppBridgeOverview> {
+    /** Send only the switch that changed; the hub requires at least one. */
+    async updateAppBridgeSettings(
+        app: AppBridgeApp,
+        patch: { writeEnabled?: boolean; scriptEnabled?: boolean }
+    ): Promise<AppBridgeOverview> {
         return await this.request<AppBridgeOverview>('/api/app-bridges/settings', {
             method: 'PUT',
-            body: JSON.stringify({ app, writeEnabled })
+            body: JSON.stringify({ app, ...patch })
+        })
+    }
+
+    /** Hub admins only (403 otherwise): every third-party MCP tool version seen by any workstation. */
+    async getAppBridgeMcpReview(): Promise<AppBridgeMcpReviewResponse> {
+        return await this.request<AppBridgeMcpReviewResponse>('/api/app-bridges/mcp-review')
+    }
+
+    async decideAppBridgeMcpTool(decision: AppBridgeMcpReviewDecision): Promise<AppBridgeMcpReviewResponse> {
+        return await this.request<AppBridgeMcpReviewResponse>('/api/app-bridges/mcp-review', {
+            method: 'POST',
+            body: JSON.stringify(decision)
         })
     }
 

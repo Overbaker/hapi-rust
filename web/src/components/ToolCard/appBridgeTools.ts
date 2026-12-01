@@ -37,12 +37,18 @@ function isAppBridgeApp(value: unknown): value is AppBridgeApp {
 
 type EndpointLike = { app: AppBridgeApp; documentName: string | null }
 
+function readTrimmedString(value: unknown, key: string): string {
+    const field = isObject(value) ? value[key] : undefined
+    return typeof field === 'string' ? field.trim() : ''
+}
+
 function readEndpoint(value: unknown): EndpointLike | null {
     if (!isObject(value) || !isAppBridgeApp(value.app)) return null
-    const document = isObject(value.document) && typeof value.document.name === 'string'
-        ? value.document.name.trim()
-        : ''
-    return { app: value.app, documentName: document || null }
+    // Third-party MCP servers have no document; name the server instead.
+    const subject = value.app === 'mcp'
+        ? readTrimmedString(value.mcpServer, 'name') || readTrimmedString(value.mcpServer, 'id')
+        : readTrimmedString(value.document, 'name')
+    return { app: value.app, documentName: subject || null }
 }
 
 /**

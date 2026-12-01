@@ -30,16 +30,20 @@ describe('app bridge tool formatting', () => {
     it('lists tools in a stable key order and flags disabled write tools', () => {
         const out = formatAppTools({
             endpoint,
+            guidance: 'Model in metres.',
             tools: [
                 { name: 'a', title: 'A', description: 'd', tier: 'read', enabled: true, inputSchema: { type: 'object' } },
-                { name: 'b', title: 'B', description: 'e', tier: 'write', enabled: false, inputSchema: { type: 'object' } }
+                { name: 'b', title: 'B', description: 'e', tier: 'write', enabled: false, inputSchema: { type: 'object' } },
+                { name: 'c', title: 'C', description: 'f', tier: 'script', enabled: false, confirmInApp: true, inputSchema: { type: 'object' } }
             ]
         })
         expect(out).toBe(
-            `{"endpoint":${JSON.stringify(LINE)},"tools":[`
+            `{"endpoint":${JSON.stringify(LINE)},"guidance":"Model in metres.","tools":[`
             + '{"name":"a","tier":"read","description":"d","inputSchema":{"type":"object"}},'
-            + '{"name":"b","tier":"write","disabled":"write tools are turned off by the user for this app","description":"e","inputSchema":{"type":"object"}}]}'
+            + '{"name":"b","tier":"write","disabled":"write tools are turned off by the user for this app","description":"e","inputSchema":{"type":"object"}},'
+            + '{"name":"c","tier":"script","disabled":"scripts are turned off by the user for this app","confirm":"the user confirms every call of this tool in the app","description":"f","inputSchema":{"type":"object"}}]}'
         )
+        expect(formatAppTools({ endpoint, guidance: '', tools: [] })).toBe(`{"endpoint":${JSON.stringify(LINE)},"tools":[]}`)
     })
 
     it('formats call failures with candidates and passes images through', () => {

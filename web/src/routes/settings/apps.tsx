@@ -1,24 +1,25 @@
 import { useState, type FormEvent } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import {
     APP_BRIDGE_APPS,
     APP_BRIDGE_APP_LABELS,
     type AppBridgeApp,
+    type AppBridgeEndpointSummary,
     type AppBridgeOverview,
     type AppBridgeTokenSummary
 } from '@hapi/protocol/appBridge'
 import { ApiError, type AppBridgePairResult } from '@/api/client'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { SettingsPageContent, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
+import { ChevronRightIcon, SettingsPageContent, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { useAppContext } from '@/lib/app-context'
+import { countPendingMcpVersions } from '@/lib/appBridgeMcpReview'
 import { formatAppEndpointLabel } from '@/lib/appBridgeTargets'
 import { queryKeys } from '@/lib/query-keys'
 import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
+import { useAppBridgeMcpReviewQuery, useAppBridgeOverviewQuery } from './appBridgeQueries'
 
-// No SSE event exists for bridge changes; react-query pauses the interval
-// while the tab is hidden and refetches on focus.
-const POLL_MS = 5_000
 const CODE_LENGTH = 6
 const LABEL_MAX_LENGTH = 80
 
@@ -104,7 +105,7 @@ function PairForm() {
                     <div className="font-medium">{t('settings.apps.pair.nextStepTitle')}</div>
                     <div className="mt-0.5 text-xs leading-snug text-[var(--app-hint)]">
                         {t('settings.apps.pair.nextStep', {
-                            app: APP_BRIDGE_APP_LABELS[paired.app] ?? paired.app,
+                            app: paired.app === 'mcp' ? t('settings.apps.mcp.proxyName') : APP_BRIDGE_APP_LABELS[paired.app] ?? paired.app,
                             machine: paired.machineName || t('settings.apps.pair.thisComputer'),
                         })}
                     </div>
@@ -148,24 +149,53 @@ function TokenRow(props: { token: AppBridgeTokenSummary; onRevoke: () => void })
     )
 }
 
+function endpointDetail(endpoint: AppBridgeEndpointSummary): string {
+    const server = endpoint.mcpServer
+        ? [endpoint.mcpServer.id, endpoint.mcpServer.version].filter(Boolean).join(' ')
+        : ''
+    return [server, endpoint.machineName, endpoint.label]
+        .filter((part, index, parts) => part && parts.indexOf(part) === index)
+        .join(' · ')
+}
+
+/** Hub admins only: entry to the third-party MCP tool review with the number of versions waiting. */
+function McpReviewLink() {
+    const { t } = useTranslation()
+    const navigate = useNavigate()
+    const review = useAppBridgeMcpReviewQuery(true)
+    const pending = countPendingMcpVersions(review.data)
+    return (
+        <SettingsSection>
+            <button
+                type="button"
+                onClick={() => navigate({ to: '/settings/apps/mcp-review' })}
+                className="flex min-h-12 w-full items-center gap-3 px-3 py-3 text-left transition-colors hover:bg-[var(--app-subtle-bg)]"
+            >
+                <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-[var(--app-fg)]">{t('settings.apps.mcp.title')}</span>
+                    <span className="mt-0.5 block text-xs text-[var(--app-hint)]">{t('settings.apps.mcp.linkHint')}</span>
+                </span>
+                {pending > 0 ? (
+                    <span
+                        data-testid="mcp-pending-badge"
+                        className="shrink-0 rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-semibold leading-none text-white"
+                    >
+                        {t('settings.apps.mcp.pendingCount', { n: pending })}
+                    </span>
+                ) : null}
+                <ChevronRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)]" />
+            </button>
+        </SettingsSection>
+    )
+}
+
 export default function SettingsAppsPage() {
     const { api } = useAppContext()
     const { t } = useTranslation()
     const queryClient = useQueryClient()
     const [revoking, setRevoking] = useState<AppBridgeTokenSummary | null>(null)
 
-    const query = useQuery({
-        queryKey: queryKeys.appBridges,
-        queryFn: async () => {
-            if (!api) throw new Error('API unavailable')
-            return await api.getAppBridgeOverview()
-        },
-        enabled: Boolean(api),
-        staleTime: 0,
-        retry: false,
-        refetchInterval: POLL_MS,
-        refetchOnWindowFocus: true,
-    })
+    const query = useAppBridgeOverviewQuery()
 
     const revokeMutation = useMutation({
         mutationFn: async (tokenId: string) => {
@@ -176,9 +206,10 @@ export default function SettingsAppsPage() {
     })
 
     const settingsMutation = useMutation({
-        mutationFn: async (input: { app: AppBridgeApp; writeEnabled: boolean }) => {
+        mutationFn: async (input: { app: AppBridgeApp; writeEnabled?: boolean; scriptEnabled?: boolean }) => {
             if (!api) throw new Error('API unavailable')
-            return await api.updateAppBridgeSettings(input.app, input.writeEnabled)
+            const { app, ...patch } = input
+            return await api.updateAppBridgeSettings(app, patch)
         },
         onSuccess: (overview) => {
             queryClient.setQueryData<AppBridgeOverview>(queryKeys.appBridges, overview)
@@ -189,6 +220,8 @@ export default function SettingsAppsPage() {
 
     return (
         <SettingsPageContent description={t('settings.apps.description')}>
+            {overview?.isMcpReviewer ? <McpReviewLink /> : null}
+
             <SettingsSection title={t('settings.apps.pair.title')} description={t('settings.apps.pair.description')}>
                 <PairForm />
             </SettingsSection>
@@ -219,7 +252,7 @@ export default function SettingsAppsPage() {
                                         {formatAppEndpointLabel(endpoint, t('appBridge.noDocument'))}
                                     </div>
                                     <div className="mt-0.5 truncate text-xs leading-snug text-[var(--app-hint)]">
-                                        {[endpoint.machineName, endpoint.label].filter((part, index, parts) => part && parts.indexOf(part) === index).join(' · ')}
+                                        {endpointDetail(endpoint)}
                                     </div>
                                 </div>
                                 {endpoint.paused ? (
@@ -242,7 +275,23 @@ export default function SettingsAppsPage() {
                                 onChange={(writeEnabled) => settingsMutation.mutate({ app, writeEnabled })}
                             />
                         ))}
-                        {settingsMutation.isError ? (
+                        {settingsMutation.isError && settingsMutation.variables?.writeEnabled !== undefined ? (
+                            <div role="alert" className="px-3 py-2 text-xs text-red-600 dark:text-red-400">{t('settings.apps.write.error')}</div>
+                        ) : null}
+                    </SettingsSection>
+
+                    <SettingsSection title={t('settings.apps.script.title')} description={t('settings.apps.script.description')}>
+                        {APP_BRIDGE_APPS.map((app) => (
+                            <SettingsSwitch
+                                key={app}
+                                label={t('settings.apps.script.toggle', { app: APP_BRIDGE_APP_LABELS[app] })}
+                                description={t('settings.apps.script.warning')}
+                                checked={overview.settings[app]?.scriptEnabled ?? false}
+                                disabled={settingsMutation.isPending}
+                                onChange={(scriptEnabled) => settingsMutation.mutate({ app, scriptEnabled })}
+                            />
+                        ))}
+                        {settingsMutation.isError && settingsMutation.variables?.scriptEnabled !== undefined ? (
                             <div role="alert" className="px-3 py-2 text-xs text-red-600 dark:text-red-400">{t('settings.apps.write.error')}</div>
                         ) : null}
                     </SettingsSection>

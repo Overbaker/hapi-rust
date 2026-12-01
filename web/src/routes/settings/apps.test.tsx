@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AppBridgeOverview } from '@hapi/protocol/appBridge'
+import type { AppBridgeMcpReviewResponse, AppBridgeOverview } from '@hapi/protocol/appBridge'
 import { ApiError } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import SettingsAppsPage from './apps'
@@ -11,10 +11,16 @@ const api = {
     pairAppBridge: vi.fn(),
     revokeAppBridge: vi.fn(),
     updateAppBridgeSettings: vi.fn(),
+    getAppBridgeMcpReview: vi.fn(),
 }
 
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({ api }),
+}))
+
+const navigate = vi.fn()
+vi.mock('@tanstack/react-router', () => ({
+    useNavigate: () => navigate,
 }))
 
 function overview(overrides: Partial<AppBridgeOverview> = {}): AppBridgeOverview {
@@ -45,8 +51,22 @@ function overview(overrides: Partial<AppBridgeOverview> = {}): AppBridgeOverview
                 toolCount: 8,
                 connectedAt: 2,
             },
+            {
+                id: 'ep-3',
+                app: 'mcp',
+                appVersion: '0.2.0',
+                pluginVersion: '0.2.0',
+                machineName: 'WS-042',
+                label: 'Office desktop',
+                document: null,
+                paused: false,
+                toolCount: 4,
+                connectedAt: 3,
+                mcpServer: { id: 'rhinomcp', name: 'RhinoMCP', version: '0.3.1' },
+            },
         ],
-        settings: { rhino: { writeEnabled: true }, revit: { writeEnabled: false } },
+        settings: { rhino: { writeEnabled: true, scriptEnabled: false }, revit: { writeEnabled: false, scriptEnabled: false }, mcp: { writeEnabled: true, scriptEnabled: false } },
+        isMcpReviewer: false,
         ...overrides,
     }
 }
@@ -92,6 +112,52 @@ describe('SettingsAppsPage', () => {
         expect(screen.getByText(/reach the whole team/)).toBeInTheDocument()
     })
 
+    it('shows a third-party MCP server by name and its write toggle', async () => {
+        renderPage()
+
+        const row = (await screen.findByText('MCP · RhinoMCP')).closest('[data-testid="app-bridge-endpoint"]') as HTMLElement
+        expect(row).not.toBeNull()
+        expect(within(row).getByText('rhinomcp 0.3.1 · WS-042 · Office desktop')).toBeInTheDocument()
+        expect(row).not.toHaveTextContent('undefined')
+        expect(row).not.toHaveTextContent('No document')
+
+        expect(screen.getByRole('checkbox', { name: 'Allow write tools in MCP' })).toBeChecked()
+        expect(screen.getByText(/every approved third-party MCP tool marked “write”/)).toBeInTheDocument()
+    })
+
+    it('hides the MCP tool review from users who are not hub admins', async () => {
+        renderPage()
+        await screen.findByText('Rhino · tower.3dm')
+
+        expect(screen.queryByText('Third-party MCP tools')).not.toBeInTheDocument()
+        expect(api.getAppBridgeMcpReview).not.toHaveBeenCalled()
+    })
+
+    it('shows reviewers a link to the MCP tool review with the pending count', async () => {
+        api.getAppBridgeOverview.mockResolvedValue(overview({ isMcpReviewer: true }))
+        const version = (fingerprint: string, status: 'pending' | 'approved' | 'rejected') => ({
+            fingerprint, description: '', inputSchema: {}, status, serverVersions: [], firstSeenAt: 1, lastSeenAt: 1, reportedBy: [],
+        })
+        const review: AppBridgeMcpReviewResponse = {
+            servers: [{
+                id: 'rhinomcp',
+                names: ['RhinoMCP'],
+                tools: [
+                    { name: 'get_document_info', versions: [version('a'.repeat(64), 'pending'), version('b'.repeat(64), 'approved')] },
+                    { name: 'create_box', versions: [version('c'.repeat(64), 'pending')] },
+                    { name: 'execute_python', versions: [version('d'.repeat(64), 'rejected')] },
+                ],
+            }],
+        }
+        api.getAppBridgeMcpReview.mockResolvedValue(review)
+        renderPage()
+
+        const link = await screen.findByRole('button', { name: /Third-party MCP tools/ })
+        expect(await within(link).findByTestId('mcp-pending-badge')).toHaveTextContent('2 pending')
+        fireEvent.click(link)
+        expect(navigate).toHaveBeenCalledWith({ to: '/settings/apps/mcp-review' })
+    })
+
     it('pairs with a 6-digit code and tells the user to confirm in the plugin panel', async () => {
         api.pairAppBridge.mockResolvedValue({ ok: true, app: 'rhino', machineName: 'WS-042' })
         renderPage()
@@ -109,7 +175,7 @@ describe('SettingsAppsPage', () => {
 
         await waitFor(() => expect(api.pairAppBridge).toHaveBeenCalledWith('123456', 'Studio PC'))
         const status = await screen.findByRole('status')
-        expect(status).toHaveTextContent('Go back to Rhino on WS-042 and click Confirm in the HAPI Bridge panel')
+        expect(status).toHaveTextContent('Go back to Rhino on WS-042 and click Confirm in the AIR Bridge panel')
         expect(screen.getByLabelText('Pairing code')).toHaveValue('')
         // The overview is refetched so the workstation shows up once confirmed.
         await waitFor(() => expect(api.getAppBridgeOverview.mock.calls.length).toBeGreaterThan(1))
@@ -177,16 +243,39 @@ describe('SettingsAppsPage', () => {
 
     it('toggles write tools per app and shows the overview the hub returns', async () => {
         api.updateAppBridgeSettings.mockResolvedValue(overview({
-            settings: { rhino: { writeEnabled: true }, revit: { writeEnabled: true } },
+            settings: { rhino: { writeEnabled: true, scriptEnabled: false }, revit: { writeEnabled: true, scriptEnabled: false }, mcp: { writeEnabled: true, scriptEnabled: false } },
         }))
         renderPage()
 
         const revit = await screen.findByRole('checkbox', { name: 'Allow write tools in Revit' })
         fireEvent.click(revit)
 
-        await waitFor(() => expect(api.updateAppBridgeSettings).toHaveBeenCalledWith('revit', true))
+        await waitFor(() => expect(api.updateAppBridgeSettings).toHaveBeenCalledWith('revit', { writeEnabled: true }))
         await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Allow write tools in Revit' })).toBeChecked())
         expect(api.updateAppBridgeSettings).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps scripts off by default and turns them on per app with a warning', async () => {
+        api.updateAppBridgeSettings.mockResolvedValue(overview({
+            settings: {
+                rhino: { writeEnabled: true, scriptEnabled: true },
+                revit: { writeEnabled: false, scriptEnabled: false },
+                mcp: { writeEnabled: true, scriptEnabled: false },
+            },
+        }))
+        renderPage()
+
+        const rhino = await screen.findByRole('checkbox', { name: 'Allow scripts in Rhino' })
+        expect(rhino).not.toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Allow scripts in Revit' })).not.toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Allow scripts in MCP' })).not.toBeChecked()
+        expect(screen.getAllByText(/every run is shown in the app and must be confirmed there/)).toHaveLength(3)
+
+        fireEvent.click(rhino)
+        await waitFor(() => expect(api.updateAppBridgeSettings).toHaveBeenCalledWith('rhino', { scriptEnabled: true }))
+        await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Allow scripts in Rhino' })).toBeChecked())
+        // Write switches are untouched by a script change.
+        expect(screen.getByRole('checkbox', { name: 'Allow write tools in Revit' })).not.toBeChecked()
     })
 
     it('reports a load failure instead of an empty page', async () => {

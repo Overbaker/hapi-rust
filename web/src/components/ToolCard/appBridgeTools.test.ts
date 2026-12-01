@@ -44,6 +44,13 @@ describe('getAppBridgeEndpointLabel', () => {
         expect(getAppBridgeEndpointLabel({}, { endpoint: { app: 'revit', document: null } })).toBe('Revit')
     })
 
+    it('names the third-party MCP server instead of a document', () => {
+        const mcp = { app: 'mcp', document: null, mcpServer: { id: 'rhinomcp', name: 'RhinoMCP', version: '0.3.1' } }
+        expect(getAppBridgeEndpointLabel({}, { endpoint: mcp })).toBe('MCP · RhinoMCP')
+        expect(getAppBridgeEndpointLabel({}, { endpoint: { ...mcp, mcpServer: { ...mcp.mcpServer, name: ' ' } } })).toBe('MCP · rhinomcp')
+        expect(getAppBridgeEndpointLabel({}, { endpoint: { app: 'mcp', document: null } })).toBe('MCP')
+    })
+
     it('falls back to the requested endpoint id', () => {
         expect(getAppBridgeEndpointLabel({ endpoint: 'ep-1' }, null)).toBe('ep-1')
         expect(getAppBridgeEndpointLabel({ endpoint: 'ep-1' }, [{ type: 'text', text: 'Created 1 object' }])).toBe('ep-1')
