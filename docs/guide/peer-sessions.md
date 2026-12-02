@@ -78,7 +78,7 @@ Reply forwarding has no `hapi ping-peer` / `hapi spawn-peer` flag. Through MCP i
 | `message` | message argument or `--message-file` | Required. |
 | `name` | `--name` | Session title. Optional for MCP, required for the shell command. |
 | `machine` | `--machine` | Runner UUID or hostname. Defaults to this machine. |
-| `agent` | `--agent` | Agent to run. Defaults to the hub's peer spawn default, otherwise Claude. |
+| `agent` | `--agent` | Agent to run. Defaults to the hub's peer spawn default, otherwise Codex. |
 | `model`, `effort` | `--model`, `--effort` | Overrides for the resolved agent. |
 | `sessionType` | `--session-type` | `simple` (default) uses the directory as is; `worktree` creates a new git worktree from it, so the directory must be a git repository. |
 | `permissionMode` | `--permission-mode` | Defaults to the hub's peer spawn default (stock: yolo, mapped to each agent's auto-approve equivalent). Agents are told not to copy their own mode, only to tighten it or use one you name. |
@@ -90,7 +90,7 @@ When a session spawns a peer (MCP `spawn_peer`, or `hapi spawn-peer` with `HAPI_
 
 ### Spawn defaults
 
-**Settings → General → Agents** in the web app sets hub-wide defaults used by both New Session and peer spawns when the caller omits them: default agent, default permission mode, and a default model per agent. Without settings, peers start as Claude with the `sonnet` model in yolo mode. These settings are web-only.
+**Settings → General → Agents** in the web app sets hub-wide defaults used by both New Session and peer spawns when the caller omits them: default agent, default permission mode, and a default model per agent. Without settings, peers start as Codex in yolo mode. These settings are web-only.
 
 ## Which agents get the tools
 

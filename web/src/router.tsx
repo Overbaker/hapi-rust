@@ -298,18 +298,11 @@ function SessionsPage() {
     // 5.5, other options at their defaults), then open the new session.
     const queryClient = useQueryClient()
     const handleQuickCreateInDirectory = useCallback(async (args: { machineId: string | null; directory: string; agent?: AgentFlavor }) => {
-        if (!api || !args.machineId) {
+        const { agent } = args
+        if (!api || !args.machineId || !agent) {
             handleNewSessionInDirectory(args)
             return
         }
-        const settings = await queryClient.fetchQuery({
-            queryKey: queryKeys.hubSettings,
-            queryFn: async () => api.getHubSettings(),
-            staleTime: 30_000,
-        })
-        // The row picks the agent (Codex by default, or a clicked agent icon);
-        // without one (Codex missing on that machine) use the hub default agent.
-        const agent = args.agent ?? settings.peerSpawnDefaults.agent
         const launchModes = getPermissionModesForFlavor(agent)
         const permissionMode = getAutoPermissionModeForFlavor(agent)
             ?? (launchModes.includes('default') ? 'default' : undefined)

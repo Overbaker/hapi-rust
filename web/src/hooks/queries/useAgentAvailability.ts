@@ -1,7 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
-import type { AgentAvailabilityEntry } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, type AgentAvailabilityEntry } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
+
+export function getCreatableAgentOptions(entries: readonly AgentAvailabilityEntry[]): AgentAvailabilityEntry[] {
+    const availabilityByAgent = new Map(entries.map((entry) => [entry.agent, entry]))
+    return CREATABLE_AGENT_FLAVORS.map((agent) => availabilityByAgent.get(agent) ?? {
+        agent,
+        available: false,
+        reason: 'not_found',
+    })
+}
 
 export function useAgentAvailability(args: {
     api: ApiClient | null

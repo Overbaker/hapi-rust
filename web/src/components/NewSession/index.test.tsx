@@ -136,7 +136,8 @@ vi.mock('@/hooks/useMachinePathsExists', async (importOriginal) => {
         }
     }
 })
-vi.mock('@/hooks/queries/useAgentAvailability', () => ({
+vi.mock('@/hooks/queries/useAgentAvailability', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/hooks/queries/useAgentAvailability')>(),
     // Mirror the real hook: no machineId → query disabled → empty agents, not loading.
     useAgentAvailability: (args: { machineId: string | null }) => ({
         agents: args.machineId ? mocks.availableAgents : [],
