@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
 import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, SessionSummary } from '@/types/api'
-import { CREATABLE_AGENT_FLAVORS, getAgentConfigDescriptor, getFlavorLabel, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
+import { getAgentConfigDescriptor, getFlavorLabel, getYoloToggleMigrationMode, usesNativePermissionSelect, usesSharedPermissionModeState, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
 import { usePlatform } from '@/hooks/usePlatform'
@@ -23,7 +23,7 @@ import { useCopilotModelsForCwd } from '@/hooks/queries/useCopilotModelsForCwd'
 import { useKimiModelsForCwd } from '@/hooks/queries/useKimiModelsForCwd'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { usePiModelsForMachine } from '@/hooks/queries/usePiModelsForMachine'
-import { useAgentAvailability } from '@/hooks/queries/useAgentAvailability'
+import { getCreatableAgentOptions, useAgentAvailability } from '@/hooks/queries/useAgentAvailability'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useDirectorySuggestions } from '@/hooks/useDirectorySuggestions'
 import { getProjectAgentFromSessions, getRecentProjects, type ProjectFolder } from './recentProjects'
@@ -558,15 +558,7 @@ export function NewSession(props: {
     const agentOptions = useMemo<AgentAvailabilityEntry[]>(() => {
         if (!machineId || agentAvailability.isLoading || agentAvailability.error) return []
 
-        const availabilityByAgent = new Map(
-            agentAvailability.agents.map((entry) => [entry.agent, entry])
-        )
-        return CREATABLE_AGENT_FLAVORS
-            .map((agentFlavor) => availabilityByAgent.get(agentFlavor) ?? {
-                agent: agentFlavor,
-                available: false,
-                reason: 'not_found' as const,
-            })
+        return getCreatableAgentOptions(agentAvailability.agents)
     }, [agentAvailability.agents, agentAvailability.error, agentAvailability.isLoading, machineId])
     const availableAgents = useMemo(
         () => agentOptions

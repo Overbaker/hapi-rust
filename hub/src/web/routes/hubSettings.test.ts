@@ -3,7 +3,6 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
-import { STOCK_PEER_SPAWN_DEFAULTS } from '@hapi/protocol/peerSpawnDefaults'
 import type { WebAppEnv } from '../middleware/auth'
 import { createHubSettingsRoutes } from './hubSettings'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
@@ -12,8 +11,9 @@ import { writeSessionSummaryInChatEnabled } from '../../config/sessionSummaryInC
 
 const directories: string[] = []
 const stockPeerSpawnDefaults = {
-    ...STOCK_PEER_SPAWN_DEFAULTS,
-    permissionMode: 'bypassPermissions' as const
+    agent: 'codex',
+    permissionMode: 'yolo',
+    models: { claude: 'sonnet' }
 }
 
 afterEach(async () => {

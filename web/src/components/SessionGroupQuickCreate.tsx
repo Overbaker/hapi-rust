@@ -1,12 +1,8 @@
-import { useQuery } from '@tanstack/react-query'
-import { CREATABLE_AGENT_FLAVORS, getFlavorLabel, type AgentFlavor, type AgentQuotasResponse } from '@hapi/protocol'
+import { getFlavorLabel, type AgentFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
-import { queryKeys } from '@/lib/query-keys'
+import { getCreatableAgentOptions, useAgentAvailability } from '@/hooks/queries/useAgentAvailability'
 import { useTranslation } from '@/lib/use-translation'
-
-/** Preferred agent when the row itself (not an agent icon) is clicked. */
-export const QUICK_CREATE_DEFAULT_AGENT: AgentFlavor = 'codex'
 
 /**
  * Model requested for a one-click session, per agent (everything else default).
@@ -14,18 +10,6 @@ export const QUICK_CREATE_DEFAULT_AGENT: AgentFlavor = 'codex'
  */
 export const QUICK_CREATE_MODEL_BY_AGENT: Partial<Record<AgentFlavor, string>> = {
     claude: 'opus',
-}
-
-/**
- * Agents the machine reports as signed in: the runner's account probe says
- * `ok` (logged in) or `custom_provider` (API key / gateway). Only Codex, Claude
- * and Antigravity have a login probe, so other agents are never offered here.
- */
-export function selectSignedInAgents(response: AgentQuotasResponse | undefined): AgentFlavor[] {
-    return (response?.accounts ?? [])
-        .filter((account) => account.available && (account.status === 'ok' || account.status === 'custom_provider'))
-        .map((account) => account.agent)
-        .filter((agent): agent is AgentFlavor => (CREATABLE_AGENT_FLAVORS as readonly string[]).includes(agent))
 }
 
 function PlusIcon(props: { className?: string }) {
@@ -39,9 +23,8 @@ function PlusIcon(props: { className?: string }) {
 
 /**
  * First row of a folder group in the session list: a dashed box that creates a
- * session in that folder right away with default settings. Icons appear only
- * for agents signed in on that machine; clicking one creates with that agent.
- * The rest of the box uses Codex when signed in, else the first signed-in agent.
+ * session with an agent available on that machine. The main button prefers
+ * Codex, then the first available agent. With no available agent, it opens the form.
  */
 export function SessionGroupQuickCreate(props: {
     api: ApiClient | null
@@ -54,23 +37,13 @@ export function SessionGroupQuickCreate(props: {
     onCreate: (agent: AgentFlavor | undefined) => void
 }) {
     const { t } = useTranslation()
-    // Same cache as the composer's quota readout; the runner caches the probe too.
-    const quotas = useQuery({
-        queryKey: queryKeys.machineAgentQuotas(props.machineId ?? 'unknown'),
-        queryFn: async () => {
-            if (!props.api || !props.machineId) throw new Error('Machine unavailable')
-            return await props.api.getMachineAgentQuotas(props.machineId)
-        },
-        enabled: Boolean(props.api && props.machineId),
-        staleTime: 60_000,
-        retry: false,
-    })
-    const agents = selectSignedInAgents(quotas.data)
-    // The box uses Codex when it is signed in, else the first signed-in agent;
-    // with no login information (loading / older runner) the hub default agent.
-    const boxAgent: AgentFlavor | undefined = agents.includes(QUICK_CREATE_DEFAULT_AGENT)
-        ? QUICK_CREATE_DEFAULT_AGENT
-        : agents[0]
+    const availability = useAgentAvailability({ api: props.api, machineId: props.machineId })
+    const agents = props.machineId && !availability.isLoading && !availability.error
+        ? getCreatableAgentOptions(availability.agents)
+            .filter((entry) => entry.available)
+            .map((entry) => entry.agent)
+        : []
+    const boxAgent = agents.includes('codex') ? 'codex' : agents[0]
     const busy = props.busyAgent !== null
     const inert = busy || props.disabled
 
@@ -97,7 +70,7 @@ export function SessionGroupQuickCreate(props: {
                     <span className="truncate">{busy ? t('sessions.group.quickCreating') : t('sessions.group.quickCreate')}</span>
                 </button>
                 {agents.length > 0 ? (
-                    <div className="flex shrink-0 items-center gap-0.5 pr-1.5" role="group" aria-label={t('sessions.group.quickCreateAgents')}>
+                    <div className="flex max-w-[65%] flex-wrap items-center justify-end gap-0.5 pr-1.5" role="group" aria-label={t('sessions.group.quickCreateAgents')}>
                         {agents.map((agent) => (
                             <button
                                 key={agent}

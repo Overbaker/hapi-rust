@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import {
     PeerSpawnDefaultsSchema,
-    STOCK_PEER_SPAWN_DEFAULTS,
     mergePeerSpawnDefaults,
     resolvePeerSpawnConfig,
     resolvePermissionModeForFlavor
@@ -40,12 +39,14 @@ describe('resolvePermissionModeForFlavor', () => {
 describe('mergePeerSpawnDefaults', () => {
     it('returns stock when hub settings are unset', () => {
         expect(mergePeerSpawnDefaults(null)).toEqual({
-            ...STOCK_PEER_SPAWN_DEFAULTS,
-            permissionMode: 'bypassPermissions'
+            agent: 'codex',
+            permissionMode: 'yolo',
+            models: { claude: 'sonnet' }
         })
         expect(mergePeerSpawnDefaults(undefined)).toEqual({
-            ...STOCK_PEER_SPAWN_DEFAULTS,
-            permissionMode: 'bypassPermissions'
+            agent: 'codex',
+            permissionMode: 'yolo',
+            models: { claude: 'sonnet' }
         })
     })
 
@@ -89,9 +90,8 @@ describe('resolvePeerSpawnConfig', () => {
 
     it('uses stock defaults when hub settings are unavailable', () => {
         expect(resolvePeerSpawnConfig({})).toEqual({
-            agent: 'claude',
-            permissionMode: 'bypassPermissions',
-            model: 'sonnet'
+            agent: 'codex',
+            permissionMode: 'yolo'
         })
     })
 
@@ -108,7 +108,7 @@ describe('resolvePeerSpawnConfig', () => {
     it('preserves auto-approval when hub returns resolved Claude bypassPermissions and agent overrides to codex', () => {
         expect(resolvePeerSpawnConfig(
             { agent: 'codex' },
-            mergePeerSpawnDefaults(null)
+            mergePeerSpawnDefaults({ agent: 'claude' })
         )).toEqual({
             agent: 'codex',
             permissionMode: 'yolo'
@@ -117,9 +117,8 @@ describe('resolvePeerSpawnConfig', () => {
 
     it('forwards explicit effort', () => {
         expect(resolvePeerSpawnConfig({ effort: 'high' })).toEqual({
-            agent: 'claude',
-            permissionMode: 'bypassPermissions',
-            model: 'sonnet',
+            agent: 'codex',
+            permissionMode: 'yolo',
             effort: 'high'
         })
     })
