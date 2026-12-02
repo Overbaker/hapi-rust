@@ -5,6 +5,9 @@ import {
     APP_BRIDGE_DEFAULT_SCRIPT_ENABLED,
     APP_BRIDGE_DEFAULT_WRITE_ENABLED,
     APP_BRIDGE_PRODUCT_NAME,
+    appBridgeUpdateComponent,
+    compareAppBridgeVersions,
+    type AppBridgeSignedUpdates,
     AppBridgeCallResultSchema,
     APP_BRIDGE_MAX_MCP_DESCRIPTION,
     APP_BRIDGE_MAX_MCP_SCHEMA_CHARS,
@@ -33,6 +36,7 @@ import {
     type AppBridgeToolsResponse
 } from '@hapi/protocol/appBridge'
 import { CatalogVerifier } from './catalog'
+import type { UpdateManifestSource } from './updates'
 import type { PortalReviewerSync } from './reviewers'
 import { AppBridgePairings } from './pairing'
 import { AppBridgeStore, type StoredBridgeToken } from './store'
@@ -112,11 +116,17 @@ export type AppBridgeServiceOptions = {
     mcpReviewers?: string[]
     /** Reviewers managed in AIRPortal and pulled by the hub (see PortalReviewerSync). */
     portalReviewers?: PortalReviewerSync
+    /** Signed plug-in update manifest (see UpdateManifestSource). */
+    updates?: UpdateManifestSource
     /** Public keys that may sign plugin tool catalogs (see parseCatalogKeys). */
     catalogKeys?: Map<string, import('node:crypto').KeyObject>
 }
 
-export class BridgeRegistrationError extends Error {}
+export class BridgeRegistrationError extends Error {
+    constructor(message: string, readonly code?: 'update_required') {
+        super(message)
+    }
+}
 
 function failure(
     code: AppBridgeErrorCode,
@@ -143,6 +153,7 @@ export class AppBridgeService {
     private readonly mcpReviewers: Set<string>
     private readonly portalReviewers: PortalReviewerSync | null
     private readonly catalogs: CatalogVerifier
+    private readonly updates: UpdateManifestSource | null
 
     constructor(readonly store: AppBridgeStore, options: AppBridgeServiceOptions = {}) {
         this.pairings = new AppBridgePairings(store)
@@ -151,6 +162,8 @@ export class AppBridgeService {
         // Without any configuration only the hub owner's `default` namespace may review.
         this.mcpReviewers = new Set(reviewers.length > 0 || this.portalReviewers ? reviewers : [DEFAULT_NAMESPACE])
         this.catalogs = new CatalogVerifier(options.catalogKeys ?? new Map())
+        this.updates = options.updates ?? null
+        this.updates?.refresh()
     }
 
     // ---------- plugin side ----------
@@ -161,6 +174,14 @@ export class AppBridgeService {
 
     /** Throws BridgeRegistrationError when a first-party catalog does not verify. */
     register(token: StoredBridgeToken, transport: BridgeTransport, info: AppBridgeEndpointRegister): string {
+        const manifest = this.updates?.get()
+        const entry = manifest?.payload.apps[appBridgeUpdateComponent(info.app)]
+        if (entry && compareAppBridgeVersions(info.pluginVersion, entry.minimum) < 0) {
+            throw new BridgeRegistrationError(
+                `This ${APP_BRIDGE_PRODUCT_NAME} build (${info.pluginVersion}) is too old; version ${entry.minimum} or later is required. Update it from the panel.`,
+                'update_required'
+            )
+        }
         const catalogTools: Endpoint['catalogTools'] = new Map()
         let guidance = ''
         if (info.app !== 'mcp') {
@@ -218,6 +239,16 @@ export class AppBridgeService {
         if (this.endpoints.get(id)?.transport === transport) {
             this.endpoints.delete(id)
         }
+    }
+
+    /** The signed manifest to hand to plug-ins (they verify it themselves). */
+    signedUpdates(): AppBridgeSignedUpdates | undefined {
+        return this.updates?.get()?.signed
+    }
+
+    /** Re-reads the manifest file; true when plug-ins should be told about a new one. */
+    refreshUpdates(): boolean {
+        return this.updates?.refresh() ?? false
     }
 
     // ---------- web side ----------
