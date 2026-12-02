@@ -471,3 +471,80 @@ export const AppBridgeMcpServerSettingsUpdateSchema = z.object({
     carryOverApprovals: z.boolean()
 })
 export type AppBridgeMcpServerSettingsUpdate = z.infer<typeof AppBridgeMcpServerSettingsUpdateSchema>
+
+// ---------- Plug-in updates (signed manifest, verified by hub AND plug-in) ----------
+
+export const APP_BRIDGE_UPDATES_FORMAT = 'air-bridge-updates/1'
+
+/** Components that update themselves from the manifest. */
+export const APP_BRIDGE_UPDATE_COMPONENTS = ['rhino', 'revit', 'mcp-proxy'] as const
+export type AppBridgeUpdateComponent = typeof APP_BRIDGE_UPDATE_COMPONENTS[number]
+
+/** Plain dotted numeric versions, e.g. 0.4.1 (no tags: they would make ordering ambiguous). */
+export const AppBridgeVersionSchema = z.string().regex(/^\d{1,5}(\.\d{1,5}){1,3}$/)
+
+export const AppBridgeUpdatePackageSchema = z.object({
+    /** File name inside `source`; never a path. */
+    file: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    size: z.number().int().positive()
+})
+
+export const AppBridgeUpdateEntrySchema = z.object({
+    latest: AppBridgeVersionSchema,
+    /** Older builds are refused by the hub and must update before they can connect. */
+    minimum: AppBridgeVersionSchema,
+    package: AppBridgeUpdatePackageSchema,
+    notes: z.string().max(2000).default('')
+})
+export type AppBridgeUpdateEntry = z.infer<typeof AppBridgeUpdateEntrySchema>
+
+/**
+ * The JSON text inside `AppBridgeSignedUpdates.payload`, signed on the release host with the
+ * same Ed25519 key as the tool catalogs. `source` (a UNC folder such as \\server\share\AIRBridge)
+ * is part of the signed text so a hub cannot redirect plug-ins to another location.
+ */
+export const AppBridgeUpdatesPayloadSchema = z.object({
+    format: z.literal(APP_BRIDGE_UPDATES_FORMAT),
+    issuedAt: z.number().int(),
+    source: z.string().min(3).max(400),
+    apps: z.object({
+        rhino: AppBridgeUpdateEntrySchema.optional(),
+        revit: AppBridgeUpdateEntrySchema.optional(),
+        'mcp-proxy': AppBridgeUpdateEntrySchema.optional()
+    })
+})
+export type AppBridgeUpdatesPayload = z.infer<typeof AppBridgeUpdatesPayloadSchema>
+
+/** Same envelope as the signed catalog. */
+export const AppBridgeSignedUpdatesSchema = AppBridgeSignedCatalogSchema
+export type AppBridgeSignedUpdates = AppBridgeSignedCatalog
+
+/** Which component a registering endpoint is. */
+export function appBridgeUpdateComponent(app: AppBridgeApp): AppBridgeUpdateComponent {
+    return app === 'mcp' ? 'mcp-proxy' : app
+}
+
+/** Numeric comparison of dotted versions; missing parts count as 0. Unparsable parts count as 0. */
+export function compareAppBridgeVersions(a: string, b: string): number {
+    const pa = a.split(/[.+-]/).map((part) => Number.parseInt(part, 10) || 0)
+    const pb = b.split(/[.+-]/).map((part) => Number.parseInt(part, 10) || 0)
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+        if (diff !== 0) return diff < 0 ? -1 : 1
+    }
+    return 0
+}
+
+/**
+ * Ack of `endpoint:register`. `updates` is the current signed manifest (if the hub has one);
+ * plug-ins verify it themselves. `code: 'update_required'` means this build is below `minimum`.
+ * The hub also emits `bridge:updates` with the signed manifest when it changes.
+ */
+export type AppBridgeRegisterAck = {
+    ok: boolean
+    endpointId?: string
+    error?: string
+    code?: 'update_required'
+    updates?: AppBridgeSignedUpdates
+}

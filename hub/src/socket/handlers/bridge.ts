@@ -1,16 +1,18 @@
 import {
     AppBridgeEndpointRegisterSchema,
     AppBridgeEndpointUpdateSchema,
-    type AppBridgeCallRequest
+    type AppBridgeCallRequest,
+    type AppBridgeRegisterAck
 } from '@hapi/protocol/appBridge'
 import type { DefaultEventsMap, Namespace } from 'socket.io'
 import type { SocketData } from '../socketTypes'
-import type { AppBridgeService, BridgeTransport } from '../../appBridge'
+import { BridgeRegistrationError, type AppBridgeService, type BridgeTransport } from '../../appBridge'
 
 const REGISTER_DEADLINE_MS = 15_000
+const UPDATE_CHECK_MS = 60_000
 const ALLOWED_EVENTS = new Set(['endpoint:register', 'endpoint:update'])
 
-type Ack = (response: { ok: boolean; endpointId?: string; error?: string }) => void
+type Ack = (response: AppBridgeRegisterAck) => void
 
 function ack(callback: unknown, response: Parameters<Ack>[0]): void {
     if (typeof callback === 'function') {
@@ -36,6 +38,14 @@ export function registerBridgeNamespace(ns: BridgeNamespace, getService: () => A
         socket.data.namespace = token.namespace
         next()
     })
+
+    // A new signed manifest dropped into the data directory reaches connected plug-ins within a minute.
+    const updateTimer = setInterval(() => {
+        const service = getService()
+        const updates = service?.refreshUpdates() ? service.signedUpdates() : undefined
+        if (updates) ns.emit('bridge:updates', updates)
+    }, UPDATE_CHECK_MS)
+    updateTimer.unref?.()
 
     ns.on('connection', (socket) => {
         const service = getService()
@@ -69,16 +79,23 @@ export function registerBridgeNamespace(ns: BridgeNamespace, getService: () => A
                 socket.disconnect(true)
                 return
             }
+            const updates = service.signedUpdates()
             try {
                 endpointId = service.register(token, transport, parsed.data)
             } catch (error) {
-                // Tell the plugin why (e.g. an unsigned or outdated catalog) before dropping it.
-                ack(callback, { ok: false, error: error instanceof Error ? error.message : 'Registration refused' })
+                // Tell the plugin why (e.g. an unsigned catalog, or a build below the minimum
+                // version — then with the signed manifest so it can update itself) before dropping it.
+                ack(callback, {
+                    ok: false,
+                    error: error instanceof Error ? error.message : 'Registration refused',
+                    ...(error instanceof BridgeRegistrationError && error.code ? { code: error.code } : {}),
+                    ...(updates ? { updates } : {})
+                })
                 socket.disconnect(true)
                 return
             }
             clearTimeout(registerDeadline)
-            ack(callback, { ok: true, endpointId })
+            ack(callback, { ok: true, endpointId, ...(updates ? { updates } : {}) })
         })
 
         socket.on('endpoint:update', (payload: unknown, callback: unknown) => {

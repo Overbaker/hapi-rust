@@ -26,6 +26,19 @@ export function parseCatalogKeys(raw: string | undefined): Map<string, KeyObject
     return keys
 }
 
+/** Verifies an Ed25519-signed envelope and returns the signed text, or why it was refused. */
+export function verifySignedText(keys: Map<string, KeyObject>, signed: { payload: string; signature: string; keyId: string }): { ok: true; text: string } | { ok: false; reason: string } {
+    const key = keys.get(signed.keyId)
+    if (!key) return { ok: false, reason: `unknown signing key "${signed.keyId}"` }
+    let valid = false
+    try {
+        valid = verify(null, Buffer.from(signed.payload, 'utf8'), key, Buffer.from(signed.signature, 'base64'))
+    } catch {
+        valid = false
+    }
+    return valid ? { ok: true, text: signed.payload } : { ok: false, reason: 'signature does not verify' }
+}
+
 export type CatalogCheck =
     | { ok: true; catalog: AppBridgeCatalogPayload }
     | { ok: false; reason: string }

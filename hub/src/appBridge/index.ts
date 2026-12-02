@@ -3,9 +3,11 @@ import { AppBridgeService } from './service'
 import { AppBridgeStore } from './store'
 import { parseCatalogKeys } from './catalog'
 import { PortalReviewerSync } from './reviewers'
+import { UpdateManifestSource } from './updates'
 
 export { AppBridgeService, BridgeRegistrationError, mcpToolFingerprint } from './service'
 export { parseCatalogKeys } from './catalog'
+export { UpdateManifestSource } from './updates'
 export { PortalReviewerSync, portalSyncSignature } from './reviewers'
 export type { BridgeCaller, BridgeTransport } from './service'
 export { AppBridgeStore } from './store'
@@ -37,12 +39,15 @@ function createPortalReviewerSync(store: AppBridgeStore, hub: AppBridgeHubIdenti
 
 export function initAppBridge(dataDir: string, hub?: AppBridgeHubIdentity): AppBridgeService {
     const store = new AppBridgeStore(join(dataDir, 'app-bridge.sqlite'))
+    const catalogKeys = parseCatalogKeys(process.env.HAPI_APP_BRIDGE_CATALOG_KEYS)
     instance = new AppBridgeService(store, {
+        // Signed plug-in update manifest, produced by the AIR Bridge release tools (re-read when it changes).
+        updates: new UpdateManifestSource(process.env.HAPI_APP_BRIDGE_UPDATES_FILE?.trim() || join(dataDir, 'app-bridge-updates.json'), catalogKeys),
         portalReviewers: createPortalReviewerSync(store, hub),
         // Comma-separated namespaces that may approve third-party MCP tools.
         mcpReviewers: (process.env.HAPI_APP_BRIDGE_ADMINS ?? '').split(','),
         // keyId:base64(raw Ed25519 public key), comma-separated. Plugins whose catalog does not verify are refused.
-        catalogKeys: parseCatalogKeys(process.env.HAPI_APP_BRIDGE_CATALOG_KEYS)
+        catalogKeys
     })
     return instance
 }
