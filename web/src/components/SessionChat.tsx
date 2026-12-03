@@ -3,6 +3,7 @@ import { BranchConversationDialog } from '@/components/BranchConversationDialog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useNavigate } from '@tanstack/react-router'
+import { useSessionTerminalDockOpen } from '@/components/SessionTerminalDock'
 import { useQueryClient } from '@tanstack/react-query'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
@@ -2183,13 +2184,15 @@ function SessionChatInner(props: SessionChatProps) {
         setOutlineOpen((open) => !open)
     }, [])
 
+    const terminalOpen = useSessionTerminalDockOpen()
     const handleViewTerminal = useCallback(() => {
+        // With the terminal docked under the chat the button toggles it.
         navigate({
-            to: '/sessions/$sessionId/terminal',
+            to: terminalOpen ? '/sessions/$sessionId' : '/sessions/$sessionId/terminal',
             params: { sessionId: props.session.id },
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, props.session.id])
+    }, [navigate, props.session.id, terminalOpen])
 
     // Scheduled message state — lifted here so useHappyRuntime can read the ref.
     //

@@ -4,6 +4,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/lib/i18n-context'
 import { clearDraft, getDraft } from '@/lib/composer-drafts'
 import TerminalPage, { buildTerminalCommandSequence } from './terminal'
+import { SessionTerminalDockProvider } from '@/components/SessionTerminalDock'
+import { registerComposerInserter } from '@/lib/composerInsertBridge'
 
 const writeMock = vi.fn()
 const goBackMock = vi.fn()
@@ -462,5 +464,60 @@ describe('TerminalPage to agent', () => {
         expect(getDraft('session-1')).toContain('### Terminal selection')
         expect(getDraft('session-1')).toContain('selected refuse line')
         expect(getDraft('session-1')).not.toContain('must be granted by an operator')
+    })
+})
+
+describe('TerminalPage docked under the chat', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+        setCompactTerminalControls(false)
+        onExitHandler = null
+        mountedTerminal = null
+        clearDraft('session-1')
+    })
+
+    function renderDocked(close: () => void) {
+        return render(
+            <I18nProvider>
+                <SessionTerminalDockProvider value={{ docked: true, close }}>
+                    <TerminalPage />
+                </SessionTerminalDockProvider>
+            </I18nProvider>
+        )
+    }
+
+    it('closes the dock from its header instead of going back', () => {
+        const close = vi.fn()
+        renderDocked(close)
+        fireEvent.click(screen.getByTestId('terminal-dock-close'))
+        expect(close).toHaveBeenCalledTimes(1)
+        expect(goBackMock).not.toHaveBeenCalled()
+    })
+
+    it('closes the dock when the terminal exits', async () => {
+        const close = vi.fn()
+        renderDocked(close)
+        await waitFor(() => expect(onExitHandler).not.toBeNull())
+        await act(async () => {
+            onExitHandler?.(0, null)
+        })
+        await waitFor(() => expect(close).toHaveBeenCalledTimes(1), { timeout: 3000 })
+        expect(goBackMock).not.toHaveBeenCalled()
+    })
+
+    it('inserts the output into the live chat composer and stays open', async () => {
+        const inserted: string[] = []
+        const unregister = registerComposerInserter('session-1', (text) => inserted.push(text))
+        try {
+            renderDocked(vi.fn())
+            await waitFor(() => expect(mountedTerminal).not.toBeNull())
+            fireEvent.click(screen.getByTestId('terminal-to-agent'))
+
+            expect(inserted.join('')).toContain('### Terminal output')
+            expect(getDraft('session-1')).toBe('')
+            expect(navigateMock).not.toHaveBeenCalled()
+        } finally {
+            unregister()
+        }
     })
 })
