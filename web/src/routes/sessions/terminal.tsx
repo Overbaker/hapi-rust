@@ -17,10 +17,13 @@ import { isRemoteTerminalSupported } from '@/utils/terminalSupport'
 import {
     appendTerminalExcerptToComposerDraft,
     extractTerminalExcerpt,
+    formatTerminalExcerpt,
 } from '@/lib/terminal-composer'
+import { insertIntoLiveComposer } from '@/lib/composerInsertBridge'
+import { useSessionTerminalDock } from '@/components/SessionTerminalDock'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { isHibernatedSession } from '@/lib/sessionListOrder'
-import { HibernatedIcon } from '@/components/icons'
+import { CloseIcon, HibernatedIcon } from '@/components/icons'
 import {
     Dialog,
     DialogContent,
@@ -266,7 +269,10 @@ export default function TerminalPage() {
     const { sessionId } = useParams({ from: '/sessions/$sessionId/terminal' })
     const navigate = useNavigate()
     const { api, token, baseUrl } = useAppContext()
-    const goBack = useAppGoBack()
+    const appGoBack = useAppGoBack()
+    // Docked under the chat: leaving closes the dock instead of going back.
+    const dock = useSessionTerminalDock()
+    const goBack = dock?.docked ? dock.close : appGoBack
     const { session } = useSession(api, sessionId)
     const terminalSupported = isRemoteTerminalSupported(session?.metadata)
     // A per-viewer-unique terminal id. Two browsers/tabs/devices viewing the
@@ -431,13 +437,18 @@ export default function TerminalPage() {
         if (!excerpt) {
             return
         }
+        // Docked: the chat composer is right above, so insert there and keep
+        // the terminal open.
+        if (dock?.docked && insertIntoLiveComposer(sessionId, `\n${formatTerminalExcerpt(excerpt)}\n`)) {
+            return
+        }
         appendTerminalExcerptToComposerDraft(sessionId, excerpt)
         void navigate({
             to: '/sessions/$sessionId',
             params: { sessionId },
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, sessionId])
+    }, [dock?.docked, navigate, sessionId])
 
     useEffect(() => {
         if (session?.active === false || !terminalSupported) {
@@ -603,22 +614,42 @@ export default function TerminalPage() {
 
     return (
         <div className="flex h-full min-h-0 flex-col">
-            <div className="bg-[var(--app-bg)] pt-[var(--route-safe-area-top,env(safe-area-inset-top))]">
-                <div className="mx-auto w-full max-w-content flex items-center gap-2 p-3 border-b border-[var(--app-border)]">
+            {dock?.docked ? (
+                <div className="flex items-center gap-2 border-b border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-1.5">
+                    <div className="min-w-0 flex-1 truncate text-sm">
+                        <span className="font-semibold">Terminal</span>
+                        <span className="ml-2 text-xs text-[var(--app-hint)]">{subtitle}</span>
+                    </div>
+                    <ConnectionIndicator status={status} />
                     <button
                         type="button"
                         onClick={goBack}
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
+                        aria-label={t('button.close')}
+                        title={t('button.close')}
+                        data-testid="terminal-dock-close"
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
                     >
-                        <BackIcon />
+                        <CloseIcon className="h-4 w-4" />
                     </button>
-                    <div className="min-w-0 flex-1">
-                        <div className="truncate font-semibold">Terminal</div>
-                        <div className="truncate text-xs text-[var(--app-hint)]">{subtitle}</div>
-                    </div>
-                    <ConnectionIndicator status={status} />
                 </div>
-            </div>
+            ) : (
+                <div className="bg-[var(--app-bg)] pt-[var(--route-safe-area-top,env(safe-area-inset-top))]">
+                    <div className="mx-auto w-full max-w-content flex items-center gap-2 p-3 border-b border-[var(--app-border)]">
+                        <button
+                            type="button"
+                            onClick={goBack}
+                            className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
+                        >
+                            <BackIcon />
+                        </button>
+                        <div className="min-w-0 flex-1">
+                            <div className="truncate font-semibold">Terminal</div>
+                            <div className="truncate text-xs text-[var(--app-hint)]">{subtitle}</div>
+                        </div>
+                        <ConnectionIndicator status={status} />
+                    </div>
+                </div>
+            )}
 
             {session.active ? null : isHibernatedSession(session) ? (
                 <div

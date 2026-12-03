@@ -77,6 +77,7 @@ import { buildFileMentionSearchQuery } from '@/lib/file-search-query'
 import FilesPage from '@/routes/sessions/files'
 import FilePage from '@/routes/sessions/file'
 import TerminalPage from '@/routes/sessions/terminal'
+import { SessionTerminalDockOpenProvider, SessionTerminalDockProvider, useSessionTerminalDockAvailable, useTerminalDockResize } from '@/components/SessionTerminalDock'
 import SettingsLayout from '@/routes/settings/layout'
 import SettingsHubPage from '@/routes/settings'
 import SettingsGeneralPage from '@/routes/settings/general'
@@ -1092,6 +1093,14 @@ function SessionDetailRoute() {
     const isChat = pathname === basePath || pathname === `${basePath}/`
     const filesPanelAvailable = useSessionFilesPanelAvailable()
     const filesPanel = useSidebarResize(SESSION_FILES_PANEL_RESIZE)
+    const isFilesPanelRoute = pathname === `${basePath}/files`
+        || pathname === `${basePath}/files/`
+        || pathname === `${basePath}/file`
+        || pathname === `${basePath}/file/`
+    const isTerminalRoute = pathname === `${basePath}/terminal` || pathname === `${basePath}/terminal/`
+    const terminalDockAvailable = useSessionTerminalDockAvailable()
+    const terminalDockOpen = terminalDockAvailable && isTerminalRoute
+    const terminalDock = useTerminalDockResize()
     const closeFilesPanel = useCallback(() => {
         navigate({
             to: '/sessions/$sessionId',
@@ -1100,15 +1109,17 @@ function SessionDetailRoute() {
         })
     }, [navigate, sessionId])
     const chatFilesPanelState = useMemo(() => ({
-        open: !isChat,
+        open: isFilesPanelRoute,
         inPanel: false,
         close: closeFilesPanel,
-    }), [closeFilesPanel, isChat])
+    }), [closeFilesPanel, isFilesPanelRoute])
     const panelFilesPanelState = useMemo(() => ({
         open: true,
         inPanel: true,
         close: closeFilesPanel,
     }), [closeFilesPanel])
+    // Closing the docked terminal is the same navigation back to the chat.
+    const terminalDockState = useMemo(() => ({ docked: true, close: closeFilesPanel }), [closeFilesPanel])
     const supersedingSessionId = getSupersedingSessionId(sessionId, session?.metadata)
     const observedSessionRef = useRef<{
         sessionId: string
@@ -1176,24 +1187,43 @@ function SessionDetailRoute() {
         )
     }
 
-    const isFilesPanelRoute = pathname === `${basePath}/files`
-        || pathname === `${basePath}/files/`
-        || pathname === `${basePath}/file`
-        || pathname === `${basePath}/file/`
     const filesPanelOpen = filesPanelAvailable && isFilesPanelRoute
 
-    // Narrow viewports (and the terminal route) keep the full-pane behavior.
-    if (!isChat && !filesPanelOpen) {
+    // Narrow viewports keep the full-pane files and terminal pages.
+    if (!isChat && !filesPanelOpen && !terminalDockOpen) {
         return <Outlet />
     }
 
     // Keep SessionPage at the same tree position whether or not the files panel
-    // is open so toggling the panel doesn't remount the chat (scroll, composer).
+    // or the docked terminal is open so toggling them doesn't remount the chat
+    // (scroll, composer).
     return (
         <div className="flex h-full min-h-0">
             <SessionFilesPanelProvider value={chatFilesPanelState}>
                 <div className="flex min-w-0 flex-1 flex-col">
-                    <SessionPage />
+                    <div className="flex min-h-0 flex-1 flex-col">
+                        <SessionTerminalDockOpenProvider value={terminalDockOpen}>
+                            <SessionPage />
+                        </SessionTerminalDockOpenProvider>
+                    </div>
+                    {terminalDockOpen ? (
+                        <>
+                            <div
+                                className="terminal-dock-resize-handle shrink-0"
+                                data-dragging={terminalDock.isDragging || undefined}
+                                onPointerDown={terminalDock.onPointerDown}
+                            />
+                            <SessionTerminalDockProvider value={terminalDockState}>
+                                <section
+                                    className="flex min-h-[160px] shrink-0 flex-col bg-[var(--app-bg)]"
+                                    style={{ height: `${terminalDock.fraction * 100}%` }}
+                                    data-session-terminal-dock="true"
+                                >
+                                    <Outlet />
+                                </section>
+                            </SessionTerminalDockProvider>
+                        </>
+                    ) : null}
                 </div>
             </SessionFilesPanelProvider>
             {filesPanelOpen ? (

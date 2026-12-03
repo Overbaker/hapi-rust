@@ -634,6 +634,18 @@ html:has(.chat-scroll-y) #root {
     opacity: 0.6;
 }
 
+.terminal-dock-resize-handle {
+    height: 4px;
+    cursor: row-resize;
+    background: var(--app-divider);
+    transition: background-color 0.15s;
+}
+
+.terminal-dock-resize-handle:hover,
+.terminal-dock-resize-handle[data-dragging] {
+    background: var(--app-link);
+}
+
 .sidebar-show-button {
     position: absolute;
     top: 50%;
