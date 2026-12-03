@@ -14,6 +14,13 @@ import { downloadBase64File, downloadBlob } from '@/lib/file-download'
 import { formatFileMetadata } from '@/lib/file-metadata'
 import { sortDirectoryEntries, type DirectorySort } from '@/lib/directory-sort'
 import { randomId } from '@/lib/randomId'
+import {
+    DroppedFolderTooLargeError,
+    MAX_DROPPED_FOLDER_BYTES,
+    MAX_DROPPED_FOLDER_FILES,
+    readDroppedFolder,
+    type DroppedFolder,
+} from '@/lib/droppedFolder'
 
 function ChevronIcon(props: { className?: string; collapsed: boolean }) {
     return (
@@ -146,11 +153,15 @@ type PendingUpload = {
     size: number
     loaded: number
     position: InsertPosition
+    /** Set when the row stands for a whole dropped folder (null total = still reading it). */
+    folder?: { filesDone: number; filesTotal: number | null }
 }
 
 type WorkspaceFileActions = {
     uploadTo: (dir: string, label: string) => void
     uploadFilesTo: (files: File[], dir: string, label: string, position: InsertPosition) => void
+    /** Upload a folder dropped from the user's computer, with everything inside it. */
+    uploadFolderTo: (entry: FileSystemDirectoryEntry, dir: string, label: string, position: InsertPosition) => void
     requestDelete: (path: string, kind: 'file' | 'directory') => void
     createFolderIn: (dir: string, existingNames: readonly string[]) => void
     /** Path whose name is being edited inline (rename / freshly created folder). */
@@ -362,6 +373,130 @@ function useWorkspaceFileActions(props: {
             .catch(() => {})
     }, [props, runUploads])
 
+    const askToMergeFolder = useCallback((name: string, dirLabel: string) => new Promise<boolean>((resolve) => {
+        let settled = false
+        const settle = (value: boolean) => {
+            if (settled) return
+            settled = true
+            resolve(value)
+        }
+        setConfirm({
+            title: t('files.directories.folderExists.title'),
+            description: t('files.directories.folderExists.description', { name, dir: dirLabel }),
+            confirmLabel: t('files.directories.folderExists.confirm'),
+            confirmingLabel: t('files.directories.folderExists.confirming'),
+            onConfirm: async () => settle(true),
+            onCancel: () => settle(false),
+        })
+    }), [t])
+
+    /** Create `name` in `parent`; an existing folder is fine. Returns false when it already existed. */
+    const ensureDirectory = useCallback(async (parent: string, name: string): Promise<boolean> => {
+        const api = props.api
+        if (!api) throw new Error('Not connected')
+        const result = await api.createWorkspaceDirectory(props.sessionId, parent, name)
+        if (result.success) return true
+        if (result.code === 'exists') return false
+        throw new Error(result.error ?? t('files.directories.newFolder.error'))
+    }, [props.api, props.sessionId, t])
+
+    const runFolderUpload = useCallback(async (
+        entry: FileSystemDirectoryEntry,
+        pending: PendingUpload,
+        dir: string,
+        label: string,
+    ) => {
+        const update = (patch: Partial<PendingUpload>) => setPendingUploads((prev) => prev.map((item) => (
+            item.id === pending.id ? { ...item, ...patch, folder: { ...item.folder!, ...patch.folder } } : item
+        )))
+        let folder: DroppedFolder
+        try {
+            folder = await readDroppedFolder(entry)
+        } catch (error) {
+            removePending(pending.id)
+            notify(
+                t('files.directories.upload.failedNamed', { name: entry.name }),
+                error instanceof DroppedFolderTooLargeError
+                    ? t('files.directories.upload.folderTooLarge', {
+                        files: MAX_DROPPED_FOLDER_FILES.toLocaleString(),
+                        size: `${MAX_DROPPED_FOLDER_BYTES / 1024 ** 3} GB`,
+                    })
+                    : error instanceof Error ? error.message : String(error),
+            )
+            return
+        }
+        update({ size: folder.totalBytes, folder: { filesDone: 0, filesTotal: folder.files.length } })
+
+        const root = joinPath(dir, folder.name)
+        // `relative` is '' for the dropped folder itself.
+        const under = (relative: string) => relative ? `${root}/${relative}` : root
+        let failed = 0
+        try {
+            // A folder that is already there is merged into, replacing same-named
+            // files — but only after one explicit confirmation.
+            const created = await ensureDirectory(dir, folder.name)
+            const overwrite = !created
+            if (!created && !await askToMergeFolder(folder.name, label)) {
+                removePending(pending.id)
+                return
+            }
+            for (const sub of folder.dirs) {
+                const parent = sub.includes('/') ? sub.slice(0, sub.lastIndexOf('/')) : ''
+                await ensureDirectory(under(parent), baseName(sub))
+            }
+            let bytesBefore = 0
+            let filesDone = 0
+            for (const { dir: relative, file } of folder.files) {
+                const base = bytesBefore
+                try {
+                    let outcome = await uploadOne(file, under(relative), overwrite, (loaded) => update({ loaded: base + loaded }))
+                    if (outcome === 'exists') {
+                        outcome = await uploadOne(file, under(relative), true, (loaded) => update({ loaded: base + loaded }))
+                    }
+                } catch {
+                    failed += 1
+                }
+                bytesBefore += file.size
+                filesDone += 1
+                update({ loaded: bytesBefore, folder: { filesDone, filesTotal: folder.files.length } })
+            }
+            await refreshDirectory(dir).catch(() => {})
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessionDirectory(props.sessionId, root) })
+        } catch (error) {
+            removePending(pending.id)
+            notify(
+                t('files.directories.upload.failedNamed', { name: folder.name }),
+                error instanceof Error ? error.message : String(error),
+            )
+            await refreshDirectory(dir).catch(() => {})
+            return
+        }
+        removePending(pending.id)
+        if (failed > 0) {
+            notify(
+                t('files.directories.upload.failedNamed', { name: folder.name }),
+                t('files.directories.upload.folderPartial', { failed, total: folder.files.length, name: folder.name }),
+            )
+        } else {
+            notify(
+                t('files.directories.upload.successTitle'),
+                t('files.directories.upload.folderDone', { name: folder.name, count: folder.files.length, dir: label }),
+            )
+        }
+    }, [askToMergeFolder, ensureDirectory, notify, props.sessionId, queryClient, refreshDirectory, removePending, t, uploadOne])
+
+    const uploadFolderTo = useCallback((entry: FileSystemDirectoryEntry, dir: string, label: string, position: InsertPosition) => {
+        props.onExpand(dir)
+        const pending: PendingUpload = {
+            id: randomId(), dir, name: entry.name, size: 0, loaded: 0, position,
+            folder: { filesDone: 0, filesTotal: null },
+        }
+        setPendingUploads((prev) => [...prev, pending])
+        queueRef.current = queueRef.current
+            .then(() => runFolderUpload(entry, pending, dir, label))
+            .catch(() => {})
+    }, [props, runFolderUpload])
+
     const uploadTo = useCallback((dir: string, label: string) => {
         targetRef.current = { dir, label }
         inputRef.current?.click()
@@ -547,6 +682,7 @@ function useWorkspaceFileActions(props: {
         actions: {
             uploadTo,
             uploadFilesTo,
+            uploadFolderTo,
             requestDelete,
             createFolderIn,
             editingPath,
@@ -587,12 +723,22 @@ function PendingUploadRow(props: { upload: PendingUpload; indent: number }) {
             <span className="relative h-7 w-7 shrink-0" />
             <span className="relative h-4 w-4" />
             <span className="relative opacity-60">
-                <FileIcon fileName={props.upload.name} size={22} />
+                {props.upload.folder
+                    ? <FolderIcon className="text-[var(--app-link)]" />
+                    : <FileIcon fileName={props.upload.name} size={22} />}
             </span>
             <div className="relative min-w-0 flex-1">
                 <div className="truncate font-medium text-[var(--app-hint)]">{props.upload.name}</div>
                 <div className="truncate text-xs text-[var(--app-link)]">
-                    {t('files.directories.uploadingPercent', { percent })}
+                    {props.upload.folder
+                        ? props.upload.folder.filesTotal === null
+                            ? t('files.directories.readingFolder')
+                            : t('files.directories.uploadingFolder', {
+                                done: props.upload.folder.filesDone,
+                                total: props.upload.folder.filesTotal,
+                                percent,
+                            })
+                        : t('files.directories.uploadingPercent', { percent })}
                 </div>
             </div>
         </div>
@@ -1263,14 +1409,24 @@ export function DirectoryTree(props: {
             clearExpandTimer()
             const target = dropTargetFromEvent(event)
             setDropTarget(null)
-            const items = Array.from(event.dataTransfer.items ?? [])
+            // Entries must be taken synchronously: the DataTransfer is emptied
+            // once this handler returns. Folders are then read asynchronously.
+            const items = Array.from(event.dataTransfer.items ?? []).filter((item) => item.kind === 'file')
+            const dropped = items.map((item) => ({ entry: item.webkitGetAsEntry?.() ?? null, file: item.getAsFile() }))
+            const folders = dropped
+                .map(({ entry }) => entry)
+                .filter((entry): entry is FileSystemDirectoryEntry => Boolean(entry?.isDirectory))
             const files = items.length > 0
-                ? items
-                    .filter((item) => item.kind === 'file' && !item.webkitGetAsEntry?.()?.isDirectory)
-                    .map((item) => item.getAsFile())
+                ? dropped
+                    .filter(({ entry }) => !entry?.isDirectory)
+                    .map(({ file }) => file)
                     .filter((file): file is File => file !== null)
                 : Array.from(event.dataTransfer.files ?? [])
-            actions.uploadFilesTo(files, target.dir, labelFor(target.dir), target.position)
+            const label = labelFor(target.dir)
+            actions.uploadFilesTo(files, target.dir, label, target.position)
+            for (const folder of folders) {
+                actions.uploadFolderTo(folder, target.dir, label, target.position)
+            }
         },
     } : {}
 
