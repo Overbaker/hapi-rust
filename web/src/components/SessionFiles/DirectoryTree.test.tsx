@@ -362,3 +362,90 @@ describe('DirectoryTree folder download', () => {
         expect(api.releaseWorkspaceArchive).not.toHaveBeenCalled()
     })
 })
+
+describe('DirectoryTree folder drop', () => {
+    type Node = { name: string; children?: Node[]; content?: string }
+    function entry(node: Node): unknown {
+        if (node.children) {
+            const children = node.children
+            return {
+                name: node.name, isDirectory: true, isFile: false,
+                createReader: () => {
+                    let done = false
+                    return { readEntries: (ok: (b: unknown[]) => void) => { const b = done ? [] : children.map(entry); done = true; queueMicrotask(() => ok(b)) } }
+                },
+            }
+        }
+        return { name: node.name, isDirectory: false, isFile: true, file: (ok: (f: File) => void) => queueMicrotask(() => ok(new File([node.content ?? ''], node.name))) }
+    }
+    function dropFolder(node: Node) {
+        const root = entry(node)
+        const target = screen.getByText('project', { selector: 'div' }).closest('[data-tree-row]') as HTMLElement
+        fireEvent.drop(target, { dataTransfer: {
+            types: ['Files'], files: [], dropEffect: 'none',
+            items: [{ kind: 'file', getAsFile: () => new File([], node.name), webkitGetAsEntry: () => root }],
+        } })
+    }
+    const docs: Node = { name: 'docs', children: [
+        { name: 'a.md', content: 'aa' },
+        { name: 'img', children: [{ name: 'logo.png', content: 'png' }] },
+        { name: 'empty', children: [] },
+    ] }
+
+    it('recreates the folder tree on the runner and uploads every file into place', async () => {
+        const createWorkspaceDirectory = vi.fn(async (_s: string, _dir: string, _name: string) => ({ success: true }))
+        const uploadWorkspaceFileChunk = vi.fn(async (_s: string, _p: unknown) => ({ success: true }))
+        renderTree({ api: { createWorkspaceDirectory, uploadWorkspaceFileChunk } })
+
+        dropFolder(docs)
+        expect(await screen.findByText('Upload complete')).toBeTruthy()
+        expect(screen.getByText('Uploaded folder docs (2 files) to project')).toBeTruthy()
+        expect(createWorkspaceDirectory.mock.calls.map((c) => [c[1], c[2]])).toEqual([
+            ['', 'docs'], ['docs', 'empty'], ['docs', 'img'],
+        ])
+        expect(uploadWorkspaceFileChunk.mock.calls.map((c) => {
+            const p = c[1] as { dir: string; name: string; overwrite: boolean }
+            return `${p.dir}/${p.name}:${p.overwrite}`
+        })).toEqual(['docs/a.md:false', 'docs/img/logo.png:false'])
+        expect(screen.queryByTestId('pending-upload-row')).toBeNull()
+    })
+
+    it('asks once before merging into an existing folder, then replaces same-named files', async () => {
+        const createWorkspaceDirectory = vi.fn(async (_s: string, dir: string, name: string) => (
+            dir === '' && name === 'docs' ? { success: false, code: 'exists' } : { success: true }
+        ))
+        const uploadWorkspaceFileChunk = vi.fn(async (_s: string, _p: unknown) => ({ success: true }))
+        renderTree({ api: { createWorkspaceDirectory, uploadWorkspaceFileChunk } })
+
+        dropFolder(docs)
+        expect(await screen.findByText('Folder already exists')).toBeTruthy()
+        expect(uploadWorkspaceFileChunk).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: 'Merge' }))
+
+        expect(await screen.findByText('Upload complete')).toBeTruthy()
+        expect(uploadWorkspaceFileChunk.mock.calls.every((c) => (c[1] as { overwrite: boolean }).overwrite)).toBe(true)
+    })
+
+    it('uploads nothing when the merge is declined', async () => {
+        const createWorkspaceDirectory = vi.fn(async () => ({ success: false, code: 'exists' }))
+        const uploadWorkspaceFileChunk = vi.fn(async () => ({ success: true }))
+        renderTree({ api: { createWorkspaceDirectory, uploadWorkspaceFileChunk } })
+
+        dropFolder(docs)
+        fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+        await waitFor(() => expect(screen.queryByTestId('pending-upload-row')).toBeNull())
+        expect(uploadWorkspaceFileChunk).not.toHaveBeenCalled()
+    })
+
+    it('reports files that failed without stopping the rest', async () => {
+        const createWorkspaceDirectory = vi.fn(async () => ({ success: true }))
+        const uploadWorkspaceFileChunk = vi.fn(async (_s: string, p: { name: string }) => (
+            p.name === 'a.md' ? { success: false, error: 'Disk full' } : { success: true }
+        ))
+        renderTree({ api: { createWorkspaceDirectory, uploadWorkspaceFileChunk } })
+
+        dropFolder(docs)
+        expect(await screen.findByText('1 of 2 files in docs could not be uploaded')).toBeTruthy()
+        expect(uploadWorkspaceFileChunk.mock.calls.map((c) => (c[1] as { name: string }).name)).toEqual(['a.md', 'logo.png'])
+    })
+})
