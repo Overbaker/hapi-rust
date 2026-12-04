@@ -121,6 +121,11 @@ export async function writeZip(
     const version = zip64 ? 45 : 20
     const out = await open(outPath, 'wx', 0o600)
     const central: Buffer[] = []
+    const localRecords: Buffer[] = []
+    const flushLocalRecords = async () => {
+        await write(out, Buffer.concat(localRecords))
+        localRecords.length = 0
+    }
     let offset = 0
     let consumed = 0
     try {
@@ -150,8 +155,9 @@ export async function writeZip(
             local.writeUInt16LE(name.length, 26)
             local.writeUInt16LE(localExtra.length, 28)
             const localRecord = Buffer.concat([local, name, localExtra])
-            await write(out, localRecord)
+            localRecords.push(localRecord)
             offset += localRecord.length
+            if (!isDir || localRecords.length === 256) await flushLocalRecords()
 
             let crc = 0
             let compressed = 0
@@ -227,6 +233,7 @@ export async function writeZip(
             central.push(Buffer.concat([header, name, centralExtra]))
         }
 
+        if (localRecords.length) await flushLocalRecords()
         const directoryOffset = offset
         for (let index = 0; index < central.length; index += 256) {
             signal?.throwIfAborted()
