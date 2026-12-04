@@ -178,6 +178,25 @@ export function computeParentPath({
     return parent
 }
 
+/**
+ * The signed-in person's own folder on a shared machine, named after their namespace:
+ * `<workspace root>/shared/<namespace>` (team runner PCs: `D:\Work\shared\alice`), then
+ * `<workspace root>/<namespace>`. Names that are not a single plain path segment are ignored.
+ */
+export function personalFolderCandidates(
+    namespace: string | null | undefined,
+    workspaceRoots: readonly string[],
+    platform: string,
+): string[] {
+    const name = namespace?.trim() ?? ''
+    if (!name || name === '.' || name === '..' || /[\\/:*?"<>|]/.test(name)) return []
+    const separator = platform === 'win32' ? '\\' : '/'
+    return workspaceRoots.flatMap((root) => {
+        const base = root.endsWith('\\') || root.endsWith('/') ? root.slice(0, -1) : root
+        return [`${base}${separator}shared${separator}${name}`, `${base}${separator}${name}`]
+    })
+}
+
 export function computeAutoCandidates({
     routeDirectory,
     recentPaths,
@@ -185,6 +204,7 @@ export function computeAutoCandidates({
     workspaceRoots,
     homeDir,
     isWindowsMachine,
+    personalFolderName,
     platform = isWindowsMachine ? 'win32' : 'linux',
 }: {
     routeDirectory?: string | null
@@ -193,9 +213,14 @@ export function computeAutoCandidates({
     workspaceRoots: readonly string[]
     homeDir: string | null
     isWindowsMachine: boolean
+    /** The signed-in namespace: its folder under a workspace root, when it exists, is the default start. */
+    personalFolderName?: string | null
     platform?: string
 }): Array<{ path: string; explicit: boolean }> {
     if (routeDirectory) return [{ path: normalizeMachinePath(routeDirectory, platform), explicit: true }]
+
+    // A personal folder that does not exist on this machine is skipped like any other candidate.
+    const personal = personalFolderCandidates(personalFolderName, workspaceRoots, platform)
 
     const recent = [...recentPaths, ...recentProjectPaths]
         .filter((path) => isWithinWorkspaceRoots(path, workspaceRoots, platform))
@@ -203,7 +228,7 @@ export function computeAutoCandidates({
     const fallback = workspaceRoots.length ? [] : [isWindowsMachine ? DRIVES_VIEW : '/']
     const seen = new Set<string>()
     const candidates: Array<{ path: string; explicit: boolean }> = []
-    for (const path of [...recent, ...workspaceRoots, ...home, ...fallback]) {
+    for (const path of [...personal, ...recent, ...workspaceRoots, ...home, ...fallback]) {
         const normalized = normalizeMachinePath(path, platform)
         const key = directoryCacheKey(normalized, platform)
         if (!key || seen.has(key)) continue
