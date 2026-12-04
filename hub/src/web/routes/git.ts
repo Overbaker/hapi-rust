@@ -1,3 +1,4 @@
+import { MAX_WORKSPACE_DOWNLOAD_CHUNK_BYTES } from '@hapi/protocol/apiTypes'
 import { Hono } from 'hono'
 import { isWildcardSearch, matchesSearchQuery, toSearchGlob } from '@hapi/protocol'
 import { z } from 'zod'
@@ -48,15 +49,16 @@ const workspaceMkdirSchema = z.object({
     name: z.string().min(1).max(255),
 })
 
-const workspaceArchiveStartSchema = z.object({
-    path: z.string().optional().default(''),
-})
+const workspaceArchiveStartSchema = z.union([
+    z.object({ kind: z.literal('file'), path: z.string().min(1) }),
+    z.object({ kind: z.literal('folder').optional(), path: z.string().optional().default('') }),
+])
 
 const ARCHIVE_ID_RE = /^[a-f0-9]{32}$/
 
 const workspaceArchiveChunkSchema = z.object({
     offset: z.coerce.number().int().min(0),
-    length: z.coerce.number().int().min(1).max(4 * 1024 * 1024).optional(),
+    length: z.coerce.number().int().min(1).max(MAX_WORKSPACE_DOWNLOAD_CHUNK_BYTES).optional(),
 })
 
 const workspaceRenameSchema = z.object({
@@ -689,8 +691,7 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
         return c.json(result)
     })
 
-    // Folder download: the runner zips in the background; the browser polls
-    // status, pulls the zip in chunks, then releases it.
+    // The browser pulls chunks from either a prepared ZIP or an original file.
     app.post('/sessions/:id/workspace/archive', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
@@ -702,9 +703,12 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
         }
         const parsed = workspaceArchiveStartSchema.safeParse(await c.req.json().catch(() => ({})))
         if (!parsed.success) {
-            return c.json({ success: false, error: 'Invalid folder' }, 400)
+            return c.json({ success: false, error: 'Invalid download path' }, 400)
         }
-        const result = await runRpc(() => engine.workspaceArchive(sessionResult.sessionId, { action: 'start', path: parsed.data.path }))
+        const result = await runRpc(() => engine.workspaceArchive(sessionResult.sessionId, {
+            action: parsed.data.kind === 'file' ? 'start-file' : 'start',
+            path: parsed.data.path,
+        }))
         return c.json(result)
     })
 

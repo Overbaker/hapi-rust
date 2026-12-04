@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type DragEvent as ReactDragEvent, type ReactNode, type SetStateAction } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import {
+    MAX_INLINE_WORKSPACE_DOWNLOAD_BYTES,
+    MAX_WORKSPACE_DOWNLOAD_CHUNK_BYTES,
+} from '@hapi/protocol/apiTypes'
 import type { ApiClient } from '@/api/client'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { queryKeys } from '@/lib/query-keys'
@@ -182,7 +186,89 @@ type WorkspaceFileActions = {
 type FolderDownloadProgress = { dir: string; phase: 'packing' | 'downloading'; percent: number }
 
 const ARCHIVE_POLL_MS = 500
-const ARCHIVE_CHUNK_BYTES = 4 * 1024 * 1024
+// Browsers without a native save picker have to buffer the download as a Blob.
+const MAX_BUFFERED_FILE_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
+
+async function* readWorkspaceDownload(api: ApiClient, sessionId: string, id: string, size: number, error: string) {
+    for (let offset = 0; offset < size;) {
+        const length = Math.min(MAX_WORKSPACE_DOWNLOAD_CHUNK_BYTES, size - offset)
+        const chunk = await api.readWorkspaceArchiveChunk(sessionId, id, offset, length)
+        if (!chunk.byteLength || chunk.byteLength > length) throw new Error(error)
+        yield chunk
+        offset += chunk.byteLength
+    }
+}
+
+type SaveFilePickerWindow = Window & {
+    showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>
+}
+
+async function pickWorkspaceDownloadFile(fileName: string): Promise<FileSystemFileHandle | undefined> {
+    // Open the picker from the click handler, before the first network request.
+    try {
+        return await (window as SaveFilePickerWindow).showSaveFilePicker?.({ suggestedName: fileName })
+    } catch (error) {
+        // Embedded contexts can expose the API but prevent it from opening.
+        if (error instanceof DOMException && error.name === 'SecurityError') return undefined
+        throw error
+    }
+}
+
+async function saveWorkspaceChunks(options: {
+    chunks: AsyncIterable<ArrayBuffer>
+    size: number
+    fileName: string
+    mimeType: string
+    handle: FileSystemFileHandle | undefined
+    browserLimitError: string
+    onProgress?: (bytes: number) => void
+}): Promise<void> {
+    const { chunks, size, fileName, mimeType, handle, browserLimitError, onProgress } = options
+    if (!handle && size > MAX_BUFFERED_FILE_DOWNLOAD_BYTES) throw new Error(browserLimitError)
+    const writable = await handle?.createWritable()
+    const parts: ArrayBuffer[] = []
+    let offset = 0
+    try {
+        for await (const chunk of chunks) {
+            if (writable) await writable.write(chunk)
+            else parts.push(chunk)
+            offset += chunk.byteLength
+            onProgress?.(offset)
+        }
+        if (writable) await writable.close()
+        else downloadBlob(fileName, new Blob(parts, { type: mimeType }))
+    } catch (error) {
+        await writable?.abort().catch(() => {})
+        throw error
+    }
+}
+
+async function saveWorkspaceDownload(
+    api: ApiClient,
+    sessionId: string,
+    filePath: string,
+    fileName: string,
+    handle: FileSystemFileHandle | undefined,
+    error: string,
+    browserLimitError: string,
+): Promise<void> {
+    const transfer = await api.startWorkspaceArchive(sessionId, filePath, 'file')
+    const id = transfer.archiveId
+    if (!id) throw new Error(transfer.error ?? error)
+
+    try {
+        const size = transfer.size
+        if (!transfer.success || transfer.state !== 'ready' || size === undefined || !Number.isSafeInteger(size) || size < 0) {
+            throw new Error(transfer.error ?? error)
+        }
+        await saveWorkspaceChunks({
+            chunks: readWorkspaceDownload(api, sessionId, id, size, error),
+            size, fileName, mimeType: 'application/octet-stream', handle, browserLimitError,
+        })
+    } finally {
+        await api.releaseWorkspaceArchive(sessionId, id).catch(() => {})
+    }
+}
 
 type PendingConfirm = {
     title: string
@@ -561,12 +647,20 @@ function useWorkspaceFileActions(props: {
         void (async () => {
             let archiveId: string | undefined
             try {
+                const suggestedName = `${label.replace(/[<>:"/\\|?*]/g, '_')}.zip`
+                let handle: FileSystemFileHandle | undefined
+                try {
+                    handle = await pickWorkspaceDownloadFile(suggestedName)
+                } catch (error) {
+                    if (error instanceof DOMException && error.name === 'AbortError') return
+                    throw error
+                }
                 const started = await api.startWorkspaceArchive(props.sessionId, dir)
                 if (!started.success || !started.archiveId) {
                     throw new Error(started.error ?? t('files.directories.downloadFolder.error'))
                 }
                 archiveId = started.archiveId
-                const fileName = started.fileName ?? `${label}.zip`
+                const fileName = started.fileName ?? suggestedName
                 let status = started
                 while (status.state !== 'ready') {
                     if (!status.success || status.state === 'error') {
@@ -581,18 +675,18 @@ function useWorkspaceFileActions(props: {
                     await new Promise((resolve) => setTimeout(resolve, ARCHIVE_POLL_MS))
                     status = await api.getWorkspaceArchiveStatus(props.sessionId, archiveId)
                 }
-                const size = status.size ?? 0
-                const parts: ArrayBuffer[] = []
-                let offset = 0
-                setFolderDownload({ dir, phase: 'downloading', percent: 0 })
-                while (offset < size) {
-                    const chunk = await api.readWorkspaceArchiveChunk(props.sessionId, archiveId, offset, ARCHIVE_CHUNK_BYTES)
-                    if (chunk.byteLength === 0) throw new Error(t('files.directories.downloadFolder.error'))
-                    parts.push(chunk)
-                    offset += chunk.byteLength
-                    setFolderDownload({ dir, phase: 'downloading', percent: Math.floor((offset / size) * 100) })
+                const size = status.size
+                const downloadError = t('files.directories.downloadFolder.error')
+                if (!status.success || size === undefined || !Number.isSafeInteger(size) || size < 0) {
+                    throw new Error(status.error ?? downloadError)
                 }
-                downloadBlob(fileName, new Blob(parts, { type: 'application/zip' }))
+                setFolderDownload({ dir, phase: 'downloading', percent: 0 })
+                await saveWorkspaceChunks({
+                    chunks: readWorkspaceDownload(api, props.sessionId, archiveId, size, downloadError),
+                    size, fileName, mimeType: 'application/zip', handle,
+                    browserLimitError: t('files.directories.download.error.browserLimit'),
+                    onProgress: (bytes) => setFolderDownload({ dir, phase: 'downloading', percent: Math.floor((bytes / size) * 100) }),
+                })
             } catch (error) {
                 notify(
                     t('files.directories.downloadFolder.failedNamed', { name: label }),
@@ -699,7 +793,7 @@ function useWorkspaceFileActions(props: {
     }
 }
 
-function PendingUploadRow(props: { upload: PendingUpload; indent: number }) {
+function PendingUploadRow(props: { upload: PendingUpload; indent: number; hasComposerColumn: boolean }) {
     const { t } = useTranslation()
     const percent = props.upload.size === 0
         ? (props.upload.loaded > 0 ? 100 : 0)
@@ -720,13 +814,13 @@ function PendingUploadRow(props: { upload: PendingUpload; indent: number }) {
                 aria-valuenow={percent}
                 aria-label={props.upload.name}
             />
-            <span className="relative h-7 w-7 shrink-0" />
-            <span className="relative h-4 w-4" />
+            {props.hasComposerColumn ? <span className="h-7 w-7 shrink-0" /> : null}
             <span className="relative opacity-60">
                 {props.upload.folder
                     ? <FolderIcon className="text-[var(--app-link)]" />
                     : <FileIcon fileName={props.upload.name} size={22} />}
             </span>
+            {props.upload.folder ? <span className="h-4 w-4 shrink-0" /> : null}
             <div className="relative min-w-0 flex-1">
                 <div className="truncate font-medium text-[var(--app-hint)]">{props.upload.name}</div>
                 <div className="truncate text-xs text-[var(--app-link)]">
@@ -888,7 +982,6 @@ function DirectoryFileRow(props: {
             {props.onAddToComposer ? (
                 <AddToComposerButton name={props.fileName} onClick={props.onAddToComposer} />
             ) : null}
-            <span className="h-4 w-4" />
             <FileIcon fileName={props.fileName} size={22} />
             {props.editing ? (
                 <div className="min-w-0 flex-1">
@@ -948,8 +1041,8 @@ function FolderRowLabel(props: {
             className="flex min-w-0 flex-1 items-center gap-3 py-2 pr-2 text-left"
             aria-expanded={props.isExpanded}
         >
-            <ChevronIcon collapsed={!props.isExpanded} className="shrink-0 text-[var(--app-hint)]" />
             <FolderIcon className="shrink-0 text-[var(--app-link)]" />
+            <ChevronIcon collapsed={!props.isExpanded} className="shrink-0 text-[var(--app-hint)]" />
             <div className="min-w-0 flex-1">
                 <div className="truncate font-medium">{props.label}</div>
             </div>
@@ -1006,15 +1099,31 @@ function DirectoryNode(props: {
     const editingPath = props.actions?.editingPath ?? null
     const folderDownloadHere = props.actions?.folderDownload?.dir === props.path ? props.actions.folderDownload : null
 
-    const handleDownload = async (filePath: string, fileName: string) => {
+    const handleDownload = async (filePath: string, fileName: string, size?: number) => {
         if (!props.api || downloadingPath) return
         setDownloadingPath(filePath)
+        const error = t('files.directories.download.error.default')
+        const browserLimitError = t('files.directories.download.error.browserLimit')
         try {
-            const result = await props.api.readSessionFile(props.sessionId, filePath)
-            if (!result.success || result.content === undefined) {
-                throw new Error(result.error ?? t('files.directories.download.error.default'))
+            let handle: FileSystemFileHandle | undefined
+            if (size === undefined || size > MAX_INLINE_WORKSPACE_DOWNLOAD_BYTES) {
+                try {
+                    handle = await pickWorkspaceDownloadFile(fileName)
+                } catch (error) {
+                    if (error instanceof DOMException && error.name === 'AbortError') return
+                    throw error
+                }
+                if (!handle && size !== undefined && size > MAX_BUFFERED_FILE_DOWNLOAD_BYTES) throw new Error(browserLimitError)
+            } else {
+                const result = await props.api.readSessionFile(props.sessionId, filePath)
+                if (result.success && result.content !== undefined) {
+                    downloadBase64File(fileName, result.content)
+                    return
+                }
+                // A file may have grown since the directory listing was fetched.
+                if (result.error !== 'File is too large to display inline') throw new Error(result.error ?? error)
             }
-            downloadBase64File(fileName, result.content)
+            await saveWorkspaceDownload(props.api, props.sessionId, filePath, fileName, handle, error, browserLimitError)
         } catch (error) {
             toast.addToast({
                 title: t('files.directories.download.error.title'),
@@ -1036,7 +1145,12 @@ function DirectoryNode(props: {
             <>
                 {side === 'after' && dropHere !== undefined && matches(dropHere) ? <DropMarker indent={childIndent} /> : null}
                 {pendingHere.filter((upload) => matches(upload.position)).map((upload) => (
-                    <PendingUploadRow key={upload.id} upload={upload} indent={childIndent} />
+                    <PendingUploadRow
+                        key={upload.id}
+                        upload={upload}
+                        indent={childIndent}
+                        hasComposerColumn={Boolean(props.onAddToComposer)}
+                    />
                 ))}
                 {side === 'before' && dropHere !== undefined && matches(dropHere) ? <DropMarker indent={childIndent} /> : null}
             </>
@@ -1072,8 +1186,8 @@ function DirectoryNode(props: {
                 ) : null}
                 {props.actions && editingPath === props.path && !isRoot ? (
                     <div className="flex min-w-0 flex-1 items-center gap-3 py-1.5 pr-2">
-                        <ChevronIcon collapsed={!isExpanded} className="shrink-0 text-[var(--app-hint)]" />
                         <FolderIcon className="shrink-0 text-[var(--app-link)]" />
+                        <ChevronIcon collapsed={!isExpanded} className="shrink-0 text-[var(--app-hint)]" />
                         <RenameInput
                             initialName={props.label}
                             selectStem={false}
@@ -1160,10 +1274,20 @@ function DirectoryNode(props: {
                         {/* Top of the folder: the drop marker, then in-flight uploads. */}
                         {isDropFolder ? <DropMarker indent={childIndent} /> : null}
                         {pendingHere.filter((upload) => upload.position === null).map((upload) => (
-                            <PendingUploadRow key={upload.id} upload={upload} indent={childIndent} />
+                            <PendingUploadRow
+                                key={upload.id}
+                                upload={upload}
+                                indent={childIndent}
+                                hasComposerColumn={Boolean(props.onAddToComposer)}
+                            />
                         ))}
                         {orphanPending.map((upload) => (
-                            <PendingUploadRow key={upload.id} upload={upload} indent={childIndent} />
+                            <PendingUploadRow
+                                key={upload.id}
+                                upload={upload}
+                                indent={childIndent}
+                                hasComposerColumn={Boolean(props.onAddToComposer)}
+                            />
                         ))}
 
                         {directories.map((entry) => {
@@ -1208,7 +1332,7 @@ function DirectoryNode(props: {
                                             }
                                             : undefined}
                                         onOpen={() => props.onOpenFile(filePath)}
-                                        onDownload={() => void handleDownload(filePath, entry.name)}
+                                        onDownload={() => void handleDownload(filePath, entry.name, entry.size)}
                                         onDelete={props.actions
                                             ? () => props.actions!.requestDelete(filePath, 'file')
                                             : undefined}

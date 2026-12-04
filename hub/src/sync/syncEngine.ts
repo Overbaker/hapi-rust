@@ -7585,7 +7585,10 @@ export class SyncEngine {
         sessionId: string,
         request: DistributiveOmit<WorkspaceArchiveRequest, 'cwd'>
     ): Promise<WorkspaceArchiveResponse> {
-        const target = this.getWorkspaceWriteTarget(sessionId, MACHINE_CAPABILITIES.WorkspaceFileArchive)
+        const capability = request.action === 'start-file'
+            ? MACHINE_CAPABILITIES.WorkspaceFileDownload
+            : MACHINE_CAPABILITIES.WorkspaceFileArchive
+        const target = this.getWorkspaceWriteTarget(sessionId, capability)
         if (!target.ok) return { success: false, error: target.error, code: target.code }
         return await this.rpcGateway.workspaceArchive(target.machineId, { ...request, cwd: target.cwd } as WorkspaceArchiveRequest)
     }

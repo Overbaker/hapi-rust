@@ -15,7 +15,8 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { runGitCommand } from './handlers/git'
 import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
-import { MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile } from './generatedImages'
+import { MAX_INLINE_WORKSPACE_DOWNLOAD_BYTES } from '@hapi/protocol/apiTypes'
+import { readBoundedRegularFile } from './generatedImages'
 import { getErrorMessage, rpcError } from './rpcResponses'
 import { WorkspaceArchiveManager } from './workspaceArchive'
 
@@ -121,7 +122,7 @@ type ResolvedWorkspacePath = { cwd: string; path: string } | { error: string }
 
 const OUTSIDE_WORKSPACE_ERROR = 'Path is outside workspace roots'
 const OUTSIDE_SESSION_WORKSPACE_ERROR = 'Path is outside the session workspace'
-export const MAX_WORKSPACE_FILE_BYTES = MAX_GENERATED_IMAGE_BYTES
+export const MAX_WORKSPACE_FILE_BYTES = MAX_INLINE_WORKSPACE_DOWNLOAD_BYTES
 
 function isWithinRoot(root: string, target: string): boolean {
     const child = relative(root, target)
@@ -679,6 +680,12 @@ export function registerWorkspaceFileHandlers(
                         const name = basename(resolved.path) || 'workspace'
                         const status = await archives.start(cwd.cwd, resolved.path, name)
                         return { ...status, fileName: `${name}.zip` }
+                    }
+                    case 'start-file': {
+                        const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path)
+                        if ('error' in resolved) return rpcError(resolved.error)
+                        const status = await archives.startFile(resolved.cwd, resolved.path)
+                        return { ...status, fileName: basename(resolved.path) }
                     }
                     case 'status':
                         return archives.status(cwd.cwd, data.archiveId)

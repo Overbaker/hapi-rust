@@ -26,7 +26,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { ProjectGroupRow } from '@/components/ProjectGroupRow'
-import { ArchiveIcon, CheckIcon, CopyIcon, HibernatedIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, PinOffIcon } from '@/components/icons'
+import { ArchiveIcon, CheckIcon, CopyIcon, HibernatedIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, MessagePlusIcon, PinOffIcon } from '@/components/icons'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { safeCopyToClipboard } from '@/lib/clipboard'
@@ -841,26 +841,6 @@ function ScopeContentIcon(props: { className?: string }) {
         >
             <path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2Z" />
             <path d="M8 8.5h9M8 12.5h6" />
-        </svg>
-    )
-}
-
-function PlusIcon(props: { className?: string }) {
-    return (
-        <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="24"
-            height="24"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className={props.className}
-        >
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
         </svg>
     )
 }
@@ -2061,6 +2041,7 @@ export function SessionList(props: {
     /** @deprecated Prefer `toolbarExtras` so each control has its own keep rank. */
     headerActions?: React.ReactNode
     toolbarExtras?: SessionToolbarExtra[]
+    headerTrailing?: React.ReactNode
     api: ApiClient | null
     titleSuggestionAvailable?: boolean
     machineLabelsById?: Record<string, string>
@@ -3049,7 +3030,7 @@ export function SessionList(props: {
                 title={t('sessions.group.new')}
                 aria-label={t('sessions.group.new')}
             >
-                <PlusIcon className="h-3.5 w-3.5" />
+                <MessagePlusIcon className="h-3.5 w-3.5" />
             </button>
         ) : null
     }
@@ -3495,7 +3476,7 @@ export function SessionList(props: {
         if (!showSearch) setSearchExpanded(false)
     }, [showSearch])
 
-    const showHeaderRow = showSearch || renderHeader || Boolean(props.headerActions) || Boolean(props.toolbarExtras?.length)
+    const showHeaderRow = showSearch || renderHeader || Boolean(props.headerActions) || Boolean(props.toolbarExtras?.length) || Boolean(props.headerTrailing)
     const sessionListRef = useRef<HTMLDivElement>(null)
 
     useEffect(() => () => {
@@ -3876,7 +3857,7 @@ export function SessionList(props: {
                                                 className="session-list-new-button flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--app-link)] transition-colors"
                                                 title={t('sessions.new')}
                                             >
-                                                <PlusIcon className="h-5 w-5" />
+                                                <MessagePlusIcon className="h-5 w-5" />
                                             </button>
                                         )
                                     })
@@ -3958,6 +3939,7 @@ export function SessionList(props: {
                             })()}
                         </div>
                     ) : null}
+                    {!(showSearch && searchExpanded) ? props.headerTrailing : null}
                 </div>
             ) : null}
 

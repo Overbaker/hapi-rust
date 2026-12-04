@@ -350,6 +350,37 @@ describe('DirectoryTree folder download', () => {
         }
     })
 
+    it('writes a ZIP over 2 GiB to disk in chunks without buffering it as a Blob', async () => {
+        const archiveId = 'd'.repeat(32)
+        const writable = {
+            write: vi.fn(async () => {}),
+            close: vi.fn(async () => {}),
+            abort: vi.fn(async () => {}),
+        }
+        const picker = vi.fn(async () => ({ createWritable: async () => writable }))
+        vi.stubGlobal('showSaveFilePicker', picker)
+        const api = {
+            startWorkspaceArchive: vi.fn(async () => ({ success: true, archiveId, state: 'ready', size: 3 * 1024 ** 3 })),
+            readWorkspaceArchiveChunk: vi.fn()
+                .mockResolvedValueOnce(new ArrayBuffer(4 * 1024 * 1024))
+                .mockRejectedValueOnce(new Error('Connection lost')),
+            releaseWorkspaceArchive: vi.fn(async () => ({ success: true })),
+        }
+        try {
+            renderTree({ api })
+            fireEvent.click(screen.getByRole('button', { name: 'Download src as zip' }))
+            expect(picker).toHaveBeenCalledWith({ suggestedName: 'src.zip' })
+            expect(api.startWorkspaceArchive).not.toHaveBeenCalled()
+            expect(await screen.findByText('Connection lost')).toBeInTheDocument()
+            expect(writable.write).toHaveBeenCalledTimes(1)
+            expect(writable.abort).toHaveBeenCalledTimes(1)
+            expect(writable.close).not.toHaveBeenCalled()
+            expect(api.releaseWorkspaceArchive).toHaveBeenCalledWith('session-1', archiveId)
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
     it('reports a folder that is too large', async () => {
         const api = {
             startWorkspaceArchive: vi.fn(async () => ({ success: false, code: 'too_large', error: 'Folder is too large to download' })),
@@ -447,5 +478,74 @@ describe('DirectoryTree folder drop', () => {
         dropFolder(docs)
         expect(await screen.findByText('1 of 2 files in docs could not be uploaded')).toBeTruthy()
         expect(uploadWorkspaceFileChunk.mock.calls.map((c) => (c[1] as { name: string }).name)).toEqual(['a.md', 'logo.png'])
+    })
+})
+
+describe('DirectoryTree single-file download', () => {
+    const chunkBytes = 4 * 1024 * 1024
+
+    it('saves a file over 25 MiB in sequential chunks and keeps its original name', async () => {
+        const fileName = 'showcase.3dm'
+        const size = 7 * chunkBytes + 1
+        const originalEntries = mocks.entries
+        mocks.entries = [{ name: fileName, type: 'file', size }]
+        const download = vi.spyOn(await import('@/lib/file-download'), 'downloadBlob').mockImplementation(() => {})
+        const archiveId = 'a'.repeat(32)
+        const api = {
+            readSessionFile: vi.fn(),
+            startWorkspaceArchive: vi.fn(async () => ({ success: true, archiveId, state: 'ready', size })),
+            readWorkspaceArchiveChunk: vi.fn(async (_session: string, _id: string, _offset: number, length: number) => new ArrayBuffer(length)),
+            releaseWorkspaceArchive: vi.fn(async () => ({ success: true })),
+        }
+
+        try {
+            renderTree({ api })
+            fireEvent.click(screen.getByRole('button', { name: `Download ${fileName}` }))
+            await waitFor(() => expect(api.releaseWorkspaceArchive).toHaveBeenCalledWith('session-1', archiveId))
+            expect(api.startWorkspaceArchive).toHaveBeenCalledWith('session-1', fileName, 'file')
+            expect(api.readSessionFile).not.toHaveBeenCalled()
+            expect(api.readWorkspaceArchiveChunk).toHaveBeenCalledTimes(8)
+            expect(api.readWorkspaceArchiveChunk).toHaveBeenLastCalledWith('session-1', archiveId, 7 * chunkBytes, 1)
+            expect(download).toHaveBeenCalledWith(fileName, expect.objectContaining({ size, type: 'application/octet-stream' }))
+        } finally {
+            mocks.entries = originalEntries
+            download.mockRestore()
+        }
+    })
+
+    it('writes a chunk to disk for a file over 2 GiB and aborts the local write on a failed chunk', async () => {
+        const size = 3 * 1024 ** 3
+        const originalEntries = mocks.entries
+        mocks.entries = [{ name: 'large.bin', type: 'file', size }]
+        const writable = {
+            write: vi.fn(async () => {}),
+            close: vi.fn(async () => {}),
+            abort: vi.fn(async () => {}),
+        }
+        const picker = vi.fn(async () => ({ createWritable: async () => writable }))
+        vi.stubGlobal('showSaveFilePicker', picker)
+        const archiveId = 'c'.repeat(32)
+        const api = {
+            startWorkspaceArchive: vi.fn(async () => ({ success: true, archiveId, state: 'ready', size })),
+            readWorkspaceArchiveChunk: vi.fn()
+                .mockResolvedValueOnce(new ArrayBuffer(chunkBytes))
+                .mockRejectedValueOnce(new Error('Connection lost')),
+            releaseWorkspaceArchive: vi.fn(async () => ({ success: true })),
+        }
+
+        try {
+            renderTree({ api })
+            fireEvent.click(screen.getByRole('button', { name: 'Download large.bin' }))
+            expect(picker).toHaveBeenCalledWith({ suggestedName: 'large.bin' })
+            expect(api.startWorkspaceArchive).not.toHaveBeenCalled()
+            expect(await screen.findByText('Connection lost')).toBeInTheDocument()
+            expect(writable.write).toHaveBeenCalledTimes(1)
+            expect(writable.close).not.toHaveBeenCalled()
+            expect(writable.abort).toHaveBeenCalledTimes(1)
+            expect(api.releaseWorkspaceArchive).toHaveBeenCalledWith('session-1', archiveId)
+        } finally {
+            mocks.entries = originalEntries
+            vi.unstubAllGlobals()
+        }
     })
 })

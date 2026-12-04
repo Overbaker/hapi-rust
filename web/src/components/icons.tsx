@@ -263,6 +263,17 @@ export function MessageIcon(props: IconProps) {
     )
 }
 
+export function MessagePlusIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+            <path d="M12 8v6M9 11h6" />
+        </>,
+        props,
+        1.75
+    )
+}
+
 /** Spinner spokes; callers add the spin animation and color. */
 export function LoaderIcon(props: IconProps) {
     return createIcon(
@@ -390,6 +401,18 @@ export function ComputerIcon(props: IconProps) {
         <>
             <rect x="3" y="4" width="18" height="12" rx="2" />
             <path d="M8 20h8M12 16v4" />
+        </>,
+        props,
+        1.75
+    )
+}
+
+export function ComputerPlusIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M8 20h8M12 16v4" />
+            <path d="M12 7v6M9 10h6" />
         </>,
         props,
         1.75
