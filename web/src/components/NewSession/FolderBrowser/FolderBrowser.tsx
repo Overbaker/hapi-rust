@@ -20,6 +20,8 @@ import { apiErrorMessage, type ApiClient } from '@/api/client'
 import type { Machine } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
 import { getMachineTitle } from '@/hooks/useMachineLabels'
+import { getNamespaceFromToken } from '@/hooks/useOwnerSettingsAccess'
+import { useOptionalAppContext } from '@/lib/app-context'
 import { useDelayedFlag } from '@/hooks/useDelayedFlag'
 import { SelectControl } from '@/components/ui/select-control'
 import { CollapseIcon, ExpandIcon, FolderPlusIcon, SidebarIcon } from '@/components/icons'
@@ -245,6 +247,9 @@ export function FolderBrowser(props: FolderBrowserProps) {
         enabled: machine !== null,
     })
 
+    // Shared machines give each person a folder named after their namespace; it is the default start.
+    const appToken = useOptionalAppContext()?.token
+    const personalFolderName = useMemo(() => appToken ? getNamespaceFromToken(appToken) : null, [appToken])
     const candidates = useMemo(() => computeAutoCandidates({
         routeDirectory: routeActive ? routeDirectory : undefined,
         recentPaths: autoCandidates.recentPaths,
@@ -252,7 +257,8 @@ export function FolderBrowser(props: FolderBrowserProps) {
         workspaceRoots,
         homeDir,
         isWindowsMachine,
-    }), [routeActive, routeDirectory, autoCandidates.recentPaths, autoCandidates.recentProjectPaths, workspaceRoots, homeDir, isWindowsMachine])
+        personalFolderName,
+    }), [routeActive, routeDirectory, autoCandidates.recentPaths, autoCandidates.recentProjectPaths, workspaceRoots, homeDir, isWindowsMachine, personalFolderName])
     const firstCandidateKey = candidates[0] ? directoryCacheKey(candidates[0].path, platform) : ''
 
     const resolveInitialLocation = useEffectEvent(async (isCancelled: () => boolean) => {
