@@ -23,6 +23,7 @@ import {
     getMcpVersionStatusKind,
     hasChangedPendingVersion,
     isMcpVersionCarriedOver,
+    isMcpVersionUndecided,
     looksLikeCodeExecution,
     MCP_BULK_CHOICES,
     mcpBulkRowKey,
@@ -90,7 +91,7 @@ function VersionActions(props: { target: ToolRef; version: AppBridgeMcpToolVersi
         { key: 'approveWriteConfirm', current: kind === 'approvedWriteConfirm', run: () => approve('write', true) },
         { key: 'approveScript', current: kind === 'approvedScript', run: () => approve('script', true) },
         { key: 'reject', current: kind === 'rejected', destructive: true, run: () => props.onDecide({ decision: 'reject', ...props.target }) },
-        { key: 'reset', current: kind === 'pending', run: () => props.onDecide({ decision: 'reset', ...props.target }) },
+        { key: 'reset', current: kind === 'pending' || props.version.autoApproved, run: () => props.onDecide({ decision: 'reset', ...props.target }) },
     ]
     return (
         <div className="flex flex-wrap gap-2">
@@ -119,6 +120,11 @@ function VersionCard(props: { serverId: string; toolName: string; version: AppBr
         <div data-testid="mcp-tool-version" className="space-y-2 rounded-lg border border-[var(--app-border)] px-3 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge version={version} />
+                {version.autoApproved ? (
+                    <span data-testid="mcp-auto-approved" className={`${badgeBase} border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-[var(--app-hint)]`}>
+                        {t('settings.apps.mcp.autoApproved')}
+                    </span>
+                ) : null}
                 {isMcpVersionCarriedOver(version) ? (
                     <span data-testid="mcp-carried-over" className={`${badgeBase} border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-[var(--app-hint)]`}>
                         {t('settings.apps.mcp.carriedOver')}
@@ -306,7 +312,7 @@ function ServerReview(props: { server: AppBridgeMcpReviewServer; busy: boolean; 
     const queryClient = useQueryClient()
     const { server } = props
     const names = server.names.filter((name) => name.trim()).join(', ')
-    const hasPendingNewest = server.tools.some((tool) => tool.versions[0]?.status === 'pending')
+    const hasPendingNewest = server.tools.some((tool) => isMcpVersionUndecided(tool.versions[0]))
     const [bulkOpen, setBulkOpen] = useState(false)
     const [bulkResult, setBulkResult] = useState<BulkResult | null>(null)
     const [confirmCarryOver, setConfirmCarryOver] = useState(false)
@@ -444,7 +450,7 @@ export default function SettingsAppsMcpReviewPage() {
     const { api } = useAppContext()
     const { t } = useTranslation()
     const queryClient = useQueryClient()
-    const [filter, setFilter] = useState<McpReviewFilter>('pending')
+    const [filter, setFilter] = useState<McpReviewFilter>('all')
 
     const overviewQuery = useAppBridgeOverviewQuery()
     const isReviewer = overviewQuery.data?.isMcpReviewer === true

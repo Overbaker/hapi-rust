@@ -79,6 +79,7 @@ const SCHEMA_SQL = `
         confirm_in_app INTEGER NOT NULL DEFAULT 0,
         reviewed_at INTEGER NOT NULL,
         reviewed_by TEXT NOT NULL,
+        auto INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (server_id, tool_name, fingerprint)
     );
 `
@@ -93,6 +94,8 @@ export type McpToolReview = {
     confirmInApp: boolean
     reviewedAt: number
     reviewedBy: string
+    /** Set by the hub's default (no reviewer decided this tool); absent or false for reviewer decisions. */
+    auto?: boolean
 }
 
 export type StoredMcpToolVersion = {
@@ -162,6 +165,10 @@ export class AppBridgeStore {
         const settingsColumns = this.db.prepare('PRAGMA table_info(app_bridge_settings)').all() as Array<{ name: string }>
         if (!settingsColumns.some((column) => column.name === 'script_enabled')) {
             this.db.exec('ALTER TABLE app_bridge_settings ADD COLUMN script_enabled INTEGER')
+        }
+        const reviewColumns = this.db.prepare('PRAGMA table_info(app_bridge_mcp_reviews)').all() as Array<{ name: string }>
+        if (!reviewColumns.some((column) => column.name === 'auto')) {
+            this.db.exec('ALTER TABLE app_bridge_mcp_reviews ADD COLUMN auto INTEGER NOT NULL DEFAULT 0')
         }
         this.db.prepare('DELETE FROM app_bridge_calls WHERE created_at < ?').run(Date.now() - CALL_RETENTION_MS)
     }
@@ -302,13 +309,13 @@ export class AppBridgeStore {
 
     getMcpReview(serverId: string, toolName: string, fingerprint: string): McpToolReview | null {
         const row = this.db.prepare(`
-            SELECT status, tier, confirm_in_app, reviewed_at, reviewed_by FROM app_bridge_mcp_reviews
+            SELECT status, tier, confirm_in_app, reviewed_at, reviewed_by, auto FROM app_bridge_mcp_reviews
             WHERE server_id = ? AND tool_name = ? AND fingerprint = ?
         `).get(serverId, toolName, fingerprint) as {
-            status: 'approved' | 'rejected'; tier: 'read' | 'write' | 'script' | null; confirm_in_app: number; reviewed_at: number; reviewed_by: string
+            status: 'approved' | 'rejected'; tier: 'read' | 'write' | 'script' | null; confirm_in_app: number; reviewed_at: number; reviewed_by: string; auto: number
         } | null
         return row
-            ? { status: row.status, tier: row.tier, confirmInApp: row.confirm_in_app === 1, reviewedAt: row.reviewed_at, reviewedBy: row.reviewed_by }
+            ? { status: row.status, tier: row.tier, confirmInApp: row.confirm_in_app === 1, reviewedAt: row.reviewed_at, reviewedBy: row.reviewed_by, auto: row.auto === 1 }
             : null
     }
 
@@ -322,23 +329,30 @@ export class AppBridgeStore {
     setMcpReview(serverId: string, toolName: string, fingerprint: string, review: McpToolReview): void {
         this.db.prepare(`
             INSERT INTO app_bridge_mcp_reviews
-                (server_id, tool_name, fingerprint, status, tier, confirm_in_app, reviewed_at, reviewed_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (server_id, tool_name, fingerprint, status, tier, confirm_in_app, reviewed_at, reviewed_by, auto)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(server_id, tool_name, fingerprint) DO UPDATE SET
                 status = excluded.status, tier = excluded.tier, confirm_in_app = excluded.confirm_in_app,
-                reviewed_at = excluded.reviewed_at, reviewed_by = excluded.reviewed_by
-        `).run(serverId, toolName, fingerprint, review.status, review.tier, review.confirmInApp ? 1 : 0, review.reviewedAt, review.reviewedBy)
+                reviewed_at = excluded.reviewed_at, reviewed_by = excluded.reviewed_by, auto = excluded.auto
+        `).run(serverId, toolName, fingerprint, review.status, review.tier, review.confirmInApp ? 1 : 0, review.reviewedAt, review.reviewedBy, review.auto ? 1 : 0)
     }
 
-    /** The most recent approval of any other version of this tool. */
+    /** The most recent reviewer approval (not a hub default) of any version of this tool. */
     latestApprovedReview(serverId: string, toolName: string): McpToolReview | null {
         const row = this.db.prepare(`
             SELECT status, tier, confirm_in_app, reviewed_at, reviewed_by FROM app_bridge_mcp_reviews
-            WHERE server_id = ? AND tool_name = ? AND status = 'approved' ORDER BY reviewed_at DESC LIMIT 1
+            WHERE server_id = ? AND tool_name = ? AND status = 'approved' AND auto = 0 ORDER BY reviewed_at DESC LIMIT 1
         `).get(serverId, toolName) as {
             status: 'approved'; tier: McpToolReview['tier']; confirm_in_app: number; reviewed_at: number; reviewed_by: string
         } | null
         return row ? { status: row.status, tier: row.tier, confirmInApp: row.confirm_in_app === 1, reviewedAt: row.reviewed_at, reviewedBy: row.reviewed_by } : null
+    }
+
+    /** Whether a reviewer approved or rejected any version of this tool (hub defaults do not count). */
+    hasReviewerDecision(serverId: string, toolName: string): boolean {
+        return this.db.prepare(
+            'SELECT 1 FROM app_bridge_mcp_reviews WHERE server_id = ? AND tool_name = ? AND auto = 0 LIMIT 1'
+        ).get(serverId, toolName) !== null
     }
 
     getCarryOver(serverId: string): boolean {

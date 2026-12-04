@@ -100,12 +100,17 @@ export function mcpSuggestionToChoice(suggestion: AppBridgeTierSuggestion): McpB
     return 'read'
 }
 
-/** Tools whose newest version waits for review, with the suggested decision for each. */
+/** No reviewer decided this version: it waits for review or carries the hub's default approval. */
+export function isMcpVersionUndecided(version: Pick<AppBridgeMcpToolVersion, 'status' | 'autoApproved'> | undefined): boolean {
+    return version?.status === 'pending' || version?.autoApproved === true
+}
+
+/** Tools whose newest version no reviewer decided yet, with the suggested decision for each. */
 export function buildMcpBulkRows(server: AppBridgeMcpReviewServer): McpBulkRow[] {
     const rows: McpBulkRow[] = []
     for (const tool of server.tools) {
         const newest = tool.versions[0]
-        if (newest?.status !== 'pending') continue
+        if (!newest || !isMcpVersionUndecided(newest)) continue
         const suggestion = suggestMcpToolTier({ name: tool.name, description: newest.description, inputSchema: newest.inputSchema })
         rows.push({ toolName: tool.name, version: newest, suggestion, suggested: mcpSuggestionToChoice(suggestion) })
     }

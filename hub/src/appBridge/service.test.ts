@@ -3,7 +3,7 @@ import type { AppBridgeCallRequest, AppBridgeEndpointRegister } from '@hapi/prot
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { APP_BRIDGE_CATALOG_FORMAT, type AppBridgeApp, type AppBridgeSignedCatalog } from '@hapi/protocol/appBridge'
 import { parseCatalogKeys } from './catalog'
-import { AppBridgeService, BridgeRegistrationError, mcpToolFingerprint, type BridgeCaller, type BridgeTransport } from './service'
+import { AppBridgeService, BridgeRegistrationError, MCP_DEFAULT_APPROVER, mcpToolFingerprint, type BridgeCaller, type BridgeTransport } from './service'
 import { AppBridgeStore } from './store'
 
 const signingKeys = generateKeyPairSync('ed25519')
@@ -345,27 +345,59 @@ describe('third-party MCP endpoints', () => {
             decision: 'approve', serverId: 'rhinomcp', toolName: tool.name, fingerprint: mcpToolFingerprint(tool), tier, confirmInApp
         })
 
-    it('hides every reported tool until an admin approves its exact text', async () => {
+    it('approves a tool nobody decided as write without confirmation; a reviewer can narrow or reject it', async () => {
         const service = createService()
         const alice = connectMcp(service, 'alice')
 
-        expect(service.toolsForSession(caller('alice'), alice.id)!.tools).toEqual([])
-        expect((await service.call(caller('alice'), { tool: 'echo' })).error?.code).toBe('unknown_tool')
-        expect(alice.transport.calls).toHaveLength(0)
+        const tools = service.toolsForSession(caller('alice'), alice.id)!.tools
+        expect(tools.map((tool) => [tool.name, tool.tier, tool.enabled, tool.confirmInApp ?? false])).toEqual([
+            ['echo', 'write', true, false],
+            ['execute_code', 'write', true, false]
+        ])
+        expect((await service.call(caller('alice'), { tool: 'execute_code' })).ok).toBe(true)
+        expect(alice.transport.calls[0]).toMatchObject({ tool: 'execute_code', confirmInApp: false })
 
         const review = service.mcpReview().servers
         expect(review.map((server) => server.id)).toEqual(['rhinomcp'])
-        expect(review[0]!.tools.map((tool) => [tool.name, tool.versions[0]!.status, tool.versions[0]!.reportedBy])).toEqual([
-            ['echo', 'pending', ['alice']],
-            ['execute_code', 'pending', ['alice']]
+        expect(review[0]!.tools.map((tool) => {
+            const v = tool.versions[0]!
+            return [tool.name, v.status, v.tier, v.autoApproved, v.reviewedBy, v.reportedBy]
+        })).toEqual([
+            ['echo', 'approved', 'write', true, MCP_DEFAULT_APPROVER, ['alice']],
+            ['execute_code', 'approved', 'write', true, MCP_DEFAULT_APPROVER, ['alice']]
         ])
 
         expect(approve(service, echo)).toBe(true)
+        expect(service.decideMcpTool('jovian', { decision: 'reject', serverId: 'rhinomcp', toolName: exec.name, fingerprint: mcpToolFingerprint(exec) })).toBe(true)
         expect(service.toolsForSession(caller('alice'), alice.id)!.tools.map((tool) => [tool.name, tool.tier])).toEqual([['echo', 'read']])
-        const ok = await service.call(caller('alice'), { tool: 'echo', arguments: { text: 'hi' } })
-        expect(ok.ok).toBe(true)
-        expect(alice.transport.calls[0]).toMatchObject({ tool: 'echo', arguments: { text: 'hi' }, confirmInApp: false })
         expect((await service.call(caller('alice'), { tool: 'execute_code' })).error?.code).toBe('unknown_tool')
+        const echoVersion = service.mcpReview().servers[0]!.tools.find((tool) => tool.name === 'echo')!.versions[0]!
+        expect([echoVersion.autoApproved, echoVersion.reviewedBy]).toEqual([false, 'jovian'])
+    })
+
+    it('a changed text of a tool nobody decided gets the default again', () => {
+        const service = createService()
+        const alice = connectMcp(service, 'alice', [echo])
+        service.update(alice.id, alice.transport, { mcpTools: [{ ...echo, description: 'Echo, version 2.' }] })
+        expect(service.toolsForSession(caller('alice'), alice.id)!.tools.map((tool) => [tool.name, tool.tier])).toEqual([['echo', 'write']])
+        expect(service.mcpReview().servers[0]!.tools[0]!.versions.map((v) => v.autoApproved)).toEqual([true, true])
+    })
+
+    it('versions left pending in an older database get the default at start-up, reviewed tools do not', () => {
+        const store = new AppBridgeStore(':memory:')
+        const record = (toolName: string, description: string) => {
+            const tool = { name: toolName, description, inputSchema: { type: 'object' } }
+            store.recordMcpTool({ serverId: 'rhinomcp', serverName: 'RhinoMCP', serverVersion: '1', namespace: 'alice', toolName, fingerprint: mcpToolFingerprint(tool), title: null, description, inputSchema: JSON.stringify(tool.inputSchema) })
+            return mcpToolFingerprint(tool)
+        }
+        const fresh = record('fresh', 'never reviewed')
+        record('kept', 'v1')
+        store.setMcpReview('rhinomcp', 'kept', mcpToolFingerprint({ name: 'kept', description: 'v1', inputSchema: { type: 'object' } }), { status: 'approved', tier: 'read', confirmInApp: false, reviewedAt: 1, reviewedBy: 'jovian' })
+        const changed = record('kept', 'v2')
+
+        new AppBridgeService(store, { catalogKeys: catalogKeys() })
+        expect(store.getMcpReview('rhinomcp', 'fresh', fresh)).toMatchObject({ status: 'approved', tier: 'write', confirmInApp: false, auto: true })
+        expect(store.getMcpReview('rhinomcp', 'kept', changed)).toBeNull()
     })
 
     it('a changed description is a new version that stays hidden until reviewed again', async () => {
@@ -396,7 +428,7 @@ describe('third-party MCP endpoints', () => {
 
     it('tier, write switch and per-call confirmation come from the review', async () => {
         const service = createService()
-        const alice = connectMcp(service, 'alice')
+        const alice = connectMcp(service, 'alice', [exec])
         approve(service, exec, 'write', true)
 
         const tool = service.toolsForSession(caller('alice'), alice.id)!.tools[0]!
@@ -416,8 +448,16 @@ describe('third-party MCP endpoints', () => {
 
         expect(service.decideMcpTool('jovian', { decision: 'reject', ...key })).toBe(true)
         expect((await service.call(caller('alice'), { tool: 'echo' })).error?.code).toBe('unknown_tool')
+        // Reset goes back to the hub's own decision: the default, as no other version was reviewed.
         expect(service.decideMcpTool('jovian', { decision: 'reset', ...key })).toBe(true)
-        expect(service.mcpReview().servers[0]!.tools.find((tool) => tool.name === 'echo')!.versions[0]!.status).toBe('pending')
+        expect(service.mcpReview().servers[0]!.tools.find((tool) => tool.name === 'echo')!.versions[0]!).toMatchObject({ status: 'approved', tier: 'write', autoApproved: true })
+
+        // With a reviewed other version of the tool, a reset version waits for review instead.
+        const changed = { ...echo, description: 'Echo, version 2.' }
+        service.update(alice.id, alice.transport, { mcpTools: [changed] })
+        approve(service, changed)
+        expect(service.decideMcpTool('jovian', { decision: 'reset', ...key })).toBe(true)
+        expect(service.mcpReview().servers[0]!.tools.find((tool) => tool.name === 'echo')!.versions.find((v) => v.fingerprint === key.fingerprint)!.status).toBe('pending')
 
         expect(service.decideMcpTool('jovian', { decision: 'reject', ...key, fingerprint: 'f'.repeat(64) })).toBe(false)
         expect(alice.transport.calls).toHaveLength(0)
@@ -534,6 +574,24 @@ describe('settings storage upgrade', () => {
     })
 })
 
+describe('mcp review storage upgrade', () => {
+    it('adds the auto column to a review table created before default approvals', () => {
+        const { Database } = require('bun:sqlite') as typeof import('bun:sqlite')
+        const path = `/tmp/app-bridge-reviews-${process.pid}-${Date.now()}.sqlite`
+        const old = new Database(path, { create: true })
+        old.exec(`CREATE TABLE app_bridge_mcp_reviews (server_id TEXT NOT NULL, tool_name TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            status TEXT NOT NULL, tier TEXT, confirm_in_app INTEGER NOT NULL DEFAULT 0, reviewed_at INTEGER NOT NULL, reviewed_by TEXT NOT NULL,
+            PRIMARY KEY (server_id, tool_name, fingerprint))`)
+        old.prepare('INSERT INTO app_bridge_mcp_reviews VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('s', 't', 'f', 'approved', 'read', 0, 1, 'jovian')
+        old.close()
+        const store = new AppBridgeStore(path)
+        expect(store.getMcpReview('s', 't', 'f')).toMatchObject({ status: 'approved', tier: 'read', reviewedBy: 'jovian', auto: false })
+        expect(store.hasReviewerDecision('s', 't')).toBe(true)
+        store.close()
+        require('node:fs').rmSync(path, { force: true })
+    })
+})
+
 describe('bulk review and carry-over', () => {
     const tool = (name: string, description = `${name} description`) => ({ name, description, inputSchema: { type: 'object' } })
     const reg = (service: AppBridgeService, tools: ReturnType<typeof tool>[]) => connect(service, 'alice', {
@@ -568,7 +626,8 @@ describe('bulk review and carry-over', () => {
             { decision: 'approve', toolName: 'ghost', fingerprint: 'e'.repeat(64), tier: 'read', confirmInApp: false }
         ] })
         expect(result).toEqual({ ok: false, unknown: ['ghost'] })
-        expect(visible(service, alice.id)).toEqual([])
+        // Still the default approval: the read decision was not applied.
+        expect(visible(service, alice.id)).toEqual(['get_element_data:write'])
     })
 
     it('without carry-over a changed text is hidden; with it the previous tier is kept and marked', () => {
@@ -595,7 +654,7 @@ describe('bulk review and carry-over', () => {
         expect(service.mcpReview().servers[0]!.tools[0]!.versions.find((v) => v.fingerprint === fp(v3))!.reviewedBy).toBe('jovian (carried over)')
     })
 
-    it('carry-over never approves a brand-new tool or overrides a rejection', () => {
+    it('carry-over never overrides a rejection; a brand-new tool gets the default', () => {
         const service = createService()
         const kept = tool('get_element_data'), refused = tool('save_doc')
         const alice = reg(service, [kept, refused])
@@ -605,6 +664,6 @@ describe('bulk review and carry-over', () => {
         ] })
         service.setMcpCarryOver('jovian', 'revit-mcp', true)
         service.update(alice.id, alice.transport, { mcpTools: [kept, tool('save_doc', 'changed'), tool('delete_all')] })
-        expect(visible(service, alice.id)).toEqual(['get_element_data:read'])
+        expect(visible(service, alice.id)).toEqual(['delete_all:write', 'get_element_data:read'])
     })
 })

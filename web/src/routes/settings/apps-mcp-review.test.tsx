@@ -40,6 +40,7 @@ function version(fingerprint: string, overrides: Partial<AppBridgeMcpToolVersion
         lastSeenAt: Date.UTC(2026, 10, 2),
         reportedBy: ['alice', 'bob'],
         carriedOver: false,
+        autoApproved: false,
         ...overrides,
     }
 }
@@ -201,25 +202,42 @@ describe('SettingsAppsMcpReviewPage', () => {
         expect(within(toolCard('get_document_info')).queryByText('May run code')).not.toBeInTheDocument()
     })
 
-    it('filters to tools with a pending version by default', async () => {
+    it('shows every tool by default (most are approved by the hub default) and can filter to pending ones', async () => {
         renderPage()
         await screen.findByText('rhinomcp')
 
-        expect(screen.getByRole('radio', { name: 'Pending only' })).toHaveAttribute('aria-checked', 'true')
-        expect(screen.getByText('get_document_info')).toBeInTheDocument()
-        expect(screen.queryByText('create_box')).not.toBeInTheDocument()
-        expect(screen.queryByText('run_python_script')).not.toBeInTheDocument()
-
-        fireEvent.click(screen.getByRole('radio', { name: 'All' }))
+        expect(screen.getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
         expect(screen.getByText('create_box')).toBeInTheDocument()
         expect(screen.getByText('run_python_script')).toBeInTheDocument()
         expect(within(newestVersion('run_rhino_python')).getByTestId('mcp-status')).toHaveTextContent('Approved · script')
+
+        fireEvent.click(screen.getByRole('radio', { name: 'Pending only' }))
+        expect(screen.getByText('get_document_info')).toBeInTheDocument()
+        expect(screen.queryByText('create_box')).not.toBeInTheDocument()
+        expect(screen.queryByText('run_python_script')).not.toBeInTheDocument()
     })
 
     it('shows an empty state when nothing is pending', async () => {
         api.getAppBridgeMcpReview.mockResolvedValue({ ...review(), servers: [{ id: 'rhinomcp', names: [], carryOverApprovals: false, tools: [review().servers[0].tools[1]] }] })
         renderPage()
+        await screen.findByText('rhinomcp')
+        fireEvent.click(screen.getByRole('radio', { name: 'Pending only' }))
         expect(await screen.findByText('Nothing waiting for review.')).toBeInTheDocument()
+    })
+
+    it('marks default approvals and disables resetting them', async () => {
+        const auto = review()
+        auto.servers[0].tools[1].versions[0] = version(FP_BOX, { status: 'approved', tier: 'write', confirmInApp: false, reviewedBy: 'hub default', reviewedAt: 1, autoApproved: true })
+        api.getAppBridgeMcpReview.mockResolvedValue(auto)
+        renderPage()
+        await screen.findByText('rhinomcp')
+
+        const box = newestVersion('create_box')
+        expect(within(box).getByTestId('mcp-status')).toHaveTextContent('Approved · write')
+        expect(within(box).getByTestId('mcp-auto-approved')).toHaveTextContent('auto-approved')
+        expect(within(box).getByRole('button', { name: 'Reset to default' })).toBeDisabled()
+        expect(within(box).getByRole('button', { name: 'Approve as read' })).toBeEnabled()
+        expect(within(newestVersion('get_document_info')).queryByTestId('mcp-auto-approved')).not.toBeInTheDocument()
     })
 
     it.each([
@@ -242,18 +260,17 @@ describe('SettingsAppsMcpReviewPage', () => {
         })
     })
 
-    it('resets a decided version back to pending and shows the returned review', async () => {
+    it('resets a decided version back to the default and shows the returned review', async () => {
         const updated = review()
-        updated.servers[0].tools[1].versions[0] = version(FP_BOX)
+        updated.servers[0].tools[1].versions[0] = version(FP_BOX, { status: 'approved', tier: 'write', confirmInApp: false, reviewedBy: 'hub default', reviewedAt: 1, autoApproved: true })
         api.decideAppBridgeMcpTool.mockResolvedValue(updated)
         renderPage()
         await screen.findByText('rhinomcp')
-        fireEvent.click(screen.getByRole('radio', { name: 'All' }))
 
         const box = newestVersion('create_box')
         expect(within(box).getByTestId('mcp-status')).toHaveTextContent('Approved · write, confirm each call')
         expect(within(box).getByRole('button', { name: 'Approve as write, confirm each call in the app' })).toBeDisabled()
-        fireEvent.click(within(box).getByRole('button', { name: 'Reset to pending' }))
+        fireEvent.click(within(box).getByRole('button', { name: 'Reset to default' }))
 
         await waitFor(() => expect(api.decideAppBridgeMcpTool).toHaveBeenCalledTimes(1))
         expect(api.decideAppBridgeMcpTool.mock.calls[0][0]).toStrictEqual({
@@ -262,8 +279,9 @@ describe('SettingsAppsMcpReviewPage', () => {
             toolName: 'create_box',
             fingerprint: FP_BOX,
         })
-        await waitFor(() => expect(within(newestVersion('create_box')).getByTestId('mcp-status')).toHaveTextContent('Pending'))
-        expect(within(newestVersion('create_box')).getByRole('button', { name: 'Reset to pending' })).toBeDisabled()
+        await waitFor(() => expect(within(newestVersion('create_box')).getByTestId('mcp-auto-approved')).toBeInTheDocument())
+        expect(within(newestVersion('create_box')).getByTestId('mcp-status')).toHaveTextContent('Approved · write')
+        expect(within(newestVersion('create_box')).getByRole('button', { name: 'Reset to default' })).toBeDisabled()
     })
 
     it('reports a decision for a version the hub no longer knows', async () => {
@@ -298,6 +316,15 @@ describe('SettingsAppsMcpReviewPage', () => {
             renderPage()
             expect(await screen.findByText('get_layers')).toBeInTheDocument()
             expect(screen.queryByRole('button', { name: 'Review all' })).not.toBeInTheDocument()
+        })
+
+        it('also covers tools on the default approval, so a reviewer can narrow them in one step', async () => {
+            const auto = version(FP_BOX, { status: 'approved', tier: 'write', confirmInApp: false, reviewedBy: 'hub default', reviewedAt: 1, autoApproved: true })
+            api.getAppBridgeMcpReview.mockResolvedValue({ ...review(), servers: [{ ...bulkReview().servers[0], tools: [{ name: 'create_box', versions: [auto] }, bulkReview().servers[0].tools[5]] }] })
+            renderPage()
+            fireEvent.click(await screen.findByRole('button', { name: 'Review all' }))
+            const panel = screen.getByTestId('mcp-bulk-panel')
+            expect(within(panel).getAllByTestId('mcp-bulk-row').map((el) => el.dataset.tool)).toEqual(['create_box'])
         })
 
         it('lists only pending newest versions with the suggestion preselected', async () => {

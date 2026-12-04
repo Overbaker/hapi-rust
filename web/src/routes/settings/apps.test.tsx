@@ -136,7 +136,7 @@ describe('SettingsAppsPage', () => {
     it('shows reviewers a link to the MCP tool review with the pending count', async () => {
         api.getAppBridgeOverview.mockResolvedValue(overview({ isMcpReviewer: true }))
         const version = (fingerprint: string, status: 'pending' | 'approved' | 'rejected') => ({
-            fingerprint, description: '', inputSchema: {}, status, serverVersions: [], firstSeenAt: 1, lastSeenAt: 1, reportedBy: [], carriedOver: false,
+            fingerprint, description: '', inputSchema: {}, status, serverVersions: [], firstSeenAt: 1, lastSeenAt: 1, reportedBy: [], carriedOver: false, autoApproved: false,
         })
         const review: AppBridgeMcpReviewResponse = {
             reviewerSync: { hubReviewers: ['jovian'], portal: { configured: false, reviewers: [], lastSyncAt: null, lastError: null } },

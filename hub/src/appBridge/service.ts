@@ -111,6 +111,16 @@ export function mcpToolFingerprint(tool: AppBridgeMcpTool): string {
 /** Marks a decision the hub copied from an earlier approved version. */
 const CARRIED_OVER_SUFFIX = ' (carried over)'
 
+/**
+ * What a third-party MCP tool gets when no reviewer has decided about it: approved with the most
+ * freedom an agent can have, i.e. write tier without per-call confirmation in the app. (Script tier
+ * would be stricter: it needs the namespace's script switch and a confirmation on every call.)
+ * Reviewers can still narrow or reject any tool; their decisions are never overridden.
+ */
+export const MCP_DEFAULT_APPROVAL = { tier: 'write', confirmInApp: false } as const
+/** Shown as the reviewer of a default approval. */
+export const MCP_DEFAULT_APPROVER = 'hub default'
+
 export type AppBridgeServiceOptions = {
     /** Namespaces allowed to review third-party MCP tools. Empty: only the `default` namespace. */
     mcpReviewers?: string[]
@@ -164,6 +174,10 @@ export class AppBridgeService {
         this.catalogs = new CatalogVerifier(options.catalogKeys ?? new Map())
         this.updates = options.updates ?? null
         this.updates?.refresh()
+        // Versions reported before default approval existed (or left pending by a reset) get it now.
+        for (const version of store.listMcpTools()) {
+            if (!version.review) this.applyDefaultDecision(version.serverId, version.toolName, version.fingerprint)
+        }
     }
 
     // ---------- plugin side ----------
@@ -377,7 +391,7 @@ export class AppBridgeService {
         const tool = this.availableTools(endpoint).find((candidate) => candidate.name === body.tool)
         if (!tool) {
             const hint = endpoint.app === 'mcp'
-                ? ' Third-party MCP tools are usable only after a hub admin approved them.'
+                ? ' A hub reviewer may have rejected this third-party MCP tool, or it changed after a review and waits for a new one.'
                 : ''
             return failure('unknown_tool', `Tool "${body.tool}" is not available on this ${endpoint.app} endpoint. Use app_tools to list its tools.${hint}`, { endpoint: summary })
         }
@@ -441,8 +455,8 @@ export class AppBridgeService {
 
     /**
      * Built-in apps: hub catalog ∩ what the plugin implements.
-     * mcp: only tool versions an admin approved, matched by exact fingerprint, so a changed
-     * description from the workstation is never shown to an agent until reviewed again.
+     * mcp: only approved tool versions (by a reviewer or by the hub default), matched by exact
+     * fingerprint, so a changed text of a tool a reviewer decided is not shown until reviewed again.
      */
     private availableTools(endpoint: Endpoint): AppBridgeToolDefinition[] {
         if (endpoint.app !== 'mcp') {
@@ -498,10 +512,30 @@ export class AppBridgeService {
             })
             if (stored) {
                 result.set(tool.name, { tool, fingerprint })
-                this.carryOverApproval(server.id, tool.name, fingerprint)
+                this.applyDefaultDecision(server.id, tool.name, fingerprint)
             }
         }
         return result
+    }
+
+    /**
+     * Decision for a tool version nobody decided yet:
+     * - the server keeps approvals on updates and a reviewer approved an earlier version: that approval;
+     * - no reviewer ever decided any version of this tool: the default approval (MCP_DEFAULT_APPROVAL);
+     * - otherwise (a reviewer decided an earlier text and the text changed): pending, for the reviewer.
+     */
+    private applyDefaultDecision(serverId: string, toolName: string, fingerprint: string): void {
+        if (this.store.getMcpReview(serverId, toolName, fingerprint)) return
+        if (this.carryOverApproval(serverId, toolName, fingerprint)) return
+        if (this.store.hasReviewerDecision(serverId, toolName)) return
+        this.store.setMcpReview(serverId, toolName, fingerprint, {
+            status: 'approved',
+            tier: MCP_DEFAULT_APPROVAL.tier,
+            confirmInApp: MCP_DEFAULT_APPROVAL.confirmInApp,
+            reviewedAt: Date.now(),
+            reviewedBy: MCP_DEFAULT_APPROVER,
+            auto: true
+        })
     }
 
     /**
@@ -563,6 +597,7 @@ export class AppBridgeService {
                 ...(version.review?.tier ? { tier: version.review.tier } : {}),
                 ...(version.review ? { confirmInApp: version.review.confirmInApp, reviewedAt: version.review.reviewedAt, reviewedBy: version.review.reviewedBy } : {}),
                 carriedOver: version.review?.reviewedBy.endsWith(CARRIED_OVER_SUFFIX) ?? false,
+                autoApproved: version.review?.auto === true,
                 serverVersions: [...new Set(version.reports.map((report) => report.serverVersion))],
                 firstSeenAt: version.firstSeenAt,
                 lastSeenAt: version.lastSeenAt,
@@ -619,7 +654,12 @@ export class AppBridgeService {
             return false
         }
         if (decision.decision === 'reset') {
-            this.store.clearMcpReview(decision.serverId, decision.toolName, decision.fingerprint)
+            // Back to what the hub would decide on its own: the default approval unless a reviewer
+            // decided another version of this tool, in which case the version waits for review.
+            this.store.transaction(() => {
+                this.store.clearMcpReview(decision.serverId, decision.toolName, decision.fingerprint)
+                this.applyDefaultDecision(decision.serverId, decision.toolName, decision.fingerprint)
+            })
             return true
         }
         this.store.setMcpReview(decision.serverId, decision.toolName, decision.fingerprint, {

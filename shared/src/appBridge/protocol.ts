@@ -10,8 +10,9 @@ import { z } from 'zod'
 
 /**
  * `mcp` is a third-party MCP server on the workstation, reached through the
- * HAPI Bridge MCP proxy. Its tools are reported by the proxy and only become
- * visible once a hub admin approved each exact tool text (see McpToolDefinition).
+ * HAPI Bridge MCP proxy. Its tools are reported by the proxy and visible once each
+ * exact tool text is approved: by default the hub approves it (write, no in-app
+ * confirmation) unless a reviewer decided that tool; reviewers can narrow or reject.
  */
 export const APP_BRIDGE_APPS = ['rhino', 'revit', 'mcp'] as const
 export const AppBridgeAppSchema = z.enum(APP_BRIDGE_APPS)
@@ -383,6 +384,8 @@ export const AppBridgeMcpToolVersionSchema = z.object({
     reviewedBy: z.string().optional(),
     /** The decision was copied from an earlier approved version (server carry-over), not made for this text. */
     carriedOver: z.boolean(),
+    /** Approved by the hub's default because no reviewer decided this tool; a reviewer can change it. */
+    autoApproved: z.boolean(),
     /** Namespaces whose workstations reported this version (helps spot a tampered report). */
     reportedBy: z.array(z.string())
 })
