@@ -25,6 +25,11 @@ export function useHubClock() {
     return useContext(AppContext)?.api.hubClock
 }
 
+/** Like useAppContext, but null outside the provider (components that only enhance with it). */
+export function useOptionalAppContext(): AppContextValue | null {
+    return useContext(AppContext)
+}
+
 export function useAppContext(): AppContextValue {
     const context = useContext(AppContext)
     if (!context) {
