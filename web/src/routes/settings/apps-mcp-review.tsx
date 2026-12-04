@@ -35,7 +35,7 @@ import {
 import { queryKeys } from '@/lib/query-keys'
 import { formatAbsoluteDateTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
-import { useAppBridgeOverviewQuery, useAppBridgeMcpReviewQuery } from './appBridgeQueries'
+import { useAppBridgeOverviewQuery, useAppBridgeMcpReviewQuery } from '@/hooks/useAppBridgeQueries'
 
 type ToolRef = { serverId: string; toolName: string; fingerprint: string }
 type Decide = (decision: AppBridgeMcpReviewDecision) => void

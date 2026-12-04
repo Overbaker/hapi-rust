@@ -44,6 +44,8 @@ export const MACHINE_CAPABILITIES = {
     WorkspaceFileOrganize: 'workspace-file-organize',
     /** Zip a workspace folder for download (files panel). */
     WorkspaceFileArchive: 'workspace-file-archive',
+    /** Download the original workspace file in chunks. */
+    WorkspaceFileDownload: 'workspace-file-download',
     /** Normalized local-session import transcripts via ListLocalSessions. */
     LocalSessionImport: 'local-session-import',
 } as const
@@ -63,6 +65,7 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.WorkspaceFileWrite,
     MACHINE_CAPABILITIES.WorkspaceFileOrganize,
     MACHINE_CAPABILITIES.WorkspaceFileArchive,
+    MACHINE_CAPABILITIES.WorkspaceFileDownload,
     MACHINE_CAPABILITIES.LocalSessionImport,
 ]
 

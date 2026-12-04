@@ -8,7 +8,7 @@ const OVERVIEW_POLL_MS = 5_000
 // Tool lists change rarely; reviewers mostly act on what they already see.
 const REVIEW_POLL_MS = 30_000
 
-export function useAppBridgeOverviewQuery() {
+export function useAppBridgeOverviewQuery(enabled = true) {
     const { api } = useAppContext()
     return useQuery({
         queryKey: queryKeys.appBridges,
@@ -16,7 +16,7 @@ export function useAppBridgeOverviewQuery() {
             if (!api) throw new Error('API unavailable')
             return await api.getAppBridgeOverview()
         },
-        enabled: Boolean(api),
+        enabled: Boolean(api) && enabled,
         staleTime: 0,
         retry: false,
         refetchInterval: OVERVIEW_POLL_MS,

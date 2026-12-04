@@ -860,11 +860,11 @@ export class ApiClient {
         )
     }
 
-    /** Ask the runner to zip a workspace folder ('' = workspace root) for download. */
-    async startWorkspaceArchive(sessionId: string, path: string): Promise<WorkspaceArchiveResponse> {
+    /** Start a ZIP download ('' = workspace root) or open the original workspace file. */
+    async startWorkspaceArchive(sessionId: string, path: string, kind?: 'file'): Promise<WorkspaceArchiveResponse> {
         return await this.request<WorkspaceArchiveResponse>(
             `/api/sessions/${encodeURIComponent(sessionId)}/workspace/archive`,
-            { method: 'POST', body: JSON.stringify({ path }) }
+            { method: 'POST', body: JSON.stringify({ path, kind }) }
         )
     }
 

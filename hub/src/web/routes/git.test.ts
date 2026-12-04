@@ -611,7 +611,7 @@ describe('workspace mkdir/rename routes', () => {
     })
 })
 
-describe('workspace folder archive routes', () => {
+describe('workspace download routes', () => {
     const session = { id: 'session-1', namespace: 'default', active: true } as unknown as Session
     const ARCHIVE_ID = 'a'.repeat(32)
 
@@ -623,6 +623,7 @@ describe('workspace folder archive routes', () => {
                 calls.push(request)
                 switch (request.action) {
                     case 'start': return { success: true, archiveId: ARCHIVE_ID, state: 'building', fileName: 'src.zip' }
+                    case 'start-file': return { success: true, archiveId: ARCHIVE_ID, state: 'ready', fileName: 'large.bin', size: 3_000_000_000 }
                     case 'status': return { success: true, archiveId: ARCHIVE_ID, state: 'ready', size: 4 }
                     case 'read': return { success: true, content: Buffer.from('PK\x03\x04', 'latin1').toString('base64') }
                     default: return { success: true }
@@ -638,6 +639,13 @@ describe('workspace folder archive routes', () => {
         })
         expect(await start.json()).toMatchObject({ archiveId: ARCHIVE_ID, fileName: 'src.zip' })
 
+        const startFile = await app.request('/api/sessions/session-1/workspace/archive', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ path: 'large.bin', kind: 'file' }),
+        })
+        expect(await startFile.json()).toMatchObject({ archiveId: ARCHIVE_ID, fileName: 'large.bin', state: 'ready', size: 3_000_000_000 })
+
         expect(await (await app.request(`/api/sessions/session-1/workspace/archive/${ARCHIVE_ID}`)).json())
             .toMatchObject({ state: 'ready', size: 4 })
 
@@ -648,6 +656,7 @@ describe('workspace folder archive routes', () => {
         await app.request(`/api/sessions/session-1/workspace/archive/${ARCHIVE_ID}/release`, { method: 'POST' })
         expect(calls).toEqual([
             { action: 'start', path: 'src' },
+            { action: 'start-file', path: 'large.bin' },
             { action: 'status', archiveId: ARCHIVE_ID },
             { action: 'read', archiveId: ARCHIVE_ID, offset: 0, length: 4 },
             { action: 'release', archiveId: ARCHIVE_ID },

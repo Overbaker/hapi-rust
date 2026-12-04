@@ -1373,7 +1373,11 @@ export type WorkspacePathResponse = {
     path?: string
 }
 
+export const MAX_INLINE_WORKSPACE_DOWNLOAD_BYTES = 25 * 1024 * 1024
+export const MAX_WORKSPACE_DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024
+
 export type WorkspaceArchiveRequest =
+    | { action: 'start-file'; cwd: string; path: string }
     | { action: 'start'; cwd: string; path: string }
     | { action: 'status'; cwd: string; archiveId: string }
     | { action: 'read'; cwd: string; archiveId: string; offset: number; length?: number }
@@ -1389,7 +1393,7 @@ export type WorkspaceArchiveResponse = {
     /** Input bytes to compress / compressed so far (progress). */
     totalBytes?: number
     doneBytes?: number
-    /** Zip size once ready. */
+    /** Download size once ready. */
     size?: number
     /** Suggested download name, e.g. `src.zip`. */
     fileName?: string

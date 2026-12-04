@@ -22,6 +22,7 @@ import {
 } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SessionChat } from '@/components/SessionChat'
+import { WorkstationToolbar } from '@/components/AppBridge/WorkstationToolbar'
 import { SessionList } from '@/components/SessionList'
 import { SidebarShowButton } from '@/components/SidebarToggle'
 import { NewSession } from '@/components/NewSession'
@@ -369,6 +370,7 @@ function SessionsPage() {
                         // Keep ranks: new 4, sort and filter 5, settings 6,
                         // mark-all 7, browse 8. Higher sheds into More first (#2039).
                         renderHeader
+                        headerTrailing={api ? <WorkstationToolbar /> : undefined}
                         toolbarExtras={[
                             ...(canBrowse ? [{
                                 id: 'browse',
