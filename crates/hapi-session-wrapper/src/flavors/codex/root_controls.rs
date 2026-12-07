@@ -298,7 +298,18 @@ impl Root {
                 _ => ("on-request", "workspaceWrite"),
             };
             params["approvalPolicy"] = json!(policy);
-            params["sandboxPolicy"] = json!({"type":sandbox});
+            // A bare workspaceWrite policy resets networkAccess / writableRoots /
+            // tmpdir exclusions to Codex defaults; keep the thread's current ones.
+            let current = {
+                let s = self.state.lock().unwrap();
+                field(&s.native, "sandboxPolicy sandbox").clone()
+            };
+            params["sandboxPolicy"] =
+                if sandbox == "workspaceWrite" && current["type"] == "workspaceWrite" {
+                    current
+                } else {
+                    json!({"type":sandbox})
+                };
             params["approvalsReviewer"] = json!(if mode == "autoReview" {
                 "auto_review"
             } else {

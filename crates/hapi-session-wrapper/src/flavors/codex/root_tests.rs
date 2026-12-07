@@ -366,6 +366,40 @@ async fn binding_settings_new_fork_and_archive() {
     child.root.close(false).await;
 }
 #[tokio::test]
+async fn permission_switch_keeps_workspace_write_sandbox_fields() {
+    let policy = json!({"type":"workspaceWrite","networkAccess":true,"writableRoots":["D:\\AIRPal"],"excludeTmpdirEnvVar":false,"excludeSlashTmp":false});
+    let f = Fixture::start(
+        "main",
+        false,
+        json!({"sandbox":policy.clone(),"approvalsReviewer":"auto_review"}),
+        json!({}),
+    )
+    .await;
+    let applied = f
+        .root
+        .apply_settings(&json!({"permissionMode":"default"}))
+        .await
+        .unwrap();
+    assert_eq!(applied["applied"]["permissionMode"], "default");
+    let sent = |f: &Fixture| {
+        f.engine
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|c| c["method"] == "thread/settings/update")
+            .unwrap()["params"]["sandboxPolicy"]
+            .clone()
+    };
+    assert_eq!(sent(&f), policy);
+    f.root
+        .apply_settings(&json!({"permissionMode":"read-only"}))
+        .await
+        .unwrap();
+    assert_eq!(sent(&f), json!({"type":"readOnly"}));
+}
+#[tokio::test]
 async fn startup_collaboration_mode_skips_redundant_update() {
     let updates = |f: &Fixture| {
         f.engine
