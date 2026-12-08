@@ -1542,7 +1542,7 @@ export default {
   'settings.apps.loading': 'デスクトップアプリを読み込み中…',
   'settings.apps.error': 'デスクトップアプリを読み込めませんでした。',
   'settings.apps.pair.title': 'ワークステーションをペアリング',
-  'settings.apps.pair.description': 'Rhino または Revit で App Bridge パネルを開いて「接続」をクリックし、表示された 6 桁のコードをここに入力します。ペアリングは 1 台につき 1 回だけです。',
+  'settings.apps.pair.description': 'Rhino、Revit、または App Bridge MCP Proxy で App Bridge パネルを開いて「Pair this workstation」をクリックし、表示された 6 桁のコードをここに入力します。ペアリングは 1 台につき 1 回だけで、3 つすべてに有効です。',
   'settings.apps.pair.code': 'ペアリングコード',
   'settings.apps.pair.label': '名前',
   'settings.apps.pair.labelPlaceholder': '例: オフィスのデスクトップ',

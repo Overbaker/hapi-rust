@@ -1617,7 +1617,7 @@ export default {
   'settings.apps.loading': '正在加载桌面应用…',
   'settings.apps.error': '无法加载桌面应用。',
   'settings.apps.pair.title': '配对工位电脑',
-  'settings.apps.pair.description': '在 Rhino 或 Revit 里打开 App Bridge 面板并点击“连接”，然后在这里输入面板上显示的 6 位配对码。每台电脑只需配对一次。',
+  'settings.apps.pair.description': '在 Rhino、Revit 或 App Bridge MCP Proxy 中打开 App Bridge 面板，点击“Pair this workstation”，然后在这里输入显示的 6 位配对码。每台电脑只需配对一次，三者共用这一个配对。',
   'settings.apps.pair.code': '配对码',
   'settings.apps.pair.label': '备注名',
   'settings.apps.pair.labelPlaceholder': '例如：办公室台式机',
