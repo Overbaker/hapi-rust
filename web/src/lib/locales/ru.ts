@@ -1436,7 +1436,7 @@ export default {
   'settings.apps.loading': 'Загрузка настольных приложений…',
   'settings.apps.error': 'Не удалось загрузить настольные приложения.',
   'settings.apps.pair.title': 'Привязать рабочую станцию',
-  'settings.apps.pair.description': 'В Rhino или Revit откройте панель AIR Bridge и нажмите «Подключить», затем введите здесь показанный 6-значный код. Каждая рабочая станция привязывается один раз.',
+  'settings.apps.pair.description': 'В Rhino, Revit или AIR Bridge MCP Proxy откройте панель AIR Bridge и нажмите «Pair this workstation», затем введите здесь показанный 6-значный код. Каждая рабочая станция привязывается один раз — сразу для всех трёх.',
   'settings.apps.pair.code': 'Код привязки',
   'settings.apps.pair.label': 'Название',
   'settings.apps.pair.labelPlaceholder': 'например, офисный компьютер',

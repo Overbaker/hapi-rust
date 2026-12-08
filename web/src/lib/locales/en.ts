@@ -1613,7 +1613,7 @@ export default {
   'settings.apps.loading': 'Loading desktop apps…',
   'settings.apps.error': 'Unable to load desktop apps.',
   'settings.apps.pair.title': 'Pair a workstation',
-  'settings.apps.pair.description': 'In Rhino or Revit, open the AIR Bridge panel and click Connect, then enter the 6-digit code shown there. Each workstation is paired once.',
+  'settings.apps.pair.description': 'In Rhino, Revit or the AIR Bridge MCP Proxy, open the AIR Bridge panel and click Pair this workstation, then enter the 6-digit code shown there. Each workstation is paired once; the pairing covers all three.',
   'settings.apps.pair.code': 'Pairing code',
   'settings.apps.pair.label': 'Name',
   'settings.apps.pair.labelPlaceholder': 'e.g. Office desktop',
