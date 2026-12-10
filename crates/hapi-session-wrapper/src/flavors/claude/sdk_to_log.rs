@@ -19,42 +19,18 @@ pub struct Converter {
     key: String,
     windows: HashMap<String, Value>,
     effective: HashSet<String>,
-    /// Cumulative cost/modelUsage/duration_api_ms survive --resume, so only
+    /// Cumulative cost/duration_api_ms survive --resume, so only
     /// deltas against a known baseline are emitted (TS `previousCumulative`).
     baseline: Option<Baseline>,
     /// Native session id that owns `baseline`; `None` until learned.
     usage_session: Option<String>,
 }
 
-/// Per-model `modelUsage` counters that are cumulative across --resume.
-const CUMULATIVE: [&str; 6] = [
-    "inputTokens",
-    "outputTokens",
-    "cacheReadInputTokens",
-    "cacheCreationInputTokens",
-    "webSearchRequests",
-    "costUSD",
-];
-const TOKEN_COUNTERS: [&str; 4] = [
-    "inputTokens",
-    "outputTokens",
-    "cacheReadInputTokens",
-    "cacheCreationInputTokens",
-];
-
+/// Raw cumulative `total_cost_usd` and `duration_api_ms` of the previous result.
 #[derive(Clone, Default)]
 struct Baseline {
     total_cost_usd: Option<f64>,
     duration_api_ms: Option<f64>,
-    model_usage: HashMap<String, HashMap<&'static str, f64>>,
-    /// Every model with counters is listed, so an absent model is new.
-    snapshot_known: bool,
-    /// Models whose baseline predates a result that omitted modelUsage.
-    stale: HashSet<String>,
-    /// A result omitted modelUsage; unseen models may hold earlier counters.
-    gap_seen: bool,
-    /// Token counters reported earlier that are still absent, per model.
-    missing: HashMap<String, HashSet<&'static str>>,
 }
 
 /// Per-round delta of a cumulative counter, `None` without a trustworthy one.
@@ -76,7 +52,6 @@ fn number(x: f64) -> Value {
 struct RoundUsage {
     total_cost_usd: Option<f64>,
     duration_api_ms: Option<f64>,
-    model_usage: Option<Value>,
 }
 fn copy(out: &mut Value, to: &str, input: &Value, from: &str) {
     if let Some(v) = input.get(from) {
@@ -160,11 +135,10 @@ impl Converter {
         self.baseline = Some(Baseline {
             total_cost_usd: Some(0.0),
             duration_api_ms: Some(0.0),
-            snapshot_known: true,
-            ..Default::default()
         });
     }
-    /// Advance the baseline for a result that produces no transcript entry.
+    /// Advance the baseline for a result that produces no transcript entry,
+    /// so the next round does not absorb its cost and API time.
     pub fn consume_result_for_accounting(&mut self, v: &Value) {
         self.consume_cumulative(v);
     }
@@ -187,108 +161,13 @@ impl Converter {
             v["duration_api_ms"].as_f64(),
             prev.and_then(|p| p.duration_api_ms),
         );
-        let raw_usage = v.get("modelUsage");
-        let mut model_usage = raw_usage.cloned();
-        let mut next_usage = prev.map(|p| p.model_usage.clone()).unwrap_or_default();
-        let snapshot_known = prev.is_some_and(|p| p.snapshot_known);
-        let gap_seen = prev.is_some_and(|p| p.gap_seen);
-        let mut stale = prev.map(|p| p.stale.clone()).unwrap_or_default();
-        let mut next_missing = prev.map(|p| p.missing.clone()).unwrap_or_default();
-        let mut token_incomplete = !snapshot_known;
-        if let Some(models) = raw_usage.and_then(Value::as_object) {
-            let mut per_round = serde_json::Map::new();
-            for (model, usage) in models {
-                let mut per = usage.as_object().cloned().unwrap_or_default();
-                let base = prev.and_then(|p| p.model_usage.get(model));
-                let is_new = base.is_none() && snapshot_known;
-                let untrusted =
-                    !snapshot_known || stale.contains(model) || (base.is_none() && gap_seen);
-                token_incomplete |= untrusted;
-                stale.remove(model);
-                let mut counters = if untrusted {
-                    HashMap::new()
-                } else {
-                    base.cloned().unwrap_or_default()
-                };
-                let mut missing = prev
-                    .and_then(|p| p.missing.get(model).cloned())
-                    .unwrap_or_default();
-                if untrusted {
-                    for key in TOKEN_COUNTERS {
-                        if base.is_some_and(|b| b.contains_key(key)) {
-                            missing.insert(key);
-                        }
-                    }
-                }
-                let (mut comparable, mut moved) = (false, false);
-                for key in CUMULATIVE {
-                    let Some(current) = usage[key].as_f64() else {
-                        // A counter that vanished loses its baseline and rebases when it returns.
-                        if (counters.remove(key).is_some() || missing.contains(key))
-                            && TOKEN_COUNTERS.contains(&key)
-                        {
-                            missing.insert(key);
-                            token_incomplete = true;
-                        }
-                        continue;
-                    };
-                    missing.remove(key);
-                    counters.insert(key, current);
-                    if untrusted {
-                        per.remove(key);
-                        continue;
-                    }
-                    if is_new {
-                        continue;
-                    }
-                    match delta(Some(current), base.and_then(|b| b.get(key).copied())) {
-                        Some(d) => {
-                            per.insert(key.into(), number(d));
-                            comparable = true;
-                            moved |= d > 0.0;
-                        }
-                        None => {
-                            per.remove(key);
-                            token_incomplete |= TOKEN_COUNTERS.contains(&key);
-                        }
-                    }
-                }
-                next_usage.insert(model.clone(), counters);
-                next_missing.insert(model.clone(), missing);
-                // A baseline with no counter movement means this model did no work this round.
-                if base.is_some() && comparable && !moved {
-                    continue;
-                }
-                per_round.insert(model.clone(), Value::Object(per));
-            }
-            // A partial token breakdown would be summed with the gap as zero,
-            // so drop token counters and let the round's usage stand in.
-            // costUSD keeps its own per-model delta.
-            if token_incomplete {
-                for per in per_round.values_mut().filter_map(Value::as_object_mut) {
-                    for key in TOKEN_COUNTERS {
-                        per.remove(key);
-                    }
-                }
-            }
-            model_usage = Some(Value::Object(per_round));
-        }
-        if raw_usage.is_none() {
-            stale.extend(next_usage.keys().cloned());
-        }
         self.baseline = Some(Baseline {
             total_cost_usd: v["total_cost_usd"].as_f64(),
             duration_api_ms: v["duration_api_ms"].as_f64(),
-            model_usage: next_usage,
-            snapshot_known: raw_usage.is_some(),
-            stale,
-            gap_seen: gap_seen || raw_usage.is_none(),
-            missing: next_missing,
         });
         RoundUsage {
             total_cost_usd,
             duration_api_ms,
-            model_usage,
         }
     }
     pub fn current_context_window(&self) -> Option<&Value> {
@@ -338,7 +217,7 @@ impl Converter {
         }
         out
     }
-    fn result(&mut self, out: &mut Value, v: &Value) {
+    fn result(&mut self, out: &mut Value, v: &Value) -> bool {
         if let Some(usage) = v["modelUsage"].as_object() {
             for (model, u) in usage {
                 let key = if model == &self.model {
@@ -353,11 +232,17 @@ impl Converter {
                 }
             }
         }
+        // A held command result was counted on arrival and has no round of its own.
+        if v["hapi_held_result"] == true {
+            return false;
+        }
         out["type"] = json!("system");
         out["subtype"] = json!("turn_duration");
         copy(out, "durationMs", v, "duration_ms");
-        // These fields are cumulative across resumes; emit only a trustworthy
-        // per-round delta, never a lifetime total.
+        // Cost and API time are cumulative across resumes; emit only a
+        // trustworthy per-round delta, never a lifetime total. Token counts
+        // come only from `usage`, which is already per round; the cumulative
+        // `modelUsage` cannot be attributed to one round, so it is not a fallback.
         let round = if v["hapi_skip_usage"] == true {
             RoundUsage::default()
         } else {
@@ -365,9 +250,6 @@ impl Converter {
         };
         let mut summary = json!({});
         copy(&mut summary, "usage", v, "usage");
-        if let Some(u) = round.model_usage {
-            summary["modelUsage"] = u;
-        }
         if let Some(c) = round.total_cost_usd {
             summary["total_cost_usd"] = number(c);
         }
@@ -388,6 +270,7 @@ impl Converter {
             summary["generation_output_tokens"] = v["usage"]["output_tokens"].clone();
         }
         out["resultSummary"] = summary;
+        true
     }
     pub fn convert(&mut self, v: &Value) -> Option<Value> {
         let kind = v["type"].as_str()?;
@@ -450,7 +333,11 @@ impl Converter {
                 }
                 out.as_object_mut()?.extend(v.as_object()?.clone());
             }
-            "result" => self.result(&mut out, v),
+            "result" => {
+                if !self.result(&mut out, v) {
+                    return None;
+                }
+            }
             _ => {
                 let mut block = json!({"type":"tool_result"});
                 for k in ["tool_use_id", "content"] {

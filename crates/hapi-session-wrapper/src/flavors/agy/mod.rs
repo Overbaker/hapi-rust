@@ -1,5 +1,6 @@
 //! Antigravity (`agy acp`) flavor, release M5 (TS `cli/src/agy`).
 pub mod cli;
+pub mod hapi_mcp;
 pub mod launcher;
 pub mod model_selection;
 pub mod models;

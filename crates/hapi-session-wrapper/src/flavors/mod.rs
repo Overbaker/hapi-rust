@@ -13,6 +13,8 @@ pub mod claude {
 pub mod codex;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) mod common;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) mod prompt;
 
 #[cfg(any(target_os = "linux", windows))]
 pub mod pi;

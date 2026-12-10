@@ -102,7 +102,7 @@ if (process.env.HAPI_RUST_CODEX_MODELS === '1') {
                 args.push(await this.readSummary())
             this.run('notify', ...args)
         }
-        async history(thread) {
+        async history(thread, replayChildLifecycle = true) {
             const rev = this.run('titleRevision')
             const aliases = []
             for (const t of thread.turns ?? [])
@@ -111,7 +111,7 @@ if (process.env.HAPI_RUST_CODEX_MODELS === '1') {
                         aliases.push(...(await this.alias(i)), ...(await this.alias(i)))
                     }
                 }
-            this.run('history', thread, rev, null, 0, aliases, this.session.getMetadata?.())
+            this.run('history', thread, rev, replayChildLifecycle, 0, aliases, this.session.getMetadata?.())
         }
     }
     class Permissions extends Model {
@@ -205,7 +205,7 @@ if (process.env.HAPI_RUST_CODEX_MODELS === '1') {
         asyncQuestionsForItem: (...args) => call(0, 'questions', ...args).result,
         INDETERMINATE_SYMBOL: lost
     }
-    for (const name of ['projection', 'projection.title', 'permissions', 'asyncQuestions']) {
+    for (const name of ['projection', 'projection.title', 'projection.child-history', 'permissions', 'asyncQuestions']) {
         const suite = readFileSync('../../cli/src/codex/shared/' + name + '.test.ts', 'utf8').replace(
             /^import .*$/gm,
             ''

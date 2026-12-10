@@ -99,6 +99,8 @@ struct State {
     foreground_prompts: usize,
     epoch: u64,
     prompt_in_flight: bool,
+    /// `mcpServers` and optional `_meta` sent with session/new and session/resume.
+    session_config: Option<(Value, Option<Value>)>,
 }
 impl State {
     fn lifetimes(&mut self) -> &mut ToolCallLifetimes {
@@ -477,15 +479,44 @@ impl Backend {
             .is_some_and(|r| r["agentCapabilities"]["promptCapabilities"]["image"] == true)
     }
 
+    /// Whether the agent advertises `_meta.antigravity.systemPrompt.append`.
+    pub fn supports_antigravity_system_prompt_append(&self) -> bool {
+        self.0
+            .state
+            .lock()
+            .unwrap()
+            .initialize
+            .as_ref()
+            .is_some_and(|r| {
+                r["agentCapabilities"]["_meta"]["antigravity"]["systemPrompt"]["append"] == true
+            })
+    }
+    /// MCP servers (an ACP `McpServer` array) and optional `_meta` for the
+    /// sessions this backend opens.
+    pub fn set_session_config(&self, mcp_servers: Value, meta: Option<Value>) {
+        self.0.state.lock().unwrap().session_config = Some((mcp_servers, meta));
+    }
+
     async fn open_session(
         &self,
         method: &str,
         session_id: Option<&str>,
         cwd: &str,
     ) -> Result<String, AcpError> {
-        let mut params = json!({"cwd":cwd,"mcpServers":[]});
+        let (mcp_servers, meta) = self
+            .0
+            .state
+            .lock()
+            .unwrap()
+            .session_config
+            .clone()
+            .unwrap_or_else(|| (json!([]), None));
+        let mut params = json!({"cwd":cwd,"mcpServers":mcp_servers});
         if let Some(id) = session_id {
-            params = json!({"sessionId":id,"cwd":cwd,"mcpServers":[]});
+            params = json!({"sessionId":id,"cwd":cwd,"mcpServers":params["mcpServers"]});
+        }
+        if let Some(meta) = meta {
+            params["_meta"] = meta;
         }
         let resume = method == "session/resume";
         let response = retry(

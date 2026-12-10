@@ -2,6 +2,7 @@
 //! turn state; RPCs, agent requests and backend callbacks reach it through
 //! channels, so agent output keeps its order.
 use super::{
+    hapi_mcp::{self, Bridge, NativeNames},
     model_selection::{agy_acp_mode_for_permission, resolve_agy_acp_model_id},
     question::{
         agy_question_content, parse_agy_question_form, question_card_input,
@@ -324,7 +325,8 @@ pub struct Launcher {
     default_model_known: bool,
     current_model: Option<String>,
     backend_lost: bool,
-    native_tool_names: HashMap<String, String>,
+    /// Shared with the permission resolver, which keys on agy's own tool name.
+    native_tool_names: NativeNames,
     aliases: HashMap<String, String>,
     bg: Vec<AgyOpenBackgroundCommand>,
     active_bg: Vec<(String, String)>,
@@ -353,6 +355,10 @@ pub struct Launcher {
     /// Task ids whose card the transcript already ended, so a late ACP
     /// result naming the same task is not a second card. Bounded.
     settled_from_transcript: VecDeque<String>,
+    /// The HAPI MCP server exposed to agy (TS `happyServer`).
+    bridge: Option<Bridge>,
+    /// Hub session-summary preference for the system-prompt append.
+    pub hub_summary: bool,
 }
 
 impl Launcher {
@@ -386,7 +392,7 @@ impl Launcher {
             default_model_known: false,
             current_model: None,
             backend_lost: false,
-            native_tool_names: HashMap::new(),
+            native_tool_names: NativeNames::default(),
             aliases: HashMap::new(),
             bg: Vec::new(),
             active_bg: Vec::new(),
@@ -409,6 +415,8 @@ impl Launcher {
             discarding_stopped: false,
             stopped_calls: VecDeque::new(),
             settled_from_transcript: VecDeque::new(),
+            bridge: None,
+            hub_summary: false,
         }
     }
 
@@ -432,6 +440,19 @@ impl Launcher {
             m["agyProtocol"] = json!("acp");
             m
         });
+        let (client, title) = (self.s.client.clone(), self.title.clone());
+        let bridge = Bridge::start(
+            self.s.client.clone(),
+            &self.s.cwd,
+            Arc::new(move |_| title.mark_manual(&client)),
+        )
+        .await
+        .map_err(io::Error::other)?;
+        self.bridge = Some(bridge);
+        if self.exiting {
+            self.finish_kill();
+            return Ok(());
+        }
         if let Err(e) = self.start_backend(resume).await {
             if self.exiting {
                 self.finish_kill();
@@ -490,6 +511,16 @@ impl Launcher {
         if let Some(b) = self.backend.take() {
             b.disconnect().await;
         }
+        self.stop_bridge();
+    }
+
+    /// The runner archives the session as soon as the kill handler returns,
+    /// so the bridge URL is unpublished there and not only in cleanup.
+    /// Idempotent: only the first call owns the server.
+    fn stop_bridge(&mut self) {
+        if let Some(bridge) = self.bridge.take() {
+            bridge.stop(&self.s.client);
+        }
     }
 
     // ---- backend lifecycle -------------------------------------------------
@@ -526,6 +557,30 @@ impl Launcher {
         let s = self.s.clone();
         backend.on_stderr_error(Some(Arc::new(move |e| s.notice(&e.message))));
         backend.initialize().await?;
+        let meta = backend.supports_antigravity_system_prompt_append().then(|| {
+            let disabled = matches!(
+                std::env::var("HAPI_DISABLE_PEER_TOOLS")
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .as_str(),
+                "true" | "1" | "yes"
+            );
+            let summary = std::env::var("HAPI_SESSION_SUMMARY_CONTRACT")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map_or(self.hub_summary, |s| {
+                    !matches!(
+                        s.trim().to_lowercase().as_str(),
+                        "0" | "false" | "off" | "no"
+                    )
+                });
+            json!({"antigravity":{"systemPrompt":{"append":hapi_mcp::system_prompt_append(disabled, summary)}}})
+        });
+        let servers = self
+            .bridge
+            .as_ref()
+            .map_or_else(|| json!([]), |b| b.servers.clone());
+        backend.set_session_config(servers, meta);
         let cwd = self.s.cwd.clone();
         let mut id = None;
         if let Some(r) = resume.as_deref() {
@@ -546,7 +601,7 @@ impl Launcher {
             None => {
                 let id = backend.new_session(&cwd).await?;
                 self.bg.clear();
-                self.native_tool_names.clear();
+                self.native_tool_names.lock().unwrap().clear();
                 self.aliases.clear();
                 self.settled_from_transcript.clear();
                 self.stopped_calls.clear();
@@ -574,6 +629,7 @@ impl Launcher {
         }
         let (turn_mode, s) = (self.turn_mode.clone(), self.s.clone());
         let clock = self.clock.clone();
+        let names = self.native_tool_names.clone();
         let permissions = AcpPermissionHandler::new(
             self.s.client.clone(),
             Arc::new(backend.clone()),
@@ -585,8 +641,16 @@ impl Launcher {
                 })
             }),
             AcpPermissionOptions {
+                // agy titles run_command requests with the command line, so
+                // generic hints could match command text; only verified safe
+                // HAPI MCP tools auto-approve outside always-proceed.
                 always_tool_name_hints: vec![],
                 always_tool_id_hints: vec![],
+                exact_tool_names: Some(vec![]),
+                resolve_auto_approval: Some(Box::new(move |request, _| {
+                    let native = names.lock().unwrap().get(&request.tool_call_id).cloned();
+                    hapi_mcp::auto_approval(request, native.as_deref())
+                })),
                 auto_approve_once: true,
                 requires_user: Some(Box::new(is_agy_question_request)),
                 on_user_wait: Some(Box::new(move || match clock.lock().unwrap().as_ref() {
@@ -1182,7 +1246,7 @@ impl Launcher {
         let AgentMessage::ToolResult { id, .. } = m else {
             return false;
         };
-        if self.native_tool_names.contains_key(id) {
+        if self.native_tool_names.lock().unwrap().contains_key(id) {
             return false;
         }
         let agent = agent_id(id);
@@ -1217,6 +1281,7 @@ impl Launcher {
 
     async fn begin_kill(&mut self) {
         self.clear_background_tasks();
+        self.stop_bridge();
         self.exiting = true;
         self.handle_abort().await;
         if let Some(b) = self.backend.clone() {
@@ -1883,7 +1948,7 @@ impl Launcher {
                 (AgentMessage::ToolCall(c), false)
             }
             AgentMessage::ToolResult { id, output, status }
-                if !self.native_tool_names.contains_key(&id) =>
+                if !self.native_tool_names.lock().unwrap().contains_key(&id) =>
             {
                 let lookup = AgyLiveBackgroundCompletionLookup {
                     live_call_id: Some(id.clone()),
@@ -1902,6 +1967,8 @@ impl Launcher {
                     )
                 {
                     self.native_tool_names
+                        .lock()
+                        .unwrap()
                         .insert(entry.call_id.clone(), "run_command".into());
                     return (
                         AgentMessage::ToolResult {
@@ -2118,16 +2185,21 @@ impl Launcher {
         match m {
             AgentMessage::ToolCall(c) => {
                 if let Some(n) = &c.native_name {
-                    self.native_tool_names.insert(c.id.clone(), n.clone());
+                    self.native_tool_names
+                        .lock()
+                        .unwrap()
+                        .insert(c.id.clone(), n.clone());
                 }
                 AgentMessage::ToolCall(map_agy_tool_call(&c))
             }
             m @ AgentMessage::ToolResult { .. } => {
                 let id = m.tool_id().unwrap_or("").to_owned();
-                let native = self.native_tool_names.get(&id).cloned();
+                let mut names = self.native_tool_names.lock().unwrap();
+                let native = names.get(&id).cloned();
                 if !self.bg.iter().any(|e| e.call_id == id) {
-                    self.native_tool_names.remove(&id);
+                    names.remove(&id);
                 }
+                drop(names);
                 map_agy_tool_result(&m, native.as_deref())
             }
             m => m,

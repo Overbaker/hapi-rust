@@ -53,4 +53,5 @@ so the turn's output is attributed to the same step on both legs.
 
 The Rust leg compares with the named agy entries in `rustKnownGaps.ts`: the runtime
 stamp, the model listers of other agents, the process-generation kill method, and the
-shared Rust shutdown handler's kill acknowledgement (machine id, `User terminated`).
+shared Rust shutdown handler's kill acknowledgement (machine id, `User terminated`), and
+the HAPI MCP bridge command (the Rust binary's own `mcp` subcommand).

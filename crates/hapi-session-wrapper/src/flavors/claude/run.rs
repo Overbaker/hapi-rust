@@ -454,6 +454,8 @@ async fn start(opts: Value, known: &mut Option<String>) -> io::Result<i32> {
             capabilities["forkAtMessage"] = true.into();
             capabilities["rewindToMessage"] = true.into();
         }
+        // The steer RPC keeps an automatic follow-up queued while a decision is open.
+        m["capabilities"]["automaticSteer"] = true.into();
         m["capabilities"]["conversationHistory"] = capabilities;
         m
     });

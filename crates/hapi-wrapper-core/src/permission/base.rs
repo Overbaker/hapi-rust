@@ -63,6 +63,8 @@ pub struct ApprovalRules<'a> {
     pub names: Option<&'a [&'a str]>,
     pub ids: Option<&'a [&'a str]>,
     pub writes: Option<&'a [&'a str]>,
+    /// Exact tool names approved in every mode (default: the HAPI read tools).
+    pub exact: Option<&'a [&'a str]>,
     pub trusted_hapi_mcp: bool,
 }
 pub fn auto_approval(
@@ -82,7 +84,7 @@ pub fn auto_approval(
     }
     let contains = |s: &str, words: &[&str]| words.iter().any(|w| s.contains(w));
     (link_pr && rules.trusted_hapi_mcp
-        || EXACT.contains(&tool.as_str())
+        || rules.exact.unwrap_or(EXACT).contains(&tool.as_str())
         || contains(&tool, rules.names.unwrap_or(ALWAYS))
         || contains(&id, rules.ids.unwrap_or(&["change_title", "save_memory"]))
         || mode == "safe-yolo"

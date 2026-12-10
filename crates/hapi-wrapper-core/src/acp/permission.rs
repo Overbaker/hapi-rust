@@ -27,10 +27,15 @@ type UserWaitEnd = Box<dyn FnOnce() + Send>;
 /// Empty hint lists mean "no tool-name / tool-id hints" (agy titles its
 /// requests with the command line, so hints could only match command text).
 pub type RequiresUser = Box<dyn Fn(&PermissionRequest) -> bool + Send + Sync>;
+/// A flavor's own decision, consulted before the generic rules; `None` defers.
+pub type ResolveAutoApproval =
+    Box<dyn Fn(&PermissionRequest, Option<&str>) -> Option<&'static str> + Send + Sync>;
 #[derive(Default)]
 pub struct AcpPermissionOptions {
     pub always_tool_name_hints: Vec<String>,
     pub always_tool_id_hints: Vec<String>,
+    /// Replaces the default exact-name approvals; `Some(vec![])` approves none.
+    pub exact_tool_names: Option<Vec<String>>,
     /// Automatic approvals never leave standing grants (`approved_for_session`
     /// becomes `approved`).
     pub auto_approve_once: bool,
@@ -39,6 +44,7 @@ pub struct AcpPermissionOptions {
     /// Called when a request starts waiting for the user; the returned
     /// callback runs once it is answered.
     pub on_user_wait: Option<Box<dyn Fn() -> UserWaitEnd + Send + Sync>>,
+    pub resolve_auto_approval: Option<ResolveAutoApproval>,
 }
 
 fn pick_option(request: &PermissionRequest, kinds: &[&str]) -> Option<String> {
@@ -77,9 +83,17 @@ pub fn auto_decision(
         .iter()
         .map(String::as_str)
         .collect();
+    let lowered: Option<Vec<String>> = opts
+        .exact_tool_names
+        .as_ref()
+        .map(|v| v.iter().map(|n| n.to_lowercase()).collect());
+    let exact: Option<Vec<&str>> = lowered
+        .as_ref()
+        .map(|v| v.iter().map(String::as_str).collect());
     let rules = ApprovalRules {
         names: Some(&names),
         ids: Some(&ids),
+        exact: exact.as_deref(),
         ..Default::default()
     };
     auto_approval(mode.unwrap_or(""), tool, tool_call_id, rules)
@@ -224,7 +238,13 @@ impl AcpPermissionHandler {
             None
         } else {
             let mode = (self.get_mode)();
-            auto_decision(mode.as_deref(), &tool, &request.tool_call_id, &self.opts)
+            self.opts
+                .resolve_auto_approval
+                .as_ref()
+                .and_then(|f| f(&request, mode.as_deref()))
+                .or_else(|| {
+                    auto_decision(mode.as_deref(), &tool, &request.tool_call_id, &self.opts)
+                })
         };
         if let Some(decision) = auto {
             let decision = if self.opts.auto_approve_once && decision == "approved_for_session" {

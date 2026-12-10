@@ -300,6 +300,7 @@ async fn start(opts: Value, known: &mut Option<String>) -> io::Result<i32> {
             return Err(e);
         }
     };
+    let hub_summary = prepared.session_summary_contract.unwrap_or(false);
     let client = prepared.client;
     let mut events = prepared.events;
     *known = Some(client.id.clone());
@@ -375,6 +376,7 @@ async fn start(opts: Value, known: &mut Option<String>) -> io::Result<i32> {
         Box::new(make_backend),
         default_agy_brain_dir(),
     );
+    launcher.hub_summary = hub_summary;
     let outcome = tokio::select! {
         result = launcher.run(resume) => Some(result),
         _ = async { while let Some(e) = events.recv().await { if matches!(e, SessionEvent::ConnectError { fatal: true, .. }) { break; } } } => None,

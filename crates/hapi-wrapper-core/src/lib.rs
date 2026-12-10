@@ -14,4 +14,5 @@ pub mod schemas;
 pub mod session;
 pub mod sio;
 pub mod terminal;
+pub mod title_policy;
 pub mod watch;

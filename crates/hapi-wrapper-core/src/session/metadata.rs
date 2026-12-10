@@ -245,6 +245,13 @@ impl Overrides {
         out
     }
 }
+fn pre_shared_codex_row(m: &Value) -> bool {
+    m.get("codexSessionId").is_some()
+        && m.get("hostPid").is_some()
+        && !m["capabilities"]["concurrentClients"]
+            .as_bool()
+            .unwrap_or(false)
+}
 pub fn existing(base: &Value, current: &Value, overrides: &Overrides) -> Value {
     let mut out = base.clone();
     for key in [
@@ -282,6 +289,7 @@ pub fn existing(base: &Value, current: &Value, overrides: &Overrides) -> Value {
         "opencodeWorkerId",
         "opencodeForkPending",
         "conversationHistoryTurns",
+        "codexLegacyTurns",
         "conversationHistoryEntryIds",
         "conversationHistoryDiverged",
         "claudeRewind",
@@ -299,6 +307,11 @@ pub fn existing(base: &Value, current: &Value, overrides: &Overrides) -> Value {
             }
         } else if let Some(value) = current.get(key) {
             out[key] = value.clone();
+        } else if key == "codexLegacyTurns" && pre_shared_codex_row(current) {
+            // A row the pre-shared launcher ran has rows without stable replay
+            // ids. Mark it in the same write that sets concurrentClients, so an
+            // interrupted first bind still captures its stored turns (#2086).
+            out[key] = json!({});
         }
     }
     let mut caps = base["capabilities"].clone();

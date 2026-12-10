@@ -89,6 +89,25 @@ pub struct Projection {
     pending: HashMap<String, String>,
     titles: HashSet<String>,
     revision: Arc<AtomicU64>,
+    /// Child lifecycle ordering survives `reset`: queued native events can
+    /// drain before the replacement snapshot arrives.
+    latest_child_turn: Option<String>,
+    superseded_child_turns: HashSet<String>,
+    terminal_child_turns: HashMap<String, &'static str>,
+}
+/// Native turn timestamps are Unix seconds; agent-run events use milliseconds.
+fn turn_timestamp(v: &Value) -> Option<Value> {
+    let ms = v.as_f64().filter(|x| *x > 0.0)? * 1000.0;
+    (ms.fract() == 0.0 && ms <= 9_007_199_254_740_991.0).then(|| json!(ms as i64))
+}
+fn falsy(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Bool(b) => !b,
+        Value::String(s) => s.is_empty(),
+        Value::Number(n) => n.as_f64().is_none_or(|x| x == 0.0 || x.is_nan()),
+        _ => false,
+    }
 }
 impl Projection {
     pub fn new(thread: String, parent: Option<String>, metadata: &Value) -> Self {
@@ -107,6 +126,9 @@ impl Projection {
             pending: HashMap::new(),
             titles: HashSet::new(),
             revision: Arc::new(AtomicU64::new(0)),
+            latest_child_turn: None,
+            superseded_child_turns: HashSet::new(),
+            terminal_child_turns: HashMap::new(),
         }
     }
     pub fn reset(&mut self) {
@@ -133,6 +155,77 @@ impl Projection {
             body = json!({"type":"agent-run-trace","agentId":self.thread,"cardId":format!("codex-agent:{}",self.thread),"message":body,"id":id,"scope":{"role":"child","threadId":self.thread,"parentThreadId":parent},"scope_role":"child"});
         }
         host.agent(&id, body);
+    }
+    fn child_lifecycle(
+        &mut self,
+        host: &mut impl Host,
+        method: &str,
+        turn: &Value,
+        turn_id: Option<&str>,
+        history: bool,
+    ) {
+        // Recovery is a watermark: queued older turns cannot replace it, and a
+        // terminal snapshot cannot be reopened by its delayed start. Native
+        // completion remains eligible to enrich the recovered turn.
+        if turn_id.is_some_and(|t| self.superseded_child_turns.contains(t)) {
+            return;
+        }
+        let started = turn_timestamp(&turn["startedAt"]);
+        let completed = turn_timestamp(&turn["completedAt"]);
+        let terminal = turn_id.and_then(|t| self.terminal_child_turns.get(t).copied());
+        let delayed_start = method == "turn/started" && terminal.is_some();
+        if delayed_start && !history && started.is_none() && completed.is_none() {
+            return;
+        }
+        if let Some(t) = turn_id {
+            self.latest_child_turn = Some(t.to_owned());
+        }
+        let status = if method == "turn/started" {
+            terminal.unwrap_or("running")
+        } else if turn["status"] == "completed" {
+            "completed"
+        } else {
+            "failed"
+        };
+        if let (Some(t), "turn/completed") = (turn_id, method) {
+            self.terminal_child_turns.insert(t.to_owned(), status);
+        }
+        // Snapshot recovery must not consume a queued native completion's ID;
+        // newly available native timing appends a correction.
+        let revision = if history {
+            format!(
+                ":{}",
+                stringify(&json!([
+                    status,
+                    started.clone().unwrap_or(Value::Null),
+                    completed.clone().unwrap_or(Value::Null)
+                ]))
+            )
+        } else {
+            String::new()
+        };
+        let key = format!(
+            "{}lifecycle:{}:{method}{revision}",
+            if history { "history:" } else { "" },
+            turn_id.unwrap_or("undefined")
+        );
+        let mut body = json!({"type":"agent-run-update","agentId":self.thread,"cardId":format!("codex-agent:{}",self.thread),"status":status});
+        if let Some(t) = turn_id {
+            body["agentTurnId"] = json!(t);
+        }
+        match started {
+            Some(v) => body["startedAt"] = v,
+            None if history => body["startedAt"] = Value::Null,
+            None => {}
+        }
+        // Older snapshots may lack timing. Explicit null restores status
+        // without substituting the time of history import.
+        match completed {
+            Some(v) => body["completedAt"] = v,
+            None if history && !delayed_start => body["completedAt"] = Value::Null,
+            None => {}
+        }
+        self.send(host, &key, body, turn_id);
     }
     fn rename(&self, host: &mut impl Host, title: String, revision: u64, history: bool) {
         let current = self.revision.clone();
@@ -196,16 +289,39 @@ impl Projection {
         self.revision.load(Ordering::Relaxed)
     }
     pub fn history(&mut self, host: &mut impl Host, thread: &Value) -> Result<(), String> {
-        self.history_at(host, thread, self.title_revision())
+        self.history_at(host, thread, self.title_revision(), true)
     }
+    /// `replay_child_lifecycle` is false when queued notifications own the
+    /// child's lifecycle ordering (a backfill taken for a live turn event).
     pub(super) fn history_at(
         &mut self,
         host: &mut impl Host,
         thread: &Value,
         revision: u64,
+        replay_child_lifecycle: bool,
     ) -> Result<(), String> {
+        let Some(turns) = thread["turns"].as_array() else {
+            return Ok(());
+        };
         let mut latest = None;
-        for turn in thread["turns"].as_array().into_iter().flatten() {
+        let legacy = host.current_metadata()["codexLegacyTurns"].clone();
+        // Until bind captures the legacy turns, any replay (e.g. a hub
+        // reconnect) would re-insert them.
+        if !falsy(&legacy) && falsy(&legacy[self.parent.as_deref().unwrap_or(&self.thread)]) {
+            return Ok(());
+        }
+        let stored: Vec<String> = legacy[&self.thread]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let is_stored = |id: &str| stored.iter().any(|s| s == id);
+        for turn in turns {
+            // The legacy launcher already stored this turn without stable ids.
+            if turn["items"].is_array() && is_stored(text(turn, "id").unwrap_or("")) {
+                continue;
+            }
             for item in turn["items"].as_array().into_iter().flatten() {
                 let p = json!({"threadId":self.thread,"turnId":turn["id"],"item":item});
                 let key = format!(
@@ -235,6 +351,38 @@ impl Projection {
                     }
                     self.project(host, "item/completed", &p, None, true, 0)?;
                 }
+            }
+        }
+        // Trace replay creates an agent card even when its engine is unloaded.
+        // Restore the latest active/terminal state without overriding newer live events.
+        if replay_child_lifecycle && self.parent.is_some() {
+            let last = turns.last().unwrap_or(&Value::Null);
+            let last_id = text(last, "id");
+            // A snapshot containing the observed turn is at least as recent as
+            // that turn's start; an absent ID means newer work already arrived.
+            let includes_current = self
+                .latest_child_turn
+                .as_ref()
+                .is_none_or(|current| turns.iter().any(|t| t["id"] == current.as_str()));
+            if includes_current
+                && last_id.is_some_and(|id| !is_stored(id))
+                && matches!(
+                    last["status"].as_str(),
+                    Some("inProgress" | "completed" | "failed" | "interrupted")
+                )
+            {
+                for previous in &turns[..turns.len() - 1] {
+                    if let Some(id) = text(previous, "id") {
+                        self.superseded_child_turns.insert(id.to_owned());
+                    }
+                }
+                let method = if last["status"] == "inProgress" {
+                    "turn/started"
+                } else {
+                    "turn/completed"
+                };
+                let p = json!({"threadId":self.thread,"turn":last});
+                self.project(host, method, &p, None, true, 0)?;
             }
         }
         let metadata = host.current_metadata();
@@ -334,7 +482,7 @@ impl Projection {
             }
         }
         if self.parent.is_some() && matches!(method, "turn/started" | "turn/completed") {
-            self.send(host, &format!("lifecycle:{}:{method}", turn.unwrap_or("undefined")), json!({"type":"agent-run-update","agentId":self.thread,"cardId":format!("codex-agent:{}",self.thread),"status":if method=="turn/started"{"running"}else if p["turn"]["status"]=="completed"{"completed"}else{"failed"}}), turn);
+            self.child_lifecycle(host, method, &p["turn"], turn, history);
         }
         for e in self.converter.notification(method, p) {
             if !history && self.parent.is_none() {
@@ -346,7 +494,7 @@ impl Projection {
                 .or(call)
                 .map(str::to_owned)
                 .unwrap_or_else(|| hash(&stringify(&e)));
-            let key = format!("{}:{part}:{ty}", turn.unwrap_or("thread"));
+            let mut key = format!("{}:{part}:{ty}", turn.unwrap_or("thread"));
             let mut body = match ty {
                 "agent_message" => json!({"type":"message","message":e["message"]}),
                 "agent_reasoning" => json!({"type":"reasoning","message":e["text"]}),
@@ -491,7 +639,20 @@ impl Projection {
                     b
                 }
                 "task_failed" => {
-                    json!({"type":"message","message":format!("Codex error: {}",text(&e,"error message").unwrap_or("Turn failed"))})
+                    // A status-only snapshot should not add a generic error before
+                    // the queued native completion supplies the actual failure.
+                    if history && falsy(&e["error"]) && falsy(&e["message"]) {
+                        continue;
+                    }
+                    let message = format!(
+                        "Codex error: {}",
+                        text(&e, "error message").unwrap_or("Turn failed")
+                    );
+                    // Identical rendered child failures are one transcript row.
+                    if self.parent.is_some() {
+                        key = format!("error:{}:{}", turn.unwrap_or("thread"), hash(&message));
+                    }
+                    json!({"type":"message","message":message})
                 }
                 _ => continue,
             };

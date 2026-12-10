@@ -182,6 +182,7 @@ impl Launch {
             tools.push("mcp__hapi__list_peers".into());
         }
         tools.push("mcp__hapi__session_job".into());
+        tools.push("mcp__hapi__session_waiting".into());
         let resume = if self.fork() {
             self.resume_arg()
         } else {

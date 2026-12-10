@@ -195,6 +195,16 @@ impl Root {
             });
     }
     pub(super) async fn history(&self, id: &str, thread: &Value) -> Result<()> {
+        self.history_with(id, thread, true).await
+    }
+    /// `replay_child_lifecycle` is false for a backfill taken for a live child
+    /// turn event: the queued notification owns lifecycle ordering.
+    pub(super) async fn history_with(
+        &self,
+        id: &str,
+        thread: &Value,
+        replay_child_lifecycle: bool,
+    ) -> Result<()> {
         self.ensure_projection(id);
         let revision = self.projections.lock().unwrap()[id].title_revision();
         self.host.validate_history(id, thread).await?;
@@ -248,6 +258,7 @@ impl Root {
                 },
                 thread,
                 revision,
+                replay_child_lifecycle,
             )
     }
     pub(super) async fn project_live(

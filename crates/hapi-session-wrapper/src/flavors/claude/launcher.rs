@@ -215,6 +215,7 @@ impl Session {
     async fn steer(
         self: Arc<Self>,
         id: String,
+        automatic: bool,
         permissions: Arc<PermissionHandler>,
         out: OutgoingQueue,
     ) -> Value {
@@ -251,6 +252,12 @@ impl Session {
         if !self.queue.lock().unwrap().is_dispatching(&r) {
             self.client.steer_indeterminate(&ids);
             return fail("Steer cancelled");
+        }
+        // A hub follow-up default (not the user's Steer button) must never
+        // dismiss an approval or question the user still owes.
+        if automatic && permissions.has_pending_requests() {
+            self.restore(&r, &ids).await;
+            return fail("A decision is pending");
         }
         let text = self.expand(&r.item().message, "");
         self.client.echoes.lock().unwrap().note(&text, &ids);
@@ -363,8 +370,13 @@ impl Launcher {
             let (s, p, q) = (session.clone(), p.clone(), q.clone());
             async move {
                 Ok(Some(
-                    s.steer(v["localId"].as_str().unwrap_or("").into(), p, q)
-                        .await,
+                    s.steer(
+                        v["localId"].as_str().unwrap_or("").into(),
+                        v["automatic"] == true,
+                        p,
+                        q,
+                    )
+                    .await,
                 ))
             }
         });

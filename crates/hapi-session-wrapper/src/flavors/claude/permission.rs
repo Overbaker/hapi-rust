@@ -303,6 +303,9 @@ impl PermissionHandler {
         let _ = p.reply.send(Ok(result));
         done
     }
+    pub fn has_pending_requests(&self) -> bool {
+        !self.base.pending_ids().is_empty()
+    }
     pub fn deny_pending_for_steer(&self) {
         let mut state = self.state.lock().unwrap();
         for id in self.base.pending_ids() {

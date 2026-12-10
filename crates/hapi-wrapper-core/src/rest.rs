@@ -21,6 +21,7 @@ pub struct SessionResponse {
 }
 impl SessionResponse {
     fn parse(body: Value) -> io::Result<Self> {
+        crate::title_policy::apply_hub(&body);
         Ok(Self {
             session_summary_contract: body["sessionSummaryContract"].as_bool(),
             auto_bridge_transient_model_errors: body["autoBridgeTransientModelErrors"].as_bool(),
@@ -215,9 +216,10 @@ impl Rest {
         SessionResponse::parse(self.hub(&session_path(id), None, 60).await?)
     }
     pub async fn refresh(&self, id: &str) -> io::Result<Value> {
-        self.hub(&session_path(id), None, 15)
-            .await?
-            .get("session")
+        // Keep the process-wide title policy in sync with live GET fields.
+        let body = self.hub(&session_path(id), None, 15).await?;
+        crate::title_policy::apply_hub(&body);
+        body.get("session")
             .cloned()
             .ok_or_else(|| io::Error::other("Invalid session response"))
     }

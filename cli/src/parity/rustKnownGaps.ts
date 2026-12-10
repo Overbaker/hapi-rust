@@ -65,6 +65,7 @@ export function agyRustKnownGaps(scenario: string) {
         ...otherModelListers.filter(method => method !== 'listAgyModels').map(method =>
             entry('methods[*].' + method, 'The Rust agy wrapper registers only the Claude and agy model listers.')),
         entry('methods[*].killSession/generation', 'The shared Rust shutdown handler registers the process-generation kill method.'),
+        entry('session/new.mcpServers[*].command', 'The Rust wrapper bridges HAPI MCP through its own `mcp` subcommand, as its Codex flavor does, not `bun <lib>/src/index.ts mcp`.'),
         ...(scenario === 'kill-session' ? [
             entry('killSession.ack.machineId', 'The shared Rust shutdown handler names the machine in its kill acknowledgement.'),
             entry('killSession.metadata.archiveReason', 'The shared Rust shutdown handler archives a killed session as User terminated.'),
@@ -72,9 +73,9 @@ export function agyRustKnownGaps(scenario: string) {
     ]
 }
 
-type AgyTranscript = { methods: Record<string, string[]>; channels: Record<string, Record<string, any>[]> }
+type AgyTranscript = { methods: Record<string, string[]>; channels: Record<string, Record<string, any>[]>; agent?: { stdin?: Record<string, any>[] }[] }
 
-export function expectedAgyRustTranscript<T extends AgyTranscript>(name: string, golden: T): T {
+export function expectedAgyRustTranscript<T extends AgyTranscript>(name: string, golden: T, rustBin?: string): T {
     const expected = structuredClone(golden)
     const allowed = new Set(agyRustKnownGaps(name).map(gap => gap.path))
     for (const [connection, methods] of Object.entries(expected.methods)) {
@@ -100,6 +101,17 @@ export function expectedAgyRustTranscript<T extends AgyTranscript>(name: string,
             }
             if (row.event === 'rpc-ack' && row.args[0]?.success === true && row.args[0]?.message === 'Killing hapi CLI process'
                 && allowed.has('killSession.ack.machineId')) row.args[0].machineId = 'parity-machine'
+        }
+    }
+    if (rustBin && allowed.has('session/new.mcpServers[*].command')) {
+        for (const process of expected.agent ?? []) {
+            for (const message of process.stdin ?? []) {
+                for (const server of message.params?.mcpServers ?? []) {
+                    if (server.name !== 'hapi') continue
+                    server.command = rustBin
+                    server.args = server.args.slice(server.args.indexOf('mcp'))
+                }
+            }
         }
     }
     return expected

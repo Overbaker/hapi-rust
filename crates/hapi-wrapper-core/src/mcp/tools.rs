@@ -4,7 +4,7 @@
 //!
 //! - Peer tools delegate to the TypeScript `hapi peer-tool` CLI subcommand (see
 //!   `mcp::peer` for `waitForReply` detachment and `current_dir` caveats).
-//! - `change_title` checks `titleLocked` after each hub metadata flush and does not
+//! - `change_title` checks the title lock after each hub metadata flush and does not
 //!   implement adversarial lock-race handling beyond hub compare-and-swap.
 
 use super::{
@@ -207,6 +207,7 @@ impl Tools for HapiTools {
                         .unwrap_or_else(|e| result(Err(e.to_string())))
                 }
                 "session_job" => super::job::call(&client.rest, &client.id, &args).await,
+                "session_waiting" => self.waiting(&args).await,
                 link_pr::NAME => {
                     link_pr::call(&client.rest, &client.id, &args, &self.options.github_hosts)
                         .await
@@ -245,8 +246,65 @@ impl Tools for HapiTools {
 }
 
 impl HapiTools {
+    /// Stamp or clear `metadata.waiting` (TS `applySessionWaiting`) and report
+    /// success only after the hub acknowledged the write.
+    async fn waiting(&self, args: &Value) -> Result<String, String> {
+        const FLUSH: Duration = Duration::from_secs(5);
+        fn is_set(metadata: &Value) -> bool {
+            metadata["waiting"]["since"].is_number()
+        }
+        let client = &self.client;
+        if args["action"] == "clear" {
+            let handle = client.metadata.update_cancellable(|m| {
+                let mut m = m.clone();
+                m["waiting"] = Value::Null;
+                m
+            });
+            if !client.flush_metadata(FLUSH).await {
+                handle.cancel();
+                return Err("session_waiting clear unconfirmed: hub metadata ack timed out".into());
+            }
+            if is_set(&client.metadata.get().value) {
+                return Err(
+                    "session_waiting clear unconfirmed: hub still has metadata.waiting".into(),
+                );
+            }
+            return Ok("Cleared metadata.waiting".into());
+        }
+        let mut waiting = json!({"since": crate::session::metadata::now()});
+        if let Some(reason) = args["reason"]
+            .as_str()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
+            waiting["reason"] = json!(reason);
+        }
+        let handle = client.metadata.update_cancellable(move |m| {
+            let mut m = m.clone();
+            m["waiting"] = waiting.clone();
+            m
+        });
+        if !client.flush_metadata(FLUSH).await {
+            handle.cancel();
+            return Err("session_waiting set unconfirmed: hub metadata ack timed out".into());
+        }
+        let acked = client.metadata.get().value["waiting"].clone();
+        if !acked["since"].is_number() {
+            return Err(
+                "session_waiting set unconfirmed: hub metadata.waiting missing after ack".into(),
+            );
+        }
+        Ok(match acked["reason"].as_str() {
+            Some(reason) => format!(
+                "Set metadata.waiting since={} reason={}",
+                acked["since"],
+                Value::from(reason)
+            ),
+            None => format!("Set metadata.waiting since={}", acked["since"]),
+        })
+    }
     async fn title(&self, raw: &str) -> Result<String, String> {
-        const LOCKED: &str = "Session title is locked by the user. Only the user can unlock it.";
+        const UNCONFIRMED: &str = "Title update could not be confirmed by the Hub.";
         let title = raw.split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() {
             return Err("Title must not be empty".into());
@@ -255,37 +313,58 @@ impl HapiTools {
         if !client.refresh_metadata().await {
             return Err("Could not read the current title lock from the Hub.".into());
         }
-        let check = || {
-            if client.metadata.get().value["titleLocked"] == true {
-                Err(LOCKED.to_owned())
-            } else {
-                Ok(())
-            }
-        };
-        let flush = || async {
-            if !client.flush_metadata(Duration::from_secs(5)).await {
-                Err("Title update could not be confirmed by the Hub.".into())
-            } else {
-                check()
-            }
-        };
-        check()?;
+        let pre = client.metadata.get().value;
+        if title_locked(&pre) {
+            return Err(title_lock_refusal(&pre).into());
+        }
         if self.options.emit_title_summary {
             let name = title.clone();
             client.metadata.update(move |m| {
                 let mut m = m.clone();
-                if m["titleLocked"] != true && m["name"].as_str().map(str::trim) != Some(&name) {
+                if !title_locked(&m) && m["name"].as_str().map(str::trim) != Some(&name) {
                     m["name"] = json!(name)
                 }
                 m
             });
-            flush().await?;
+            // Confirm the hub accepted the rename: a lock without the new name
+            // refuses, and a different name refuses even when the cached policy
+            // thought the session was unlocked.
+            let confirm = || async {
+                if !client.flush_metadata(Duration::from_secs(5)).await {
+                    return Err(UNCONFIRMED.to_owned());
+                }
+                let after = client.metadata.get().value;
+                let name = after["name"].as_str().map(str::trim).unwrap_or_default();
+                if title_locked(&after) && name != title {
+                    return Err(title_lock_refusal(&after).to_owned());
+                }
+                if !name.is_empty() && name != title {
+                    return Err(UNCONFIRMED.to_owned());
+                }
+                Ok(())
+            };
+            confirm().await?;
             if let Some(callback) = &self.options.on_change_title {
                 callback(title.clone());
-                flush().await?;
+                confirm().await?;
             }
         }
         Ok(format!("Successfully changed chat title to: \"{title}\""))
+    }
+}
+
+/// A `name_once` stamp only blocks while the hub policy is still `name_once`.
+fn title_locked(metadata: &Value) -> bool {
+    metadata["titleLocked"] == true
+        && (metadata["titleLockSource"] != "name_once" || crate::title_policy::lock_enforced())
+}
+
+fn title_lock_refusal(metadata: &Value) -> &'static str {
+    // A lock without a source is a legacy user padlock.
+    if metadata["titleLockSource"] == "name_once" {
+        "Session title is already set under the name-once policy. Unlock it in the rename dialog to rename again."
+    } else {
+        "Session title is locked by the user. Only the user can unlock it."
     }
 }
 
@@ -332,6 +411,18 @@ mod tests {
             json!({"action":"update","jobKey":"x","remaining":null})
         );
         assert!(validate(tool, json!({"action":"update","total":0})).is_err());
+        // `replyVia` reaches `hapi peer-tool`, which settles the reply route.
+        for name in ["ping_peer", "spawn_peer"] {
+            let tool = c["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            let args =
+                json!({"sessionIdPrefix":"abc","directory":"/w","message":"hi","replyVia":"hub"});
+            assert_eq!(validate(tool, args).unwrap()["replyVia"], "hub");
+        }
         let no_title = Options {
             enable_change_title: false,
             ..Default::default()

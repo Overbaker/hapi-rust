@@ -21,7 +21,7 @@ describe.each(agyNames)('agy/%s', name => {
     if (runtime.rust) it('Rust wire transcript and web decoding match the named contract', async () => {
         const actual = await runAgy(name, runtime.rust!, { rust: true })
         if (process.env.PARITY_DUMP_DIR) writeFileSync(join(process.env.PARITY_DUMP_DIR, name + '.rust.json'), JSON.stringify(actual, null, 2) + '\n')
-        expect(actual).toEqual(process.env.HAPI_PARITY_RAW === '1' ? golden : expectedAgyRustTranscript(name, golden))
+        expect(actual).toEqual(process.env.HAPI_PARITY_RAW === '1' ? golden : expectedAgyRustTranscript(name, golden, runtime.rust))
     }, testTimeout)
 })
 

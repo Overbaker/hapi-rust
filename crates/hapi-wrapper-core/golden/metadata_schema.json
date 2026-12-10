@@ -17,6 +17,13 @@
     "titleLocked": {
       "type": "boolean"
     },
+    "titleLockSource": {
+      "type": "string",
+      "enum": [
+        "user",
+        "name_once"
+      ]
+    },
     "os": {
       "type": "string"
     },
@@ -81,6 +88,9 @@
       "minLength": 1
     },
     "forkedFrom": {
+      "type": "string"
+    },
+    "groupLeaderId": {
       "type": "string"
     },
     "conversationBranch": {
@@ -228,6 +238,28 @@
     },
     "dshSessionId": {
       "type": "string"
+    },
+    "dshConfirmedNativeId": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "machineId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "machineId",
+            "sessionId"
+          ]
+        },
+        {}
+      ]
     },
     "piResumeAttempt": {
       "type": "object",
@@ -451,6 +483,27 @@
         "reason"
       ]
     },
+    "waiting": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "since": {
+              "type": "number"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "since"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "archivedBy": {
       "type": "string"
     },
@@ -575,6 +628,9 @@
           "type": "boolean"
         },
         "terminal": {
+          "type": "boolean"
+        },
+        "automaticSteer": {
           "type": "boolean"
         },
         "conversationHistory": {
@@ -790,6 +846,22 @@
       "additionalProperties": {
         "type": "string",
         "minLength": 1
+      },
+      "properties": {
+        "__proto__": {}
+      }
+    },
+    "codexLegacyTurns": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
       },
       "properties": {
         "__proto__": {}

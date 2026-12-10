@@ -378,6 +378,7 @@ impl Root {
         }
         self.accept_settings(&response);
         self.accept_settings(&self.host.settings_for(thread));
+        self.capture_legacy_turns().await?;
         if owned {
             self.history(thread, &response["thread"]).await?;
         }
@@ -747,7 +748,9 @@ impl Root {
         if thread != id {
             if self.owns(thread).await {
                 if self.options.attached && matches!(method, "turn/started" | "turn/completed") {
-                    self.history(thread, &self.read_thread(thread, false).await?)
+                    // This snapshot may already contain later turns. Backfill
+                    // traces only; queued notifications own lifecycle ordering.
+                    self.history_with(thread, &self.read_thread(thread, false).await?, false)
                         .await?;
                 }
                 self.project_live(thread, method, p, None, at).await?;
@@ -945,7 +948,64 @@ impl Root {
         self.alive();
         Ok(())
     }
-    async fn children(self: &Arc<Self>, subscribe: bool) -> Result<()> {
+    /// The pre-shared launcher stored its rows without stable replay ids, so
+    /// replaying those turns would insert them a second time (#2086). Record
+    /// once which turns already exist; the projection never replays them.
+    async fn capture_legacy_turns(self: &Arc<Self>) -> Result<()> {
+        let legacy = self.session.metadata.get().value["codexLegacyTurns"].clone();
+        if !legacy.is_object() || !legacy[self.thread_id()].is_null() {
+            return Ok(());
+        }
+        let turn_ids = |id: String| async move {
+            let thread = self.read_thread(&id, true).await?;
+            Ok::<_, String>(json!(thread["turns"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| text(t, "id"))
+                .collect::<Vec<_>>()))
+        };
+        let mut captured = json!({});
+        captured[self.thread_id()] = turn_ids(self.thread_id().into()).await?;
+        self.discover_children().await?;
+        let children: Vec<_> = self
+            .projections
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|id| id.as_str() != self.thread_id())
+            .cloned()
+            .collect();
+        for id in children {
+            // Retry a transient failure. A child still unreadable keeps full stable-id replay:
+            // it may duplicate its legacy rows once, but never hides its later turns.
+            let mut ids = Err(String::new());
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(200 << (attempt - 1))).await;
+                }
+                ids = turn_ids(id.clone()).await;
+                if ids.is_ok() {
+                    break;
+                }
+            }
+            captured[&id] = ids.unwrap_or_else(|error| {
+                eprintln!("[Codex shared] legacy child history unreadable; it will be replayed in full: {id}: {error}");
+                json!([])
+            });
+        }
+        self.session.metadata.update(move |m| {
+            let mut m = m.clone();
+            m["codexLegacyTurns"] = captured.clone();
+            m
+        });
+        // Input opens after bind. A turn started before this is durable would be captured as stored on the next start.
+        if !self.session.flush_metadata(Duration::from_secs(5)).await {
+            return Err("Cannot persist the legacy Codex history boundary".into());
+        }
+        Ok(())
+    }
+    async fn discover_children(self: &Arc<Self>) -> Result<()> {
         let mut params = json!({"ancestorThreadId":self.thread_id(),"sourceKinds":["subAgent","subAgentReview","subAgentCompact","subAgentThreadSpawn","subAgentOther"]});
         loop {
             let page = self.rpc("thread/list", params.clone()).await?;
@@ -967,6 +1027,10 @@ impl Root {
                 break;
             }
         }
+        Ok(())
+    }
+    async fn children(self: &Arc<Self>, subscribe: bool) -> Result<()> {
+        self.discover_children().await?;
         let ids: Vec<_> = self
             .projections
             .lock()

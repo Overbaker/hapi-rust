@@ -121,7 +121,7 @@ impl Model {
                     if val["id"] == p.thread {
                         sink.thread = val.clone();
                     }
-                    p.history_at(sink, val, id.as_u64().unwrap())?;
+                    p.history_at(sink, val, id.as_u64().unwrap(), a[2] != false)?;
                 }
                 assert!(sink.aliases.is_empty());
                 Value::Null
