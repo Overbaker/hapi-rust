@@ -72,15 +72,27 @@ export const CliMessagesResponseSchema = z.object({
 
 export type CliMessagesResponse = z.infer<typeof CliMessagesResponseSchema>
 
+/** Hub policy for agent-driven session titles (tiann/hapi#271). */
+export const AgentTitlePolicySchema = z.enum(['allow_rename', 'name_once'])
+export type AgentTitlePolicy = z.infer<typeof AgentTitlePolicySchema>
+
 export const CreateSessionResponseSchema = z.object({
     session: SessionSchema,
     /** Hub opt-in for AGENT_NOTIFY_SUMMARY prompt injection (default off when omitted). */
     sessionSummaryContract: z.boolean().optional(),
     /** Hub opt-in: Cursor auto-bridge after transient model errors (default off). */
-    autoBridgeTransientModelErrors: z.boolean().optional()
+    autoBridgeTransientModelErrors: z.boolean().optional(),
+    /**
+     * Hub agent title policy. Default `allow_rename` when omitted (older hubs).
+     * `name_once` lets agents set a title only while untitled, then locks.
+     */
+    agentTitlePolicy: AgentTitlePolicySchema.optional()
 })
 
 export type CreateSessionResponse = z.infer<typeof CreateSessionResponseSchema>
+
+export const MessageDeliveryModeSchema = z.enum(['queue', 'steer'])
+export type MessageDeliveryMode = z.infer<typeof MessageDeliveryModeSchema>
 
 export const HubSettingsResponseSchema = z.object({
     sessionSummaryContract: z.boolean(),
@@ -89,8 +101,12 @@ export const HubSettingsResponseSchema = z.object({
     autoBridgeTransientModelErrors: z.boolean(),
     /** Translate user prompts to English in sessions without an explicit per-session choice. */
     translateInputByDefault: z.boolean(),
+    /** How a `deliveryMode: 'default'` message reaches a running turn. Absent on older hubs (queue). */
+    followUpDefault: MessageDeliveryModeSchema.optional(),
+    /** Agent title naming vs renaming policy (default allow_rename). */
+    agentTitlePolicy: AgentTitlePolicySchema,
     peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema,
-    /** Hub-wide, owner-controlled: namespace users may use the owner-only settings (default on). */
+    /** Hub-wide, owner-controlled: namespace users may use the owner-only settings (default off). */
     shareOwnerSettingsWithNamespaces: z.boolean(),
     /** Whether the caller may use the owner-only settings (owner, or sharing is on). */
     canUseOwnerSettings: z.boolean()
@@ -104,6 +120,8 @@ export const UpdateHubSettingsRequestSchema = z
         sessionSummaryInChat: z.boolean().optional(),
         autoBridgeTransientModelErrors: z.boolean().optional(),
         translateInputByDefault: z.boolean().optional(),
+        followUpDefault: MessageDeliveryModeSchema.optional(),
+        agentTitlePolicy: AgentTitlePolicySchema.optional(),
         peerSpawnDefaults: PeerSpawnDefaultsSchema.optional(),
         shareOwnerSettingsWithNamespaces: z.boolean().optional()
     })
@@ -113,6 +131,8 @@ export const UpdateHubSettingsRequestSchema = z
             || data.sessionSummaryInChat !== undefined
             || data.autoBridgeTransientModelErrors !== undefined
             || data.translateInputByDefault !== undefined
+            || data.followUpDefault !== undefined
+            || data.agentTitlePolicy !== undefined
             || data.peerSpawnDefaults !== undefined
             || data.shareOwnerSettingsWithNamespaces !== undefined,
         { message: 'At least one hub setting field is required' }
@@ -798,15 +818,14 @@ export const MessagesQuerySchema = z.object({
 
 export type MessagesQuery = z.infer<typeof MessagesQuerySchema>
 
-export const MessageDeliveryModeSchema = z.enum(['queue', 'steer'])
-export type MessageDeliveryMode = z.infer<typeof MessageDeliveryModeSchema>
 
 export const SendMessageRequestSchema = z.object({
     text: z.string(),
     localId: z.string().min(1).optional(),
     attachments: z.array(AttachmentMetadataSchema).optional(),
     scheduledAt: z.number().int().positive().nullable().optional(),
-    deliveryMode: MessageDeliveryModeSchema.optional()
+    /** `default` follows the hub's `followUpDefault`; omitted means queue. */
+    deliveryMode: z.enum([...MessageDeliveryModeSchema.options, 'default']).optional()
 }).refine(
     (data) => data.scheduledAt == null || typeof data.localId === 'string',
     { message: 'scheduledAt requires localId', path: ['localId'] }
@@ -988,6 +1007,8 @@ export const SpawnSessionRequestSchema = z.object({
     collaborationMode: CodexCollaborationModeSchema.optional(),
     copilotAgentMode: CopilotAgentModeSchema.optional(),
     startingMode: z.enum(['remote', 'pty']).optional(),
+    /** Session that asked for this spawn (spawn_peer). The hub derives the new
+     *  session's group leader from it; an unknown id leaves the session ungrouped. */
     parentSessionId: z.string().min(1).optional()
 })
 

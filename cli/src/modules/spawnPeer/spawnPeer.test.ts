@@ -1877,6 +1877,8 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         expect(deliveredText).toContain(`[Producer](/sessions/${PARENT_ID})`)
         expect(deliveredText).toContain('agentSessionId: `cursor-agent-xyz`')
         expect(deliveredText).toContain('Own steps: implement P0')
+        // The hub groups the new session under the parent from this id.
+        expect(spawnedBody?.parentSessionId).toBe(PARENT_ID)
     })
 
     it('fail-closes in-session spawn when requireParent and parent id is missing', async () => {

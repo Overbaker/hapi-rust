@@ -1,18 +1,20 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { Hono } from 'hono'
 import type { SyncEngine } from '../../sync/syncEngine'
-import { createConfiguration, getConfiguration, resetConfigurationForTests } from '../../configuration'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { createCliRoutes } from './cli'
 import { SessionIdentityConflictError } from '../../store/sessions'
+import { configureGitHubHosts, resetGitHubHostConfiguration } from '@hapi/protocol'
 
 function createApp(engine: Partial<SyncEngine>) {
     const app = new Hono()
-    app.route('/cli', createCliRoutes(() => engine as SyncEngine))
+    app.route('/cli', createCliRoutes(() => engine as SyncEngine, () => ({
+        cliApiToken: 'test-token', dataDir, githubPrAwareness: true, sources: { githubPrAwareness: 'file' }
+    })))
     return app
 }
 
@@ -22,35 +24,15 @@ function authHeaders() {
     }
 }
 
-let homeDir = ''
-let previousHapiHome: string | undefined
-let previousGithubHosts: string | undefined
-
-// Actions runners under a full hub suite occasionally exceed bun's default 5s
-// hook budget during createConfiguration (seen as an unnamed
-// beforeEach/afterEach timeout). Give setup headroom — tiann/hapi#2514.
+let dataDir: string
 beforeAll(async () => {
-    previousHapiHome = process.env.HAPI_HOME
-    previousGithubHosts = process.env.HAPI_GITHUB_HOSTS
-    homeDir = mkdtempSync(join(tmpdir(), 'hapi-cli-test-'))
-    process.env.HAPI_HOME = homeDir
-    process.env.HAPI_GITHUB_HOSTS = ' GitHub.Example.Test '
-    resetConfigurationForTests()
-    const config = await createConfiguration()
-    config._setCliApiToken('test-token', 'env', false)
-    await config.setGithubPrAwareness(true)
+    dataDir = await mkdtemp(join(tmpdir(), 'hapi-cli-routes-'))
+    configureGitHubHosts([' GitHub.Example.Test '])
 }, 30_000)
-
-afterAll(() => {
-    if (previousHapiHome === undefined) delete process.env.HAPI_HOME
-    else process.env.HAPI_HOME = previousHapiHome
-    if (previousGithubHosts === undefined) delete process.env.HAPI_GITHUB_HOSTS
-    else process.env.HAPI_GITHUB_HOSTS = previousGithubHosts
-    if (homeDir) {
-        resetConfigurationForTests(homeDir)
-        rmSync(homeDir, { recursive: true, force: true })
-    }
-})
+afterAll(async () => {
+    resetGitHubHostConfiguration()
+    await rm(dataDir, { recursive: true, force: true })
+}, 30_000)
 
 describe('cli shutdown preparation', () => {
     function fixture(machineId = 'machine-1') {
@@ -426,6 +408,90 @@ describe('cli lazy session creation', () => {
         expect(getOrCreateSession).not.toHaveBeenCalled()
     })
 
+    it('rejects session create with malformed metadata.waiting (#2616)', async () => {
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getOrCreateSession
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'lazy-tag',
+                metadata: {
+                    path: '/tmp/project',
+                    waiting: { reason: 'watch CI' }
+                }
+            })
+        })
+
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Invalid metadata.waiting' })
+        expect(getOrCreateSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects session adopt with malformed metadata.waiting (#2616)', async () => {
+        const adoptPreallocatedSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            adoptPreallocatedSession
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                adopt: true,
+                tag: 'adopt-tag',
+                metadata: {
+                    path: '/tmp/project',
+                    waiting: { reason: 'missing since' }
+                }
+            })
+        })
+
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Invalid metadata.waiting' })
+        expect(adoptPreallocatedSession).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['create', false],
+        ['adopt', true],
+    ] as const)('drops a CLI-supplied group leader on session %s', async (_name, adopt) => {
+        const received: unknown[] = []
+        const capture = mock((...args: unknown[]) => {
+            received.push(args.find(arg => arg && typeof arg === 'object' && 'path' in arg))
+            return { id: sessionId }
+        })
+        const app = createApp({
+            getOrCreateSession: capture,
+            adoptPreallocatedSession: capture
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                ...(adopt ? { adopt: true } : {}),
+                tag: 'group-tag',
+                metadata: { path: '/tmp/project', host: 'h', groupLeaderId: 'forged-leader' }
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(received).toEqual([{ path: '/tmp/project', host: 'h' }])
+    })
+
     it('rejects an embedded machine owned by another namespace', async () => {
         const getOrCreateMachine = mock(() => ({ id: 'machine-1' }))
         const getOrCreateSession = mock(() => ({ id: sessionId }))
@@ -514,12 +580,12 @@ describe('cli features and external refs', () => {
 
 describe('cli autoBridgeTransientModelErrors per namespace', () => {
     afterEach(async () => {
-        await writeAutoBridgeTransientModelErrorsEnabled(getConfiguration().dataDir, 'default', false)
-        await writeAutoBridgeTransientModelErrorsEnabled(getConfiguration().dataDir, 'tenant-a', false)
+        await writeAutoBridgeTransientModelErrorsEnabled(dataDir, 'default', false)
+        await writeAutoBridgeTransientModelErrorsEnabled(dataDir, 'tenant-a', false)
     }, 30_000)
 
     it('returns each namespace its own auto-bridge setting', async () => {
-        await writeAutoBridgeTransientModelErrorsEnabled(getConfiguration().dataDir, 'default', true)
+        await writeAutoBridgeTransientModelErrorsEnabled(dataDir, 'default', true)
         const sessionId = '22222222-2222-4222-8222-222222222222'
         const app = createApp({
             getOrCreateSession: () => ({ id: sessionId }),
@@ -569,8 +635,8 @@ describe('cli autoBridgeTransientModelErrors per namespace', () => {
         const tenantGetBody = await tenantGet.json() as { autoBridgeTransientModelErrors?: boolean }
         expect(tenantGetBody.autoBridgeTransientModelErrors).toBe(false)
 
-        await writeAutoBridgeTransientModelErrorsEnabled(getConfiguration().dataDir, 'default', false)
-        await writeAutoBridgeTransientModelErrorsEnabled(getConfiguration().dataDir, 'tenant-a', true)
+        await writeAutoBridgeTransientModelErrorsEnabled(dataDir, 'default', false)
+        await writeAutoBridgeTransientModelErrorsEnabled(dataDir, 'tenant-a', true)
         const tenantOwnGet = await app.request(`/cli/sessions/${sessionId}`, {
             headers: { authorization: 'Bearer test-token:tenant-a' }
         })

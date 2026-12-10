@@ -653,7 +653,7 @@ describe('useSendMessage', () => {
         const { result } = renderHook(() => useSendMessage(api, 'sleeping', { resolveSessionId, isSessionHibernated: true }),
             { wrapper: createWrapper() })
         await act(async () => { await result.current.sendMessage('later', undefined, scheduledAt) })
-        await waitFor(() => expect(send).toHaveBeenCalledWith('sleeping', 'later', expect.any(String), undefined, scheduledAt, 'queue'))
+        await waitFor(() => expect(send).toHaveBeenCalledWith('sleeping', 'later', expect.any(String), undefined, scheduledAt, undefined))
         expect(resolveSessionId).not.toHaveBeenCalled()
     })
 

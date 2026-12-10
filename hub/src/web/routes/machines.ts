@@ -329,6 +329,15 @@ export function createMachinesRoutes(
                     : null)
             : null
         const verifiedParentId = parentAccess?.ok ? parentAccess.sessionId : undefined
+        // Groups are two levels. A member's spawn joins the member's own group,
+        // so the stored leader is never itself a member. Grouping is display
+        // only: a parent this namespace cannot see leaves the session ungrouped.
+        const parentSession = verifiedParentId
+            ? engine.getSessionByNamespace(verifiedParentId, namespace)
+            : undefined
+        const groupLeaderId = parentSession
+            ? parentSession.metadata?.groupLeaderId ?? parentSession.id
+            : undefined
 
         const result = await engine.spawnSession(
             machineId,
@@ -348,8 +357,9 @@ export function createMachinesRoutes(
             parsed.data.copilotAgentMode,
             startingMode,
             namespace,
-            undefined,
-            verifiedParentId
+            undefined, // resumeSessionAt
+            verifiedParentId,
+            groupLeaderId
         )
         return c.json(result)
     })

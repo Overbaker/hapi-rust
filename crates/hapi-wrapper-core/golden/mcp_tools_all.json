@@ -3,7 +3,7 @@
     {
       "name": "change_title",
       "title": "Change Chat Title",
-      "description": "Change the title of the current HAPI chat session. Call once when the user's primary objective is clear; use a concise task title.",
+      "description": "Change the title of the current HAPI chat session. Call once when the user's primary objective is clear; use a concise task title. Do not rename for routine progress, substeps, implementation details, or slightly better wording. Rename only when the objective changes substantially and the existing title would be misleading.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -138,7 +138,7 @@
     {
       "name": "session_job",
       "title": "Session-Attached Job",
-      "description": "Progress meter on THIS HAPI session for work that OUTLIVES the agent turn. Own-session only. CRITICAL: do NOT use action=set — it is refused. HYGIENE: call action=list on session start/resume AND before claiming done or inviting archive. If list shows status=running but the process is dead / you cannot prove it is alive, action=clear or update status=failed — do not ask the operator to clean meters. Leave live jobs with fresh heartbeats alone. To START a long job, use the Shell tool with: hapi job run <session-id> <job-key> --label \"<label>\" --progress unknown|fraction|until … -- <cmd>… (required --progress: unknown=stripes; fraction=remaining+total|done+total; until=--until <iso> with auto remaining on heartbeats). Fraction without a continuous updater freezes — keep updating done/remaining. (use \"$HAPI_SESSION_ID\" only when it matches the operator /sessions/<id> chat row; remote Cursor: pass the URL uuid explicitly) (auto-heartbeats + completed/failed on exit). Idle agents cannot heartbeat. This MCP tool: action=update (progress/status), action=clear, action=list only. Fraction counts need continuous update/feeder; omit counts when unknown (use --progress unknown). Never invent a percent or ETA. Not for todos, thinking, or short tool calls.",
+      "description": "Progress meter on THIS HAPI session for work that OUTLIVES the agent turn. Default is NOT to attach a job. Only for a process that must keep running after this agent goes idle and that the operator would reopen the chat to ask about (hours-long batch, nohup script, daemon you own). Never for anything that finishes within this turn: tests, builds, installs, typechecks, git, short scripts. If unsure, do not attach. Do not pass --wake-on-terminal unless the operator asked to be woken. Own-session only. CRITICAL: do NOT use action=set — it is refused. HYGIENE: call action=list on session start/resume AND before claiming done or inviting archive. If list shows status=running but the process is dead / you cannot prove it is alive, action=clear or update status=failed — do not ask the operator to clean meters. Leave live jobs with fresh heartbeats alone. To START a long job, use the Shell tool with: hapi job run <session-id> <job-key> --label \"<label>\" --progress unknown|fraction|until … -- <cmd>… (required --progress: unknown=stripes; fraction=remaining+total|done+total; until=--until <iso> with auto remaining on heartbeats). Fraction without a continuous updater freezes — keep updating done/remaining. (use \"$HAPI_SESSION_ID\" only when it matches the operator /sessions/<id> chat row; remote Cursor: pass the URL uuid explicitly) (auto-heartbeats + completed/failed on exit). Idle agents cannot heartbeat. This MCP tool: action=update (progress/status), action=clear, action=list only. Omit counts when unknown (use --progress unknown). Never invent a percent or ETA. Not for todos or thinking.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -255,9 +255,40 @@
       }
     },
     {
+      "name": "session_waiting",
+      "title": "Session Waiting (External Block)",
+      "description": "Mark THIS HAPI session as waiting on external work (CI, vendor, peer reply) so the hub does not treat it as a keepalive zombie between polls. Own-session only. action=set stamps metadata.waiting; action=clear removes it. Call set when you begin an external wait (e.g. watch CI on tip); call clear when the wait ends, is cancelled, or you resume turn work. Not for thinking turns, operator permission prompts, or session_job progress meters.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "set",
+              "clear"
+            ],
+            "description": "set=stamp waiting (optional reason); clear=remove waiting"
+          },
+          "reason": {
+            "description": "Short reason when action=set (e.g. \"watch CI on tip\")",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
       "name": "ping_peer",
       "title": "Ping Peer Session",
-      "description": "Send a message to another HAPI session (peer handoff / nudge). Resolves by session id prefix, then POSTs on the same hub in your namespace or a configured team namespace. When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session \"…\" (/sessions/<id>) for context, or a bare /sessions/<id>, extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. Prefer this (or `hapi ping-peer`) over reinventing JWT+curl. Targets another session - not the current chat. Never invent peer titles. Copy [title](/sessions/<uuid>) from the handoff or inspect_peer / search_peers - UUID is identity; rename is a non-event. Message only peers tied to your current task: a session the user cited, your Parent, or peers you spawned or were handed off to. Never broadcast to a list of peers - not for status updates, and not to announce exclusive work (simulator, device, port, branch, release). For any other peer, call inspect_peer first to see its machine, cwd, and recent work, and message it only when that work actually conflicts with or depends on yours (e.g. same machine and resource, same checkout). Do not wake inactive peers for FYI, status, or done notes. Select deliveryMode: auto (default): steer an active turn when the target supports steering and is ready; otherwise queue. Queue and auto wake hibernated peers even with wake=false. Other inactive peers require wake=true. Steer never wakes a peer. Prefer auto for routine collaboration when queueing is an acceptable fallback. If steering cannot be confirmed after acceptance, auto retains the same single accepted message without resending; accepted does not confirm consumption. queue: explicitly defer non-urgent updates that can wait instead of steering. steer: use for important, time-sensitive findings the peer needs to know now, not after finishing its current turn (e.g. a correction that invalidates its assumptions, a blocker, or a result that changes its next action). State why the finding matters now and what the peer should adjust. Steer requires insertion into an active Claude, Pi, Codex, OpenCode, Antigravity, or Cursor ACP turn; unsupported, idle, or inactive targets are rejected before sending. Steering does not abort the current turn or guarantee an immediate response. If send or steer is unconfirmed after submission, inspect the target before retrying; do not resend automatically.",
+      "description": "Send a message to another HAPI session (peer handoff / nudge). Resolves by session id prefix, then POSTs on the same hub in your namespace or a configured team namespace. When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session \"…\" (/sessions/<id>) for context, or a bare /sessions/<id>, extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. Queue and auto wake hibernated peers even with wake=false. Other inactive peers require wake=true. Steer never wakes a peer. Prefer this (or `hapi ping-peer`) over reinventing JWT+curl. Targets another session - not the current chat. Never invent peer titles. Copy [title](/sessions/<uuid>) from the handoff or inspect_peer / search_peers - UUID is identity; rename is a non-event. Message only peers tied to your current task: a session the user cited, your Parent, or peers you spawned or were handed off to. Never broadcast to a list of peers - not for status updates, and not to announce exclusive work (simulator, device, port, branch, release). For any other peer, call inspect_peer first to see its machine, cwd, and recent work, and message it only when that work actually conflicts with or depends on yours (e.g. same machine and resource, same checkout). Do not wake inactive peers for FYI, status, or done notes.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -288,6 +319,14 @@
           "waitForReply": {
             "description": "Post the peer's reply into this session when its turn ends (default false). End your turn after calling; do not poll.",
             "type": "boolean"
+          },
+          "replyVia": {
+            "description": "Where the peer's reply is awaited when it finishes its turn. \"hub\": the hub posts the reply into this session (any agent flavor; survives restarts; needs HAPI_SESSION_ID). \"caller\": this session's hapi process watches the peer and posts the reply (same as waitForReply; only for agents that report a turn's end). Overrides waitForReply. End your turn after calling; do not poll.",
+            "type": "string",
+            "enum": [
+              "caller",
+              "hub"
+            ]
           }
         },
         "required": [
@@ -302,7 +341,7 @@
     {
       "name": "spawn_peer",
       "title": "Spawn Peer Session",
-      "description": "Spawn a new HAPI session and deliver a required first user message (the remit). Optional machine selects the target runner (UUID or hostname from GET /api/machines); omit to use this host. directory must exist on the target machine (local existence is not required for cross-host spawns). Creates the session, optionally names it, then uses the same delivery path as ping_peer. Returns the new sessionId + name. Fails if the remit does not land (a sessionId with 0 user messages is a failed spawn). Do not call POST /api/machines/.../spawn with a message field - the hub rejects it. Use spawn_peer to create and deliver the remit. Prefer this (or `hapi spawn-peer`) over JWT+curl. Same hub/namespace as this session. Default permissionMode is yolo via hub peerSpawnDefaults / stock - omit the field to keep that default so peers work without approval prompts. Pass permissionMode only to tighten (e.g. default/plan) or when the operator names a mode; do not clone the parent session's mode. When agent/model are omitted, resolves from hub peerSpawnDefaults (Settings → General → Agents), then stock (claude + sonnet). In-session calls auto-stamp a durable Parent [title](/sessions/<uuid>) chip for this session onto the remit (fail-closed if parent id is missing). Never invent peer titles. Copy [title](/sessions/<uuid>) from the handoff or inspect_peer / search_peers - UUID is identity; rename is a non-event.",
+      "description": "Spawn a new HAPI session and deliver a required first user message (the remit). Optional machine selects the target runner (UUID or hostname from GET /api/machines); omit to use this host. directory must exist on the target machine (local existence is not required for cross-host spawns). Creates the session, optionally names it, then uses the same delivery path as ping_peer. Returns the new sessionId + name. Fails if the remit does not land (a sessionId with 0 user messages is a failed spawn). Do not call POST /api/machines/.../spawn with a message field - the hub rejects it. Use spawn_peer to create and deliver the remit. Prefer this (or `hapi spawn-peer`) over JWT+curl. Same hub/namespace as this session. For multi-agent or multi-model delegation (external research, review, or scoped workers), prefer spawn_peer with waitForReply=true so delegated agents stay visible as linked HAPI sessions. Default permissionMode is yolo via hub peerSpawnDefaults / stock - omit the field to keep that default so peers work without approval prompts. Pass permissionMode only to tighten (e.g. default/plan) or when the operator names a mode; do not clone the parent session's mode. When agent/model are omitted, resolves from hub peerSpawnDefaults (Settings → General → Agents), then stock (claude + sonnet). In-session calls auto-stamp a durable Parent [title](/sessions/<uuid>) chip for this session onto the remit (fail-closed if parent id is missing). Never invent peer titles. Copy [title](/sessions/<uuid>) from the handoff or inspect_peer / search_peers - UUID is identity; rename is a non-event.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -384,6 +423,14 @@
           "waitForReply": {
             "description": "Post the peer's reply into this session when its turn ends (default false). End your turn after calling; do not poll.",
             "type": "boolean"
+          },
+          "replyVia": {
+            "description": "Where the peer's reply is awaited when it finishes its turn. \"hub\": the hub posts the reply into this session (any agent flavor; survives restarts; needs HAPI_SESSION_ID). \"caller\": this session's hapi process watches the peer and posts the reply (same as waitForReply; only for agents that report a turn's end). Overrides waitForReply. End your turn after calling; do not poll.",
+            "type": "string",
+            "enum": [
+              "caller",
+              "hub"
+            ]
           }
         },
         "required": [

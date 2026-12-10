@@ -259,11 +259,11 @@
           {
             "metadata": {
               "agyProtocol": "acp",
-              "agySessionId": "<uuid:3>",
               "capabilities": {
                 "terminal": true
               },
               "flavor": "agy",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
               "happyHomeDir": "<tmp>/hapi",
               "happyLibDir": "<lib>",
               "happyToolsDir": "<tools>",
@@ -291,11 +291,78 @@
             "expectedVersion": 3,
             "metadata": {
               "agyProtocol": "acp",
+              "capabilities": {
+                "terminal": true
+              },
+              "flavor": "agy",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "replayableRunnerLaunch": false,
+              "startedBy": "runner",
+              "startedFromRunner": true,
+              "version": "<version>"
+            },
+            "sid": "<uuid:1>"
+          }
+        ]
+      },
+      {
+        "event": "update-metadata",
+        "connection": 1,
+        "ack": [
+          {
+            "metadata": {
+              "agyProtocol": "acp",
               "agySessionId": "<uuid:3>",
               "capabilities": {
                 "terminal": true
               },
               "flavor": "agy",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "replayableRunnerLaunch": false,
+              "startedBy": "runner",
+              "startedFromRunner": true,
+              "version": "<version>"
+            },
+            "result": "success",
+            "version": 5
+          }
+        ],
+        "ackRequested": true,
+        "args": [
+          {
+            "expectedVersion": 4,
+            "metadata": {
+              "agyProtocol": "acp",
+              "agySessionId": "<uuid:3>",
+              "capabilities": {
+                "terminal": true
+              },
+              "flavor": "agy",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
               "happyHomeDir": "<tmp>/hapi",
               "happyLibDir": "<lib>",
               "happyToolsDir": "<tools>",
@@ -719,6 +786,7 @@
                 "terminal": true
               },
               "flavor": "agy",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
               "happyHomeDir": "<tmp>/hapi",
               "happyLibDir": "<lib>",
               "happyToolsDir": "<tools>",
@@ -741,13 +809,13 @@
               "version": "<version>"
             },
             "result": "success",
-            "version": 5
+            "version": 6
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 4,
+            "expectedVersion": 5,
             "metadata": {
               "agyProtocol": "acp",
               "agySessionId": "<uuid:3>",
@@ -755,6 +823,7 @@
                 "terminal": true
               },
               "flavor": "agy",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
               "happyHomeDir": "<tmp>/hapi",
               "happyLibDir": "<lib>",
               "happyToolsDir": "<tools>",
@@ -1010,6 +1079,7 @@
                 "terminal": true
               },
               "flavor": "agy",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
               "happyHomeDir": "<tmp>/hapi",
               "happyLibDir": "<lib>",
               "happyToolsDir": "<tools>",
@@ -1032,13 +1102,13 @@
               "version": "<version>"
             },
             "result": "success",
-            "version": 6
+            "version": 7
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 5,
+            "expectedVersion": 6,
             "metadata": {
               "agyProtocol": "acp",
               "agySessionId": "<uuid:3>",
@@ -1046,6 +1116,7 @@
                 "terminal": true
               },
               "flavor": "agy",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
               "happyHomeDir": "<tmp>/hapi",
               "happyLibDir": "<lib>",
               "happyToolsDir": "<tools>",
@@ -1220,6 +1291,79 @@
             "metadata": {
               "agyProtocol": "acp",
               "agySessionId": "<uuid:3>",
+              "capabilities": {
+                "terminal": true
+              },
+              "flavor": "agy",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "replayableRunnerLaunch": false,
+              "startedBy": "runner",
+              "startedFromRunner": true,
+              "summary": {
+                "text": "run bg",
+                "updatedAt": "<ts>"
+              },
+              "version": "<version>"
+            },
+            "result": "success",
+            "version": 8
+          }
+        ],
+        "ackRequested": true,
+        "args": [
+          {
+            "expectedVersion": 7,
+            "metadata": {
+              "agyProtocol": "acp",
+              "agySessionId": "<uuid:3>",
+              "capabilities": {
+                "terminal": true
+              },
+              "flavor": "agy",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "replayableRunnerLaunch": false,
+              "startedBy": "runner",
+              "startedFromRunner": true,
+              "summary": {
+                "text": "run bg",
+                "updatedAt": "<ts>"
+              },
+              "version": "<version>"
+            },
+            "sid": "<uuid:1>"
+          }
+        ]
+      },
+      {
+        "event": "update-metadata",
+        "connection": 1,
+        "ack": [
+          {
+            "metadata": {
+              "agyProtocol": "acp",
+              "agySessionId": "<uuid:3>",
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
               "capabilities": {
@@ -1248,13 +1392,13 @@
               "version": "<version>"
             },
             "result": "success",
-            "version": 7
+            "version": 9
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 6,
+            "expectedVersion": 8,
             "metadata": {
               "agyProtocol": "acp",
               "agySessionId": "<uuid:3>",
@@ -1438,7 +1582,25 @@
           "method": "session/new",
           "params": {
             "cwd": "<tmp>/project",
-            "mcpServers": []
+            "mcpServers": [
+              {
+                "args": [
+                  "--cwd",
+                  "<lib>",
+                  "<lib>/src/index.ts",
+                  "mcp",
+                  "--url",
+                  "http://127.0.0.1:<port:1>/",
+                  "--tools",
+                  "change_title,session_job,skill_lookup",
+                  "--hapi-session-id",
+                  "<uuid:1>"
+                ],
+                "command": "/root/.bun/bin/bun",
+                "env": [],
+                "name": "hapi"
+              }
+            ]
           }
         },
         {

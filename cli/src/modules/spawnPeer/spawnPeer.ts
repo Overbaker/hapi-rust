@@ -610,6 +610,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     }
     const parentSessionId = parent?.sessionId?.trim()
     if (parentSessionId) {
+        // Links the parent and lets the hub place the new session in its group.
         spawnBody.parentSessionId = parentSessionId
     }
     // Pi/DSH have empty launch-permission catalogs — omit permissionMode so the

@@ -311,6 +311,7 @@ impl Bridge {
                             match name {
                                 "change_title" => "change chat title".into(),
                                 "session_job" => "run session_job".into(),
+                                "session_waiting" => "run session_waiting".into(),
                                 "skill_lookup" => "look up skill".into(),
                                 link_pr::NAME => "link PR".into(),
                                 _ => name.replace('_', " "),
@@ -384,9 +385,6 @@ where
     let mut list = catalog_with(names, disabled);
     list["tools"].as_array_mut().unwrap().retain_mut(|t| {
         match t["name"].as_str() {
-            Some("change_title") => {
-                t["description"] = json!("Change the title of the current chat session")
-            }
             Some("spawn_peer") => {
                 t["inputSchema"]["properties"]["sessionType"]["description"] = json!("simple or worktree. Default simple (use directory as cwd). worktree creates a new tree from directory.")
             }

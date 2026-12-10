@@ -16,6 +16,7 @@ import {
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
     LIST_PEERS_TOOL_DESCRIPTION,
     PEER_DELIVERY_MODE_DESCRIPTION,
+    PEER_REPLY_VIA_PARAM_DESCRIPTION,
     PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION,
     PEER_WAKE_PARAM_DESCRIPTION,
     PING_PEER_TOOL_DESCRIPTION,
@@ -36,6 +37,8 @@ import {
     supportsPeerReply,
 } from './pingPeer'
 import type { PeerParentIdentity } from '@hapi/protocol/peerParentStamp'
+import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from './replyVia'
+import { registerSessionReceipt } from './sessionReceipt'
 import { SpawnPeerError, spawnPeer } from '@/modules/spawnPeer/spawnPeer'
 
 export type PeerToolName = 'ping_peer' | 'spawn_peer' | 'inspect_peer' | 'list_peers'
@@ -57,6 +60,7 @@ export const PEER_TOOL_DEFINITIONS: Record<PeerToolName, PeerToolDefinition> = {
             deliveryMode: PeerDeliveryModeSchema.optional().describe(PEER_DELIVERY_MODE_DESCRIPTION),
             wake: z.boolean().optional().describe(PEER_WAKE_PARAM_DESCRIPTION),
             waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
+            replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
         }),
     },
     spawn_peer: {
@@ -86,6 +90,7 @@ export const PEER_TOOL_DEFINITIONS: Record<PeerToolName, PeerToolDefinition> = {
                     + 'Pass only to tighten or when the operator names a mode — do not clone the parent session.'
                 ),
             waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
+            replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
         }),
     },
     inspect_peer: {
@@ -134,7 +139,7 @@ export type PeerToolContext = {
 }
 
 export type PeerToolHandlers = {
-    ping_peer: (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean }) => Promise<PeerToolResult>
+    ping_peer: (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }) => Promise<PeerToolResult>
     spawn_peer: (args: {
         directory: string
         message: string
@@ -146,6 +151,7 @@ export type PeerToolHandlers = {
         sessionType?: 'simple' | 'worktree'
         permissionMode?: string
         waitForReply?: boolean
+        replyVia?: PeerReplyVia
     }) => Promise<PeerToolResult>
     inspect_peer: (args: { sessionIdPrefix: string; messageLimit?: number }) => Promise<PeerToolResult>
     list_peers: (args: { limit?: number; includeInactive?: boolean }) => Promise<PeerToolResult>
@@ -170,18 +176,33 @@ export function forwardPeerReplyInProcess(options: { peerSessionId: string; task
 
 export function createPeerToolHandlers(ctx: PeerToolContext): PeerToolHandlers {
     const forwardReply = ctx.forwardReply ?? forwardPeerReplyInProcess
-    /** Start reply forwarding when asked; returns the note for the tool result. */
-    const forwardReplyIfRequested = async (
-        waitForReply: boolean | undefined,
+    /**
+     * Settle how a delivered message's reply comes back; returns the note for
+     * the tool result. `replyVia` beats `waitForReply`: `hub` asks the hub to
+     * post the reply into the calling session when the peer's turn ends,
+     * `caller` starts a watch from this side as `waitForReply` always did.
+     * Without either no reply is awaited. When the hub refuses a receipt, the
+     * watch starts here instead.
+     */
+    const settleReply = async (
+        args: { waitForReply?: boolean; replyVia?: PeerReplyVia },
         task: { sessionId: string; localId?: string; flavor?: string | null }
     ): Promise<string> => {
-        if (!waitForReply) return ''
-        if (!task.localId) return '; the delivered message could not be identified, so check the reply with inspect_peer'
-        if (!supportsPeerReply(task.flavor)) return `; ${task.flavor} peers do not report turn ends, so check the reply with inspect_peer`
-        if (!ctx.callerSessionId) return '; no calling session (HAPI_SESSION_ID is unset), so check the reply with inspect_peer'
-        const started = await forwardReply({ peerSessionId: task.sessionId, taskLocalId: task.localId, callerSessionId: ctx.callerSessionId })
-        if (started === false) return '; reply forwarding could not start, so check the reply with inspect_peer'
-        return '; its reply will be posted here'
+        const via = resolveReplyVia(args)
+        if (!via) return ''
+        let forwardNotStarted = false
+        const settled = await settlePeerReply({
+            via,
+            task,
+            callerSessionId: ctx.callerSessionId,
+            onHubRefusal: 'forward',
+            flavorSupported: supportsPeerReply(task.flavor),
+            forward: async (options) => {
+                if (await forwardReply(options) === false) forwardNotStarted = true
+            },
+            registerReceipt: registerSessionReceipt,
+        })
+        return forwardNotStarted ? '; reply forwarding could not start, so check the reply with inspect_peer' : settled.note
     }
 
     return {
@@ -194,9 +215,9 @@ export function createPeerToolHandlers(ctx: PeerToolContext): PeerToolHandlers {
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
                 })
-                const replyNote = args.waitForReply && args.sessionIdPrefix.includes('@')
+                const replyNote = resolveReplyVia(args) && args.sessionIdPrefix.includes('@')
                     ? '; use inspect_peer to read the team peer reply'
-                    : await forwardReplyIfRequested(args.waitForReply, result)
+                    : await settleReply(args, result)
                 return textResult(result.delivery === 'accepted'
                     ? `Accepted for ${result.sessionId}${result.resumed ? ' (resumed)' : ''} (${result.name}) localId=${result.localId} — delivery shows in the recipient chat when its runtime consumes it${result.steerNote ? ` (${result.steerNote})` : ''}${replyNote}`
                     : `${result.delivery} to ${result.sessionId}${result.resumed ? ' (resumed)' : ''} (${result.name}) localId=${result.localId}${replyNote}`, false)
@@ -225,7 +246,7 @@ export function createPeerToolHandlers(ctx: PeerToolContext): PeerToolHandlers {
                     ...(spawnCtx.parent !== undefined ? { parent: spawnCtx.parent } : {}),
                     requireParent: spawnCtx.requireParent,
                 })
-                return textResult(`Spawned ${result.sessionId} (${result.name})${await forwardReplyIfRequested(args.waitForReply, result)}`, false)
+                return textResult(`Spawned ${result.sessionId} (${result.name})${await settleReply(args, result)}`, false)
             } catch (error) {
                 const message = errorMessage(error)
                 logger.debug('[hapiMCP] spawn_peer failed:', message)

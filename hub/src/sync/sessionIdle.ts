@@ -67,6 +67,10 @@ export function liveWorkReason(session: Session, signals?: LiveWorkSignals): str
     // agent is blocked on, not an abandoned socket.
     const requests = session.agentState?.requests
     if (requests && Object.keys(requests).length > 0) return 'pending_request'
+    // Externally blocked work distinct from turn-scoped thinking (#2020):
+    // waiting on CI, a vendor, or a peer reply.
+    const waiting = session.metadata?.waiting
+    if (waiting && typeof waiting === 'object') return 'external_waiting'
     if (!signals) return null
     if (signals.pendingThinking) return 'mid_turn'
     if (signals.peerReplyWatch) return 'peer_reply_watch'
@@ -78,7 +82,17 @@ export function liveWorkReason(session: Session, signals?: LiveWorkSignals): str
     return null
 }
 
-/** Work the hub can see that must never be reconciled away as a zombie. */
+/**
+ * Work the hub can see that must never be reconciled away as a zombie.
+ *
+ * Reports hub *visibility*, not process liveness. A false result means none of
+ * these signals are set — not that the session is safe to reap. A session can
+ * be alive while waiting on CI, a vendor, or a peer reply with none of the
+ * turn signals; callers that destroy state must not promote a false result
+ * into a liveness verdict (tiann/hapi#2020). Prefer consulting
+ * `metadata.waiting` / `idleReconcileExempt` as well when the action is
+ * irreversible.
+ */
 export function hasLiveWork(session: Session, signals?: LiveWorkSignals): boolean {
     return liveWorkReason(session, signals) !== null
 }

@@ -60,7 +60,7 @@ export function SessionStatusPanel({ data, onInspectSubagent }: {
     ).length
     const errorSubagents = data.subagents.filter((subagent) => subagent.state === 'error').length
     const hasLiveElapsed = data.terminals.length > 0
-        || data.subagents.some((subagent) => subagent.endedAt === null && subagent.startedAt !== null)
+        || data.subagents.some((subagent) => subagent.state !== 'error' && subagent.endedAt === null && subagent.startedAt !== null)
     const [now, setNow] = useState(() => Date.now())
 
     useEffect(() => {
@@ -116,7 +116,8 @@ export function SessionStatusPanel({ data, onInspectSubagent }: {
                     <Section title={t('session.status.subagents')}>
                         <div className="flex flex-col gap-1.5">
                             {data.subagents.map((subagent) => {
-                                const elapsed = elapsedSince(subagent.startedAt, subagent.endedAt ?? now)
+                                const elapsed = subagent.state === 'error' && subagent.endedAt === null
+                                    ? null : elapsedSince(subagent.startedAt, subagent.endedAt ?? now)
                                 const isLinkedSession = Boolean(subagent.linkedSessionId)
                                 const showState = subagent.state !== 'idle'
                                 const actionGlyph = isLinkedSession ? '↗' : onInspectSubagent ? '›' : null

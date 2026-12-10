@@ -3,7 +3,7 @@
     {
       "name": "change_title",
       "title": "Change Chat Title",
-      "description": "Change the title of the current HAPI chat session. Call once when the user's primary objective is clear; use a concise task title.",
+      "description": "Change the title of the current HAPI chat session. Call once when the user's primary objective is clear; use a concise task title. Do not rename for routine progress, substeps, implementation details, or slightly better wording. Rename only when the objective changes substantially and the existing title would be misleading.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -138,7 +138,7 @@
     {
       "name": "session_job",
       "title": "Session-Attached Job",
-      "description": "Progress meter on THIS HAPI session for work that OUTLIVES the agent turn. Own-session only. CRITICAL: do NOT use action=set — it is refused. HYGIENE: call action=list on session start/resume AND before claiming done or inviting archive. If list shows status=running but the process is dead / you cannot prove it is alive, action=clear or update status=failed — do not ask the operator to clean meters. Leave live jobs with fresh heartbeats alone. To START a long job, use the Shell tool with: hapi job run <session-id> <job-key> --label \"<label>\" --progress unknown|fraction|until … -- <cmd>… (required --progress: unknown=stripes; fraction=remaining+total|done+total; until=--until <iso> with auto remaining on heartbeats). Fraction without a continuous updater freezes — keep updating done/remaining. (use \"$HAPI_SESSION_ID\" only when it matches the operator /sessions/<id> chat row; remote Cursor: pass the URL uuid explicitly) (auto-heartbeats + completed/failed on exit). Idle agents cannot heartbeat. This MCP tool: action=update (progress/status), action=clear, action=list only. Fraction counts need continuous update/feeder; omit counts when unknown (use --progress unknown). Never invent a percent or ETA. Not for todos, thinking, or short tool calls.",
+      "description": "Progress meter on THIS HAPI session for work that OUTLIVES the agent turn. Default is NOT to attach a job. Only for a process that must keep running after this agent goes idle and that the operator would reopen the chat to ask about (hours-long batch, nohup script, daemon you own). Never for anything that finishes within this turn: tests, builds, installs, typechecks, git, short scripts. If unsure, do not attach. Do not pass --wake-on-terminal unless the operator asked to be woken. Own-session only. CRITICAL: do NOT use action=set — it is refused. HYGIENE: call action=list on session start/resume AND before claiming done or inviting archive. If list shows status=running but the process is dead / you cannot prove it is alive, action=clear or update status=failed — do not ask the operator to clean meters. Leave live jobs with fresh heartbeats alone. To START a long job, use the Shell tool with: hapi job run <session-id> <job-key> --label \"<label>\" --progress unknown|fraction|until … -- <cmd>… (required --progress: unknown=stripes; fraction=remaining+total|done+total; until=--until <iso> with auto remaining on heartbeats). Fraction without a continuous updater freezes — keep updating done/remaining. (use \"$HAPI_SESSION_ID\" only when it matches the operator /sessions/<id> chat row; remote Cursor: pass the URL uuid explicitly) (auto-heartbeats + completed/failed on exit). Idle agents cannot heartbeat. This MCP tool: action=update (progress/status), action=clear, action=list only. Omit counts when unknown (use --progress unknown). Never invent a percent or ETA. Not for todos or thinking.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -244,6 +244,37 @@
           "startedAt": {
             "description": "Not used over MCP (set is refused). Correct clocks via CLI job set --started-at.",
             "type": "number"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "session_waiting",
+      "title": "Session Waiting (External Block)",
+      "description": "Mark THIS HAPI session as waiting on external work (CI, vendor, peer reply) so the hub does not treat it as a keepalive zombie between polls. Own-session only. action=set stamps metadata.waiting; action=clear removes it. Call set when you begin an external wait (e.g. watch CI on tip); call clear when the wait ends, is cancelled, or you resume turn work. Not for thinking turns, operator permission prompts, or session_job progress meters.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "set",
+              "clear"
+            ],
+            "description": "set=stamp waiting (optional reason); clear=remove waiting"
+          },
+          "reason": {
+            "description": "Short reason when action=set (e.g. \"watch CI on tip\")",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
           }
         },
         "required": [

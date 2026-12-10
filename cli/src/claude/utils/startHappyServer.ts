@@ -20,6 +20,8 @@ import {
 } from "@/modules/common/generatedImages";
 import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
+import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
+import { isNameOnceTitleLockEnforced } from "@/modules/common/agentTitlePolicy";
 import { resolveSkill } from "@/modules/common/skills";
 import { toSessionSummaryMetadata } from '@hapi/protocol'
 import { isPeerToolsDisabled } from "@/modules/common/peerTools";
@@ -29,6 +31,33 @@ import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { forwardPeerReply } from "@/modules/pingPeer/pingPeer";
 import { PEER_TOOL_DEFINITIONS, createPeerToolHandlers } from "@/modules/pingPeer/peerToolDefinitions";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
+
+type TitleLockMeta = {
+    titleLocked?: boolean
+    titleLockSource?: string
+    name?: string
+} | null | undefined
+
+function isTitleEffectivelyLocked(meta: TitleLockMeta): boolean {
+    if (!meta?.titleLocked) return false
+    // name_once stamps only block while the hub policy is still name_once (#2831).
+    if (meta.titleLockSource === 'name_once' && !isNameOnceTitleLockEnforced()) return false
+    return true
+}
+
+function describeTitleLockRefusal(meta: TitleLockMeta): string {
+    // Only an explicit name_once stamp uses the policy copy. Missing source on
+    // a locked row is a legacy #2072 user padlock (#372 cold review).
+    if (meta?.titleLockSource === 'name_once') {
+        return 'Session title is already set under the name-once policy. Unlock it in the rename dialog to rename again.'
+    }
+    return 'Session title is locked by the user. Only the user can unlock it.'
+}
+
+function sessionTitleMatches(meta: TitleLockMeta, normalizedTitle: string): boolean {
+    const name = typeof meta?.name === 'string' ? meta.name.trim() : ''
+    return name.length > 0 && name === normalizedTitle
+}
 import {
     SESSION_JOB_TOOL_DESCRIPTION,
     SESSION_JOB_TOOL_NAME,
@@ -36,6 +65,13 @@ import {
     sessionJobInputSchema,
     type SessionJobToolArgs,
 } from "@/modules/sessionJob/sessionJobMcp";
+import {
+    SESSION_WAITING_TOOL_DESCRIPTION,
+    SESSION_WAITING_TOOL_NAME,
+    handleSessionWaitingTool,
+    sessionWaitingInputSchema,
+    type SessionWaitingToolArgs,
+} from "@/modules/sessionWaiting/sessionWaitingMcp";
 
 export type HapiMcpToolName =
     | 'change_title'
@@ -48,6 +84,7 @@ export type HapiMcpToolName =
     | 'inspect_peer'
     | 'spawn_peer'
     | 'session_job'
+    | 'session_waiting'
     | 'skill_lookup';
 
 type StartHappyServerOptions = {
@@ -156,12 +193,14 @@ function createHapiMcpServer(
     const handler = async (title: string) => {
         logger.debug('[hapiMCP] Changing title to:', title);
         try {
-            if (!normalizeSessionDisplayTitle(title)) return { success: false, error: 'Title must not be empty' };
+            const normalized = normalizeSessionDisplayTitle(title);
+            if (!normalized) return { success: false, error: 'Title must not be empty' };
             if (!await client.refreshMetadata()) {
                 return { success: false, error: 'Could not read the current title lock from the Hub.' };
             }
-            if (client.getMetadata()?.titleLocked) {
-                return { success: false, error: 'Session title is locked by the user. Only the user can unlock it.' };
+            const preMeta = client.getMetadata() as TitleLockMeta;
+            if (isTitleEffectivelyLocked(preMeta)) {
+                return { success: false, error: describeTitleLockRefusal(preMeta) };
             }
             if (!emitTitleSummary) {
                 // Codex collab: acknowledge the tool call without writing.
@@ -174,18 +213,29 @@ function createHapiMcpServer(
             if (!await client.flushMetadata()) {
                 return { success: false, error: 'Title update could not be confirmed by the Hub.' };
             }
-            // The user may lock the title while this write is in flight.
-            // The ACK carries the Hub's preserved title and lock.
-            if (client.getMetadata()?.titleLocked) {
-                return { success: false, error: 'Session title is locked by the user. Only the user can unlock it.' };
+            // Confirm the hub accepted the rename: locked-without-match (incl. missing
+            // name) still refuses, and a present mismatched name refuses even when the
+            // CLI's cached policy thought the session was unlocked (#2831).
+            const afterWrite = client.getMetadata() as TitleLockMeta;
+            if (isTitleEffectivelyLocked(afterWrite) && !sessionTitleMatches(afterWrite, normalized)) {
+                return { success: false, error: describeTitleLockRefusal(afterWrite) };
+            }
+            const afterName = typeof afterWrite?.name === 'string' ? afterWrite.name.trim() : ''
+            if (afterName.length > 0 && afterName !== normalized) {
+                return { success: false, error: 'Title update could not be confirmed by the Hub.' };
             }
             if (onChangeTitle) {
-                onChangeTitle(normalizeSessionDisplayTitle(title)!);
+                onChangeTitle(normalized);
                 if (!await client.flushMetadata()) {
                     return { success: false, error: 'Title update could not be confirmed by the Hub.' };
                 }
-                if (client.getMetadata()?.titleLocked) {
-                    return { success: false, error: 'Session title is locked by the user. Only the user can unlock it.' };
+                const afterPrecedence = client.getMetadata() as TitleLockMeta;
+                if (isTitleEffectivelyLocked(afterPrecedence) && !sessionTitleMatches(afterPrecedence, normalized)) {
+                    return { success: false, error: describeTitleLockRefusal(afterPrecedence) };
+                }
+                const precedenceName = typeof afterPrecedence?.name === 'string' ? afterPrecedence.name.trim() : ''
+                if (precedenceName.length > 0 && precedenceName !== normalized) {
+                    return { success: false, error: 'Title update could not be confirmed by the Hub.' };
                 }
             }
             return { success: true };
@@ -269,7 +319,7 @@ function createHapiMcpServer(
     }
     if (enableChangeTitle) {
         registerTool('change_title', {
-            description: 'Change the title of the current HAPI chat session. Call once when the user\'s primary objective is clear; use a concise task title.',
+            description: CHANGE_TITLE_TOOL_DESCRIPTION,
             title: 'Change Chat Title',
             inputSchema: changeTitleInputSchema,
         }, async (args: { title: string }) => {
@@ -492,6 +542,19 @@ function createHapiMcpServer(
         };
     });
 
+    registerTool(SESSION_WAITING_TOOL_NAME, {
+        description: SESSION_WAITING_TOOL_DESCRIPTION,
+        title: 'Session Waiting (External Block)',
+        inputSchema: sessionWaitingInputSchema,
+    }, async (args: SessionWaitingToolArgs) => {
+        logger.debug('[hapiMCP] session_waiting:', args.action, args.reason);
+        const result = await handleSessionWaitingTool(args, client);
+        return {
+            content: [{ type: 'text' as const, text: result.text }],
+            isError: result.isError,
+        };
+    });
+
     if (!peerToolsDisabled) {
         const peerToolHandlers = createPeerToolHandlers({
             callerSessionId: client.sessionId,
@@ -605,6 +668,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         }
     }
     if (includeTool(SESSION_JOB_TOOL_NAME)) toolNames.push(SESSION_JOB_TOOL_NAME);
+    if (includeTool(SESSION_WAITING_TOOL_NAME)) toolNames.push(SESSION_WAITING_TOOL_NAME);
     if (options.skillLookup && includeTool('skill_lookup')) toolNames.push('skill_lookup');
     if (toolNames.length === 0) {
         throw new Error('startHappyServer requires at least one enabled tool');

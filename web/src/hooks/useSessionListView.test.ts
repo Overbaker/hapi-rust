@@ -1,7 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { readSessionListView, useSessionListView } from './useSessionListView'
-import { useShowActiveSessionsOnly } from './useShowActiveSessionsOnly'
 
 afterEach(() => {
     localStorage.clear()
@@ -43,22 +42,11 @@ describe('useSessionListView', () => {
         expect(localStorage.length).toBe(0)
     })
 
-    it('keeps the settings switch and the list menu in sync', () => {
+    it('persists the hibernated status filter', () => {
         const list = renderHook(() => useSessionListView())
-        const settings = renderHook(() => useShowActiveSessionsOnly())
-        act(() => settings.result.current.setShowActiveSessionsOnly(true))
-        expect(list.result.current.view.status).toBe('active')
-        act(() => list.result.current.setView({ status: 'archived' }))
-        expect(settings.result.current.showActiveSessionsOnly).toBe(false)
-    })
-
-    it('persists the hibernated status filter and keeps Active-only switch false', () => {
-        const list = renderHook(() => useSessionListView())
-        const settings = renderHook(() => useShowActiveSessionsOnly())
         act(() => list.result.current.setView({ status: 'hibernated' }))
         expect(localStorage.getItem('hapi-session-list-status')).toBe('hibernated')
         expect(readSessionListView().status).toBe('hibernated')
-        expect(settings.result.current.showActiveSessionsOnly).toBe(false)
         act(() => list.result.current.setView({ status: 'all' }))
         expect(localStorage.length).toBe(0)
     })

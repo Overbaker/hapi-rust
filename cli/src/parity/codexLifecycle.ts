@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { startTestHub, teardown, TEST_CONFIG_FILE } from '../test/globalSetup'
+import { startTestHub, teardown } from '../test/globalSetup'
 
 const [binary, scenario] = process.argv.slice(2)
 const cli = resolve(import.meta.dir, '../..')
@@ -59,10 +59,11 @@ const alive = (pid: number) => {
     }
 }
 let runner: ChildProcess | undefined,
-    runnerOutput = ''
+    runnerOutput = '',
+    configFile: string | undefined
 try {
-    await startTestHub(join(import.meta.dir, 'fakes/runner-stop.mjs'))
-    const cfg = read(TEST_CONFIG_FILE)
+    configFile = await startTestHub(join(import.meta.dir, 'fakes/runner-stop.mjs'))
+    const cfg = read(configFile)
     const { tmpHome: home, token, bunExec } = cfg
     const apiUrl = `http://127.0.0.1:${cfg.port}`
     const native = join(home, 'native')
@@ -306,8 +307,8 @@ try {
     } else throw Error('unknown lifecycle case')
 } catch (e) {
     console.error(runnerOutput)
-    if (existsSync(TEST_CONFIG_FILE)) {
-        const cfg = read(TEST_CONFIG_FILE)
+    if (configFile && existsSync(configFile)) {
+        const cfg = read(configFile)
         const logs = join(cfg.tmpHome, 'logs')
         if (existsSync(logs)) {
             for (const name of readdirSync(logs).slice(-4))

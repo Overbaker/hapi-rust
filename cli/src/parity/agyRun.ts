@@ -195,7 +195,10 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
         const compiledRuntime = join(home, 'runtime', pkg.version)
         const runtimeDir = binary && (hub.session.metadata as { happyLibDir?: string } | null)?.happyLibDir === compiledRuntime
             ? compiledRuntime : cli
-        return stableKeys(normalize(hub.rows, { pid, marker, cli, runtimeDir, out, apiUrl, startedAt, mcpPort: 0, endedAt: Date.now(), leaseExpiry: hub.leaseExpiry }, logs, decoded))
+        // The ACP launcher advertises its HAPI MCP bridge in metadata (and clears it on shutdown).
+        const mcpUrl = /"hapiMcpUrl":"http:\/\/127\.0\.0\.1:(\d+)\/"/.exec(JSON.stringify(hub.rows))
+        const mcpPort = mcpUrl ? Number(mcpUrl[1]) : 0
+        return stableKeys(normalize(hub.rows, { pid, marker, cli, runtimeDir, out, apiUrl, startedAt, mcpPort, endedAt: Date.now(), leaseExpiry: hub.leaseExpiry }, logs, decoded))
     } finally {
         watcher.close()
         try {

@@ -2,7 +2,7 @@
   {
     "name": "ping_peer",
     "title": "Ping Peer Session",
-    "description": "Send a message to another HAPI session (peer handoff / nudge). Resolves by session id prefix, then POSTs on the same hub in your namespace or a configured team namespace. When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session \"…\" (/sessions/<id>) for context, or a bare /sessions/<id>, extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. Prefer this (or `hapi ping-peer`) over reinventing JWT+curl. Targets another session - not the current chat. Never invent peer titles. Copy [title](/sessions/<uuid>) from the handoff or inspect_peer / search_peers - UUID is identity; rename is a non-event. Message only peers tied to your current task: a session the user cited, your Parent, or peers you spawned or were handed off to. Never broadcast to a list of peers - not for status updates, and not to announce exclusive work (simulator, device, port, branch, release). For any other peer, call inspect_peer first to see its machine, cwd, and recent work, and message it only when that work actually conflicts with or depends on yours (e.g. same machine and resource, same checkout). Do not wake inactive peers for FYI, status, or done notes. Select deliveryMode: auto (default): steer an active turn when the target supports steering and is ready; otherwise queue. Queue and auto wake hibernated peers even with wake=false. Other inactive peers require wake=true. Steer never wakes a peer. Prefer auto for routine collaboration when queueing is an acceptable fallback. If steering cannot be confirmed after acceptance, auto retains the same single accepted message without resending; accepted does not confirm consumption. queue: explicitly defer non-urgent updates that can wait instead of steering. steer: use for important, time-sensitive findings the peer needs to know now, not after finishing its current turn (e.g. a correction that invalidates its assumptions, a blocker, or a result that changes its next action). State why the finding matters now and what the peer should adjust. Steer requires insertion into an active Claude, Pi, Codex, OpenCode, Antigravity, or Cursor ACP turn; unsupported, idle, or inactive targets are rejected before sending. Steering does not abort the current turn or guarantee an immediate response. If send or steer is unconfirmed after submission, inspect the target before retrying; do not resend automatically.",
+    "description": "Send a message to another HAPI session (peer handoff / nudge). Resolves by session id prefix, then POSTs on the same hub in your namespace or a configured team namespace. When the user cites a peer via [title](/sessions/<id>), Copy-reference prose See session \"…\" (/sessions/<id>) for context, or a bare /sessions/<id>, extract <id> and pass it as sessionIdPrefix. /sessions/<id> is a hub path - do NOT search the local filesystem for it. Queue and auto wake hibernated peers even with wake=false. Other inactive peers require wake=true. Steer never wakes a peer. Prefer this (or `hapi ping-peer`) over reinventing JWT+curl. Targets another session - not the current chat. Never invent peer titles. Copy [title](/sessions/<uuid>) from the handoff or inspect_peer / search_peers - UUID is identity; rename is a non-event. Message only peers tied to your current task: a session the user cited, your Parent, or peers you spawned or were handed off to. Never broadcast to a list of peers - not for status updates, and not to announce exclusive work (simulator, device, port, branch, release). For any other peer, call inspect_peer first to see its machine, cwd, and recent work, and message it only when that work actually conflicts with or depends on yours (e.g. same machine and resource, same checkout). Do not wake inactive peers for FYI, status, or done notes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -32,6 +32,14 @@
         "waitForReply": {
           "description": "Post the peer's reply into this session when its turn ends (default false). End your turn after calling; do not poll.",
           "type": "boolean"
+        },
+        "replyVia": {
+          "description": "Where the peer's reply is awaited when it finishes its turn. \"hub\": the hub posts the reply into this session (any agent flavor; survives restarts; needs HAPI_SESSION_ID). \"caller\": this session's hapi process watches the peer and posts the reply (same as waitForReply; only for agents that report a turn's end). Overrides waitForReply. End your turn after calling; do not poll.",
+          "type": "string",
+          "enum": [
+            "caller",
+            "hub"
+          ]
         }
       },
       "required": [
@@ -47,7 +55,7 @@
   {
     "name": "spawn_peer",
     "title": "Spawn Peer Session",
-    "description": "Spawn a new HAPI session and deliver a required first user message (the remit). Optional machine selects the target runner (UUID or hostname from GET /api/machines); omit to use this host. directory must exist on the target machine (local existence is not required for cross-host spawns). Creates the session, optionally names it, then uses the same delivery path as ping_peer. Returns the new sessionId + name. Fails if the remit does not land (a sessionId with 0 user messages is a failed spawn). Do not call POST /api/machines/.../spawn with a message field - the hub rejects it. Use spawn_peer to create and deliver the remit. Prefer this (or `hapi spawn-peer`) over JWT+curl. Same hub/namespace as this session. Default permissionMode is yolo via hub peerSpawnDefaults / stock - omit the field to keep that default so peers work without approval prompts. Pass permissionMode only to tighten (e.g. default/plan) or when the operator names a mode; do not clone the parent session's mode. When agent/model are omitted, resolves from hub peerSpawnDefaults (Settings → General → Agents), then stock (claude + sonnet). In-session calls auto-stamp a durable Parent [title](/sessions/<uuid>) chip for this session onto the remit (fail-closed if parent id is missing). Never invent peer titles. Copy [title](/sessions/<uuid>) from the handoff or inspect_peer / search_peers - UUID is identity; rename is a non-event.",
+    "description": "Spawn a new HAPI session and deliver a required first user message (the remit). Optional machine selects the target runner (UUID or hostname from GET /api/machines); omit to use this host. directory must exist on the target machine (local existence is not required for cross-host spawns). Creates the session, optionally names it, then uses the same delivery path as ping_peer. Returns the new sessionId + name. Fails if the remit does not land (a sessionId with 0 user messages is a failed spawn). Do not call POST /api/machines/.../spawn with a message field - the hub rejects it. Use spawn_peer to create and deliver the remit. Prefer this (or `hapi spawn-peer`) over JWT+curl. Same hub/namespace as this session. For multi-agent or multi-model delegation (external research, review, or scoped workers), prefer spawn_peer with waitForReply=true so delegated agents stay visible as linked HAPI sessions. Default permissionMode is yolo via hub peerSpawnDefaults / stock - omit the field to keep that default so peers work without approval prompts. Pass permissionMode only to tighten (e.g. default/plan) or when the operator names a mode; do not clone the parent session's mode. When agent/model are omitted, resolves from hub peerSpawnDefaults (Settings → General → Agents), then stock (claude + sonnet). In-session calls auto-stamp a durable Parent [title](/sessions/<uuid>) chip for this session onto the remit (fail-closed if parent id is missing). Never invent peer titles. Copy [title](/sessions/<uuid>) from the handoff or inspect_peer / search_peers - UUID is identity; rename is a non-event.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -128,6 +136,14 @@
         "waitForReply": {
           "description": "Post the peer's reply into this session when its turn ends (default false). End your turn after calling; do not poll.",
           "type": "boolean"
+        },
+        "replyVia": {
+          "description": "Where the peer's reply is awaited when it finishes its turn. \"hub\": the hub posts the reply into this session (any agent flavor; survives restarts; needs HAPI_SESSION_ID). \"caller\": this session's hapi process watches the peer and posts the reply (same as waitForReply; only for agents that report a turn's end). Overrides waitForReply. End your turn after calling; do not poll.",
+          "type": "string",
+          "enum": [
+            "caller",
+            "hub"
+          ]
         }
       },
       "required": [

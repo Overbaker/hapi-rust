@@ -462,14 +462,15 @@ const api = {
     createMachineDirectory: mocks.createMachineDirectory,
 } as unknown as ApiClient
 
-function renderWithQuery(
-    ui: ReactElement,
-    peerSpawnDefaults: Awaited<ReturnType<ApiClient['getHubSettings']>>['peerSpawnDefaults'] = {
+type HubPeerSpawnDefaults = Awaited<ReturnType<ApiClient['getHubSettings']>>['peerSpawnDefaults']
+
+function renderWithQuery(ui: ReactElement, hub?: Partial<HubPeerSpawnDefaults>) {
+    const peerSpawnDefaults: HubPeerSpawnDefaults = {
         agent: 'claude',
         permissionMode: 'default',
-        models: { claude: 'sonnet' }
+        models: { claude: 'sonnet' },
+        ...hub
     }
-) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     // Pre-seed hub settings so useQuery is warm on first paint — a late resolve
     // re-runs the preferred-launch effect and can wipe an in-test model pick.
@@ -652,14 +653,8 @@ describe('NewSession launch preferences', () => {
         expect(mocks.spawnSession).not.toHaveBeenCalled()
     })
 
-    it('restores the last successful model and reasoning effort for the machine and agent', async () => {
-        savePreferredLaunchSettings('machine-1', 'codex', {
-            model: 'gpt-5.6-sol',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'xhigh',
-            permissionMode: 'safe-yolo'
-        })
+    it('seeds the hub default model and restores the last reasoning effort for the machine and agent', async () => {
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'xhigh' })
 
         renderWithQuery(
             <NewSession
@@ -668,8 +663,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'codex': 'gpt-5.6-sol' } })
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -702,12 +696,9 @@ describe('NewSession launch preferences', () => {
     })
 
     it('does not carry fast mode to an unsupported model', async () => {
-        savePreferredLaunchSettings('machine-1', 'codex', {
-            model: 'gpt-5.6-sol', cursorSelectedBase: 'auto', effort: 'auto',
-            modelReasoningEffort: 'default', serviceTier: 'fast'
-        })
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'fast' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />, { models: { 'codex': 'gpt-5.6-sol' } })
         openAdvancedSettingsPopover()
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
         openAgentModelPopover()
@@ -723,13 +714,10 @@ describe('NewSession launch preferences', () => {
 
     it('preserves a remembered fast choice while the model catalog loads', async () => {
         mocks.codexModelsLoading = true
-        savePreferredLaunchSettings('machine-1', 'codex', {
-            model: 'gpt-5.6-sol', cursorSelectedBase: 'auto', effort: 'auto',
-            modelReasoningEffort: 'default', serviceTier: 'fast'
-        })
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'fast' })
         const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
             initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />
-        const view = renderWithQuery(form)
+        const view = renderWithQuery(form, { models: { 'codex': 'gpt-5.6-sol' } })
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
         openAdvancedSettingsPopover()
         expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).toBeNull()
@@ -740,39 +728,13 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
     })
 
-    it.each(['gpt-5.6-terra', 'auto'])('restores an explicit model pick of %s without launching', async (pickedModel) => {
-        savePreferredLaunchSettings('machine-1', 'codex', {
-            model: 'gpt-5.6-sol', cursorSelectedBase: 'auto', effort: 'auto',
-            modelReasoningEffort: 'high', permissionMode: 'read-only'
-        })
-        const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            initialDirectory="/project" onSuccess={mocks.onSuccess} />
-        const first = renderWithQuery(form)
-        openAgentModelPopover()
-        mocks.nextModelValue = pickedModel
-        fireEvent.click(screen.getByTestId('model'))
-        first.unmount()
-
-        renderWithQuery(form)
-        openAgentModelPopover()
-        expect(screen.getByTestId('model')).toHaveTextContent(pickedModel)
-        openAdvancedSettingsPopover()
-        expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
-        expect(screen.getByTestId('reasoning')).toHaveTextContent('high')
-        expect(mocks.spawnSession).not.toHaveBeenCalled()
-        expect(loadPreferredLaunchSettings('machine-2', 'codex')).toBeNull()
-    })
-
     it('remembers an explicit standard choice and does not overwrite preferences on failed launch', async () => {
-        savePreferredLaunchSettings('machine-1', 'codex', {
-            model: 'gpt-5.6-sol', cursorSelectedBase: 'auto', effort: 'auto',
-            modelReasoningEffort: 'default', serviceTier: 'fast'
-        })
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'fast' })
         mocks.spawnSession.mockResolvedValueOnce({ type: 'error', message: 'failed' })
             .mockResolvedValueOnce({ type: 'success', sessionId: 'standard-session' })
         const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
             initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />
-        const first = renderWithQuery(form)
+        const first = renderWithQuery(form, { models: { 'codex': 'gpt-5.6-sol' } })
         openAdvancedSettingsPopover()
         const fast = await screen.findByRole('combobox', { name: 'newSession.fastMode' })
         await waitFor(() => expect(fast).toHaveValue('fast'))
@@ -813,7 +775,7 @@ describe('NewSession launch preferences', () => {
         })
     })
 
-    it('migrates a legacy YOLO value when Codex was the preferred agent', async () => {
+    it('keeps the hub permission over a legacy YOLO value when Codex was the preferred agent', async () => {
         savePreferredAgent('codex')
         savePreferredYoloMode(true)
 
@@ -824,12 +786,13 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-            />
+            />,
+            { permissionMode: 'read-only' }
         )
 
         openAdvancedSettingsPopover()
         await waitFor(() => {
-            expect(screen.getByTestId('permission-mode')).toHaveTextContent('yolo')
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
         })
     })
 
@@ -860,12 +823,7 @@ describe('NewSession launch preferences', () => {
     it('disables creation while a remembered Copilot model is being validated', async () => {
         mocks.copilotModelsLoading = true
         savePreferredAgent('copilot')
-        savePreferredLaunchSettings('machine-1', 'copilot', {
-            model: 'gpt-5.6',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'default'
-        })
+        savePreferredLaunchSettings('machine-1', 'copilot', { effort: 'auto', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -874,8 +832,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'copilot': 'gpt-5.6' } })
 
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
     })
@@ -915,12 +872,7 @@ describe('NewSession launch preferences', () => {
             { value: 'claude-opus-4-7', displayName: 'Opus 4.7' },
         ]
         savePreferredAgent('claude')
-        savePreferredLaunchSettings('machine-1', 'claude', {
-            model: 'claude-opus-4-1',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'default'
-        })
+        savePreferredLaunchSettings('machine-1', 'claude', { effort: 'auto', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -929,8 +881,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'claude': 'claude-opus-4-1' } })
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -951,12 +902,7 @@ describe('NewSession launch preferences', () => {
         ]
         mocks.nextModelValue = 'haiku'
         savePreferredAgent('claude')
-        savePreferredLaunchSettings('machine-1', 'claude', {
-            model: 'opus',
-            cursorSelectedBase: 'auto',
-            effort: 'xhigh',
-            modelReasoningEffort: 'default'
-        })
+        savePreferredLaunchSettings('machine-1', 'claude', { effort: 'xhigh', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -965,8 +911,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'claude': 'opus' } })
 
         openAdvancedSettingsPopover()
         await waitFor(() => {
@@ -989,12 +934,7 @@ describe('NewSession launch preferences', () => {
             { value: 'haiku', displayName: 'Haiku 4.5', effortLevels: [] },
         ]
         savePreferredAgent('claude')
-        savePreferredLaunchSettings('machine-1', 'claude', {
-            model: 'haiku',
-            cursorSelectedBase: 'auto',
-            effort: 'high',
-            modelReasoningEffort: 'default'
-        })
+        savePreferredLaunchSettings('machine-1', 'claude', { effort: 'high', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -1003,8 +943,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'claude': 'haiku' } })
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -1021,12 +960,7 @@ describe('NewSession launch preferences', () => {
             { modelId: 'GLM-5.3-flash', provider: 'thehive' }
         ]
         savePreferredAgent('kimi')
-        savePreferredLaunchSettings('machine-1', 'kimi', {
-            model: 'GLM-5.3-flash',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'default'
-        })
+        savePreferredLaunchSettings('machine-1', 'kimi', { effort: 'auto', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -1035,8 +969,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'kimi': 'GLM-5.3-flash' } })
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -1050,12 +983,7 @@ describe('NewSession launch preferences', () => {
             { modelId: 'GLM-5.3-flash', provider: 'thehive' }
         ]
         savePreferredAgent('kimi')
-        savePreferredLaunchSettings('machine-1', 'kimi', {
-            model: 'retired-alias',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'default'
-        })
+        savePreferredLaunchSettings('machine-1', 'kimi', { effort: 'auto', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -1064,8 +992,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'kimi': 'retired-alias' } })
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -1083,12 +1010,7 @@ describe('NewSession launch preferences', () => {
         modelReasoningEffort
     ) => {
         mocks.codexModelsLoading = true
-        savePreferredLaunchSettings('machine-1', 'codex', {
-            model,
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort
-        })
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort })
 
         renderWithQuery(
             <NewSession
@@ -1097,8 +1019,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'codex': model } })
 
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
     })
@@ -1138,7 +1059,7 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
     })
 
-    it('remembers the model immediately and saves reasoning and permission after creation succeeds', async () => {
+    it('saves only reasoning after creation succeeds; model and permission stay per-launch (#2063)', async () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
 
         renderWithQuery(
@@ -1157,20 +1078,14 @@ describe('NewSession launch preferences', () => {
         openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('reasoning'))
         fireEvent.click(screen.getByTestId('permission-mode'))
-        expect(loadPreferredLaunchSettings('machine-1', 'codex')).toMatchObject({
-            model: 'gpt-5.6-terra', modelReasoningEffort: 'default'
-        })
-        expect(loadPreferredLaunchSettings('machine-1', 'codex')?.permissionMode).toBeUndefined()
+        expect(loadPreferredLaunchSettings('machine-1', 'codex')).toBeNull()
         fireEvent.click(screen.getByTestId('create'))
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'yolo' }))
         expect(loadPreferredLaunchSettings('machine-1', 'codex')).toEqual({
-            model: 'gpt-5.6-terra',
-            cursorSelectedBase: 'auto',
             effort: 'auto',
-            modelReasoningEffort: 'max',
-            permissionMode: 'yolo'
+            modelReasoningEffort: 'max'
         })
     })
 
@@ -1220,17 +1135,17 @@ describe('NewSession launch preferences', () => {
 
     it('falls back to Default when a preferred AGY model is no longer advertised', async () => {
         savePreferredAgent('agy')
-        savePreferredLaunchSettings('machine-1', 'agy', { model: 'removed-model', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
+        savePreferredLaunchSettings('machine-1', 'agy', { effort: 'auto', modelReasoningEffort: 'default' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />, { models: { 'agy': 'removed-model' } })
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('auto'))
     })
 
     it('blocks Create while a remembered AGY model is awaiting catalog validation', async () => {
         savePreferredAgent('agy')
-        savePreferredLaunchSettings('machine-1', 'agy', { model: 'gemini-3.6-flash-low', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
+        savePreferredLaunchSettings('machine-1', 'agy', { effort: 'auto', modelReasoningEffort: 'default' })
         mocks.agyModelsLoading = true
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />, { models: { 'agy': 'gemini-3.6-flash-low' } })
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
     })
 
@@ -1293,21 +1208,13 @@ describe('NewSession launch preferences', () => {
         }))
     })
 
-    it('restores a preferred DSH model that is still advertised and forwards it on create', async () => {
+    it('seeds a hub default DSH model that is still advertised and forwards it on create', async () => {
         savePreferredAgent('dsh')
-        savePreferredLaunchSettings('machine-1', 'dsh', { model: '["deepseek-official","deepseek-flash"]', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
+        savePreferredLaunchSettings('machine-1', 'dsh', { effort: 'auto', modelReasoningEffort: 'default' })
         mocks.dshModels = [{ modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' }]
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
-        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />, { models: { 'dsh': '["deepseek-official","deepseek-flash"]' } })
 
-        openAgentModelPopover()
-        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('deepseek-flash'))
-
-        // Remount: the remembered tuple must come back from the preferred
-        // launch settings (not just the in-form draft) and survive the
-        // catalog validation effect.
-        view.unmount()
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('deepseek-flash'))
 
@@ -1322,9 +1229,9 @@ describe('NewSession launch preferences', () => {
 
     it('falls back to Default when a preferred DSH model is no longer advertised', async () => {
         savePreferredAgent('dsh')
-        savePreferredLaunchSettings('machine-1', 'dsh', { model: '["deepseek-official","removed-model"]', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
+        savePreferredLaunchSettings('machine-1', 'dsh', { effort: 'auto', modelReasoningEffort: 'default' })
         mocks.dshModels = [{ modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' }]
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />, { models: { 'dsh': '["deepseek-official","removed-model"]' } })
 
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('auto'))
@@ -1369,18 +1276,6 @@ describe('NewSession launch preferences', () => {
             agent: 'claude',
             permissionMode: 'default'
         }))
-    })
-
-    it('migrates a legacy YOLO value owned by Claude to bypassPermissions', async () => {
-        savePreferredAgent('claude')
-        savePreferredYoloMode(true)
-
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
-
-        openAdvancedSettingsPopover()
-        await waitFor(() => {
-            expect(screen.getByTestId('permission-mode')).toHaveTextContent('bypassPermissions')
-        })
     })
 
     it('does not preselect bypassPermissions for Claude from a legacy YOLO value owned by another flavor', async () => {
@@ -1477,9 +1372,9 @@ describe('NewSession launch preferences', () => {
 
     it('restores a remembered OpenCode model when it is still advertised', async () => {
         savePreferredAgent('opencode')
-        savePreferredLaunchSettings('machine-1', 'opencode', { model: 'provider/model', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'high' })
+        savePreferredLaunchSettings('machine-1', 'opencode', { effort: 'auto', modelReasoningEffort: 'high' })
         mocks.opencodeModels = [{ modelId: 'provider/model', name: 'Model' }]
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />, { models: { 'opencode': 'provider/model' } })
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('opencode-model')).toHaveTextContent('provider/model'))
     })
@@ -1493,10 +1388,9 @@ describe('NewSession launch preferences', () => {
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'agy', model: 'gemini-3.6-flash-low' }))
-        expect(loadPreferredLaunchSettings('machine-1', 'agy')?.model).toBe('gemini-3.6-flash-low')
     })
 
-    it('launches and persists an AGY model family and effort independently', async () => {
+    it('launches an AGY model family and persists its effort independently', async () => {
         savePreferredAgent('agy')
         mocks.agyModels = [
             { modelId: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)' },
@@ -1514,7 +1408,7 @@ describe('NewSession launch preferences', () => {
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'gemini-4-argon', effort: 'high' }))
-        expect(loadPreferredLaunchSettings('machine-1', 'agy')).toMatchObject({ model: 'gemini-4-argon', effort: 'high' })
+        expect(loadPreferredLaunchSettings('machine-1', 'agy')).toMatchObject({ effort: 'high' })
     })
 
     it.each([
@@ -1523,14 +1417,14 @@ describe('NewSession launch preferences', () => {
         ['gemini-4-argon', 'high', 'high'],
     ])('restores AGY %s with saved effort %s as %s and clears it for a fixed model', async (savedModel, savedEffort, expectedEffort) => {
         savePreferredAgent('agy')
-        savePreferredLaunchSettings('machine-1', 'agy', { model: savedModel, cursorSelectedBase: 'auto', effort: savedEffort, modelReasoningEffort: 'default' })
+        savePreferredLaunchSettings('machine-1', 'agy', { effort: savedEffort, modelReasoningEffort: 'default' })
         mocks.agyModels = [
             { modelId: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)' },
             { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
             { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
         ]
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />, { models: { 'agy': savedModel } })
         openAgentModelPopover()
         await waitFor(() => expect(screen.getByTestId('agy-model-select')).toHaveValue('gemini-4-argon'))
         openAdvancedSettingsPopover()
@@ -1543,23 +1437,6 @@ describe('NewSession launch preferences', () => {
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-oss-120b-medium', effort: undefined }))
-    })
-
-    it('remembers an explicit AGY model even if launch fails', async () => {
-        savePreferredAgent('agy')
-        savePreferredLaunchSettings('machine-1', 'agy', { model: 'gemini-3.5-flash-low', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
-        mocks.agyModels = [
-            { modelId: 'gemini-3.5-flash-low', name: 'Gemini 3.5 Flash (Low)' },
-            { modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }
-        ]
-        mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'spawn failed' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} />)
-        openAgentModelPopover()
-        await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.5-flash-low'))
-        fireEvent.click(screen.getByTestId('agy-model'))
-        fireEvent.click(screen.getByTestId('create'))
-        await waitFor(() => expect(mocks.notification).toHaveBeenCalledWith('error'))
-        expect(loadPreferredLaunchSettings('machine-1', 'agy')?.model).toBe('gemini-3.6-flash-low')
     })
 
     it('spawns only once when Start is activated twice, with no check for a fresh listing', async () => {
@@ -1629,7 +1506,7 @@ describe('NewSession launch preferences', () => {
 
     it('imports the selected Claude history with the chosen launch settings before reopening it', async () => {
         savePreferredAgent('claude')
-        savePreferredLaunchSettings('machine-1', 'claude', { model: 'sonnet', cursorSelectedBase: 'auto', effort: 'high', modelReasoningEffort: 'default' })
+        savePreferredLaunchSettings('machine-1', 'claude', { effort: 'high', modelReasoningEffort: 'default' })
         const calls: string[] = []
         const claudeApi = {
             sendMessage: mocks.sendMessage,
@@ -1666,8 +1543,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'claude': 'sonnet' } })
 
         openAdvancedSettingsPopover()
         fireEvent.click(screen.getByTestId('permission-mode-plan'))
@@ -1882,17 +1758,12 @@ describe('NewSession launch preferences', () => {
 
         await waitFor(() => expect(mocks.notification).toHaveBeenCalledWith('error'))
         expect(mocks.onSuccess).not.toHaveBeenCalled()
-        expect(loadPreferredLaunchSettings('machine-1', 'codex')?.modelReasoningEffort).toBe('default')
+        expect(loadPreferredLaunchSettings('machine-1', 'codex')).toBeNull()
     })
 
     it('keeps the browse-return draft ahead of the saved launch preference', async () => {
         savePreferredAgent('claude')
-        savePreferredLaunchSettings('machine-1', 'codex', {
-            model: 'gpt-5.6-sol',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'xhigh'
-        })
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'xhigh' })
         saveNewSessionFormDraft({
             agent: 'codex',
             model: 'gpt-5.6-terra',
@@ -1917,8 +1788,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'codex': 'gpt-5.6-sol' } })
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -1935,12 +1805,7 @@ describe('NewSession launch preferences', () => {
         mocks.piModels = [
             { provider: 'openai-codex', modelId: 'gpt-5.6-sol' },
         ]
-        savePreferredLaunchSettings('machine-1', 'pi', {
-            model: 'openai-codex/stale-model',
-            cursorSelectedBase: 'auto',
-            effort: 'high',
-            modelReasoningEffort: 'default',
-        })
+        savePreferredLaunchSettings('machine-1', 'pi', { effort: 'high', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -1949,8 +1814,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'pi': 'openai-codex/stale-model' } })
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -1974,12 +1838,7 @@ describe('NewSession launch preferences', () => {
         ]
         // Default model (auto) renders the effort field without a map, which
         // hides xhigh — the restored hidden level must not survive into create.
-        savePreferredLaunchSettings('machine-1', 'pi', {
-            model: 'auto',
-            cursorSelectedBase: 'auto',
-            effort: 'xhigh',
-            modelReasoningEffort: 'default',
-        })
+        savePreferredLaunchSettings('machine-1', 'pi', { effort: 'xhigh', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -2007,12 +1866,7 @@ describe('NewSession launch preferences', () => {
                 thinkingLevelMap: { xhigh: 'xhigh', max: 'max' },
             },
         ]
-        savePreferredLaunchSettings('machine-1', 'pi', {
-            model: 'openai-codex/gpt-5.6-sol',
-            cursorSelectedBase: 'auto',
-            effort: 'xhigh',
-            modelReasoningEffort: 'default',
-        })
+        savePreferredLaunchSettings('machine-1', 'pi', { effort: 'xhigh', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -2021,8 +1875,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'pi': 'openai-codex/gpt-5.6-sol' } })
 
         openAgentModelPopover()
         await waitFor(() => {
@@ -2042,12 +1895,7 @@ describe('NewSession launch preferences', () => {
         // been reconciled away rather than forwarded.
         mocks.piModels = []
         mocks.piModelsError = 'probe failed'
-        savePreferredLaunchSettings('machine-1', 'pi', {
-            model: 'openai-codex/gpt-5.6-sol',
-            cursorSelectedBase: 'auto',
-            effort: 'xhigh',
-            modelReasoningEffort: 'default',
-        })
+        savePreferredLaunchSettings('machine-1', 'pi', { effort: 'xhigh', modelReasoningEffort: 'default' })
 
         renderWithQuery(
             <NewSession
@@ -2056,8 +1904,7 @@ describe('NewSession launch preferences', () => {
                 initialMachineId="machine-1"
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
-            />
-        )
+            />, { models: { 'pi': 'openai-codex/gpt-5.6-sol' } })
 
         openAdvancedSettingsPopover()
         await waitFor(() => {
@@ -2249,24 +2096,6 @@ describe('NewSession launch preferences', () => {
             permissionMode: 'plan',
             yolo: undefined
         }))
-        expect(loadPreferredLaunchSettings('machine-1', 'agy')).toMatchObject({ permissionMode: 'plan' })
-    })
-
-    it.each([
-        ['true', 'always-proceed'],
-        ['false', 'request-review']
-    ] as const)('carries a stored YOLO toggle (%s) into the Antigravity mode %s', async (stored, expected) => {
-        savePreferredAgent('agy')
-        localStorage.setItem('hapi:newSession:yolo', stored)
-        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
-        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} />)
-        openAdvancedSettingsPopover()
-        await waitFor(() => expect(screen.getByTestId('permission-mode')).toHaveTextContent(expected))
-        fireEvent.click(screen.getByTestId('create'))
-        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
-            agent: 'agy',
-            permissionMode: expected
-        })))
     })
 
     it('keeps Create disabled while getHubSettings is pending', async () => {
@@ -2572,41 +2401,6 @@ describe('NewSession launch preferences', () => {
         }
     )
 
-    it('preserves a saved Default model over a cached hub model', async () => {
-        localStorage.clear()
-        savePreferredAgent('claude')
-        savePreferredLaunchSettings('machine-1', 'claude', {
-            model: 'auto',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'default',
-            permissionMode: 'default'
-        })
-        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
-
-        renderWithQuery(
-            <NewSession
-                api={api}
-                machines={[machine]}
-                initialMachineId="machine-1"
-                initialDirectory="C:\\repo"
-                onSuccess={mocks.onSuccess}
-            />
-        )
-
-        openAgentModelPopover()
-        await waitFor(() => {
-            expect(screen.getByTestId('model')).toHaveTextContent('auto')
-        })
-        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
-        fireEvent.click(screen.getByTestId('create'))
-        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
-        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
-            agent: 'claude'
-        }))
-        expect(mocks.spawnSession.mock.calls[0]![0].model).toBeUndefined()
-    })
-
     it('seeds OpenCode model state from hub when no launch preference exists', async () => {
         localStorage.clear()
         mocks.opencodeModels = [
@@ -2654,7 +2448,7 @@ describe('NewSession launch preferences', () => {
         })
     })
 
-    it('migrates Cursor YOLO=false over hub yolo into native Default', async () => {
+    it('keeps hub yolo for Cursor over a stale YOLO=false toggle', async () => {
         localStorage.clear()
         savePreferredAgent('cursor')
         savePreferredYoloMode(false)
@@ -2698,14 +2492,14 @@ describe('NewSession launch preferences', () => {
         })
         openAdvancedSettingsPopover()
         await waitFor(() => {
-            expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('yolo')
         })
         await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
             agent: 'cursor',
-            permissionMode: 'default'
+            permissionMode: 'yolo'
         }))
     })
 
@@ -2982,11 +2776,9 @@ describe('NewSession folder-first launch', () => {
             metadata: { machineId: 'machine-1', path: '/work/field-guide', flavor: 'grok' }
         } as SessionSummary]
         mocks.claudeModels = [{ value: 'opus', displayName: 'Opus' }]
-        savePreferredLaunchSettings('machine-1', 'claude', {
-            model: 'opus', effort: 'high', permissionMode: 'plan'
-        })
+        savePreferredLaunchSettings('machine-1', 'claude', { effort: 'high', modelReasoningEffort: 'default' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            onSuccess={mocks.onSuccess} />)
+            onSuccess={mocks.onSuccess} />, { models: { 'claude': 'opus' }, permissionMode: 'plan' })
 
         pickTarget('/work/field-guide')
         expect(screen.getByTestId('agent-model-trigger')).toHaveTextContent(/Claude\s*· Opus/)
@@ -3064,10 +2856,10 @@ describe('NewSession folder-first launch', () => {
 
     it('launches immediately with the selected project Agent and saved settings', async () => {
         saveProjectAgent('machine-1', '/work/field-guide', 'claude')
-        savePreferredLaunchSettings('machine-1', 'claude', { model: 'opus', permissionMode: 'plan' })
+        savePreferredLaunchSettings('machine-1', 'claude', { effort: 'auto', modelReasoningEffort: 'default' })
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'claude-session' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            initialDirectory="/work/start" onSuccess={mocks.onSuccess} />)
+            initialDirectory="/work/start" onSuccess={mocks.onSuccess} />, { models: { 'claude': 'opus' }, permissionMode: 'plan' })
 
         pickTarget('/work/field-guide')
         expect(screen.getByTestId('create')).toBeEnabled()
@@ -3235,7 +3027,7 @@ describe('NewSession folder-first launch', () => {
         expect(localStorage.getItem('hapi:newSession:agent')).toBe('claude')
     })
 
-    it('restores Grok Plan after a successful launch on a YOLO Hub', async () => {
+    it('reseeds Grok from the YOLO Hub default after a launch picked Plan (#2063)', async () => {
         const defaults = { agent: 'grok', permissionMode: 'bypassPermissions', models: {} } as const
         savePreferredAgent('grok')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'grok-session' })
@@ -3248,12 +3040,11 @@ describe('NewSession folder-first launch', () => {
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('grok-session'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'grok', permissionMode: 'plan' }))
-        expect(loadPreferredLaunchSettings('machine-1', 'grok')?.permissionMode).toBe('plan')
         view.unmount()
 
         renderWithQuery(form, defaults)
         openAdvancedSettingsPopover()
-        expect(screen.getByTestId('permission-mode')).toHaveTextContent('plan')
+        expect(screen.getByTestId('permission-mode')).toHaveTextContent('bypassPermissions')
     })
 
     it('renders the folder-first page without any task input (P1)', () => {
@@ -3288,13 +3079,10 @@ describe('NewSession folder-first launch', () => {
 
     it('starts on another machine with its own saved settings after switching (P1)', async () => {
         const second = { id: 'machine-2', metadata: { displayName: 'Work PC' } } as Machine
-        savePreferredLaunchSettings('machine-2', 'codex', {
-            model: 'gpt-5.6-terra', effort: 'auto', modelReasoningEffort: 'high',
-            cursorSelectedBase: 'auto', permissionMode: 'read-only'
-        })
+        savePreferredLaunchSettings('machine-2', 'codex', { effort: 'auto', modelReasoningEffort: 'high' })
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'second-machine-session' })
         renderWithQuery(<NewSession api={api} machines={[machine, second]} initialMachineId="machine-1"
-            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />)
+            initialDirectory="/home/project" onSuccess={mocks.onSuccess} />, { models: { 'codex': 'gpt-5.6-terra' }, permissionMode: 'read-only' })
 
         act(() => mocks.browserProps!.onMachineChange('machine-2'))
         expect(mocks.browserProps!.machineId).toBe('machine-2')
@@ -3852,11 +3640,9 @@ describe('NewSession folder-first launch', () => {
 
     it('treats per-cwd model probes as pending until the target settles for 250ms', async () => {
         savePreferredAgent('grok')
-        savePreferredLaunchSettings('machine-1', 'grok', {
-            model: 'grok-remembered', effort: 'auto', modelReasoningEffort: 'default', cursorSelectedBase: 'auto'
-        })
+        savePreferredLaunchSettings('machine-1', 'grok', { effort: 'auto', modelReasoningEffort: 'default' })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-            onSuccess={mocks.onSuccess} />)
+            onSuccess={mocks.onSuccess} />, { models: { 'grok': 'grok-remembered' } })
         pickTarget('/srv/one')
         pickTarget('/srv/two')
         expect(screen.getByTestId('create')).toBeDisabled()
@@ -4098,12 +3884,10 @@ describe('NewSession folder-first launch', () => {
         mocks.availableAgents.push({ agent: 'pi', available: true })
         savePreferredAgent('pi')
         mocks.piModels = [{ provider: 'plain-provider', modelId: 'plain', reasoning: false }] as PiModelSummary[]
-        savePreferredLaunchSettings('machine-1', 'pi', {
-            model: 'plain-provider/plain', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default'
-        })
+        savePreferredLaunchSettings('machine-1', 'pi', { effort: 'auto', modelReasoningEffort: 'default' })
         try {
             renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
-                initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />)
+                initialDirectory="/srv/app" onSuccess={mocks.onSuccess} />, { models: { 'pi': 'plain-provider/plain' } })
             expect(screen.getByTestId('advanced-settings-trigger')).toHaveTextContent(/^newSession\.defaults\.adjust$/)
             openAdvancedSettingsPopover()
             expect(screen.queryByTestId('launch-effort')).not.toBeInTheDocument()

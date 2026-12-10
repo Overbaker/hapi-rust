@@ -122,10 +122,9 @@ function subagentFromBlock(block: ToolCallBlock): SessionStatusSubagent | null {
         title: resolvedTitle,
         detail: activity,
         state: isError ? 'error' : waiting ? 'waiting' : 'running',
-        startedAt: block.tool.startedAt ?? (block.tool.state === 'pending' ? null : block.createdAt),
-        endedAt: isError
-            ? block.tool.completedAt ?? block.tool.startedAt ?? block.createdAt
-            : null,
+        startedAt: block.tool.startUnavailable ? null
+            : block.tool.startedAt ?? (block.tool.state === 'pending' ? null : block.createdAt),
+        endedAt: isError ? block.tool.completedAt : null,
         ...(isPeerSpawn ? { linkedSessionId: extractSpawnedSessionId(block.tool.result, block.tool.state) } : {}),
     }
 }
