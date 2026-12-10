@@ -179,7 +179,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
 
     const store = new Store(config.dbPath)
-    initAppBridge(config.dataDir, { cliApiToken: config.cliApiToken, publicUrl: config.publicUrl })
+    initAppBridge(config.dataDir)
     const jwtSecret = await getOrCreateJwtSecret()
     const vapidKeys = await getOrCreateVapidKeys(config.dataDir)
     const vapidSubject = process.env.VAPID_SUBJECT ?? 'mailto:admin@hapi.run'
