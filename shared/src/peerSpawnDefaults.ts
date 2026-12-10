@@ -39,7 +39,7 @@ export type ResolvedPeerSpawnDefaults = z.infer<typeof ResolvedPeerSpawnDefaults
 
 /** Stock product defaults when hub settings omit peerSpawnDefaults. */
 export const STOCK_PEER_SPAWN_DEFAULTS: ResolvedPeerSpawnDefaults = {
-    agent: 'codex',
+    agent: 'claude',
     permissionMode: 'yolo',
     models: {
         claude: 'sonnet'

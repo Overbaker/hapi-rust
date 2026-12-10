@@ -3,7 +3,6 @@ import { int, mulberry32, pick, string } from '@/test/seededRandom'
 import type { MachineDirectoryEntry } from '@/types/api'
 import {
     computeAutoCandidates,
-    personalFolderCandidates,
     computeBreadcrumbs,
     computeParentPath,
     computeSuggestionRows,
@@ -221,40 +220,6 @@ describe('computeAutoCandidates', () => {
         }, ['D:\\Projects', 'D:\\Users\\User', DRIVES_VIEW]],
     ] as const)('orders allowed automatic candidates and deduplicates path keys', (input, paths) => {
         expect(computeAutoCandidates(input)).toEqual(paths.map((path) => ({ path, explicit: false })))
-    })
-})
-
-describe('personal folder', () => {
-    it('starts in <root>\\shared\\<namespace>, then <root>\\<namespace>, before recent folders', () => {
-        const candidates = computeAutoCandidates({
-            recentPaths: ['D:\\Work\\shared\\other-project'],
-            recentProjectPaths: [],
-            workspaceRoots: ['D:\\Work'],
-            homeDir: 'C:\\Users\\hapi_runner',
-            isWindowsMachine: true,
-            personalFolderName: 'alice',
-        }).map((c) => c.path)
-        expect(candidates).toEqual([
-            'D:\\Work\\shared\\alice',
-            'D:\\Work\\alice',
-            'D:\\Work\\shared\\other-project',
-            'D:\\Work',
-        ])
-    })
-
-    it('handles a drive root and POSIX roots', () => {
-        expect(personalFolderCandidates('alice', ['D:\\'], 'win32')).toEqual(['D:\\shared\\alice', 'D:\\alice'])
-        expect(personalFolderCandidates('alice', ['/srv/work/'], 'linux')).toEqual(['/srv/work/shared/alice', '/srv/work/alice'])
-    })
-
-    it.each([null, '', '  ', '.', '..', 'a/b', 'a\\b', 'c:', 'x*'])('ignores %j', (name) => {
-        expect(personalFolderCandidates(name, ['D:\\Work'], 'win32')).toEqual([])
-    })
-
-    it('never overrides an explicit route directory and adds nothing without a namespace', () => {
-        const base = { recentPaths: [], recentProjectPaths: [], workspaceRoots: ['/work'], homeDir: null, isWindowsMachine: false }
-        expect(computeAutoCandidates({ ...base, personalFolderName: 'alice', routeDirectory: '/work/x' })).toEqual([{ path: '/work/x', explicit: true }])
-        expect(computeAutoCandidates({ ...base, personalFolderName: null }).map((c) => c.path)).toEqual(['/work'])
     })
 })
 

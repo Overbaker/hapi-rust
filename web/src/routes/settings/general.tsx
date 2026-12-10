@@ -94,7 +94,7 @@ export default function SettingsGeneralPage() {
                         description={hubSettingsMutation.error instanceof Error && hubSettingsMutation.variables?.shareOwnerSettingsWithNamespaces !== undefined
                             ? hubSettingsMutation.error.message
                             : t('settings.general.shareOwnerSettings.desc')}
-                        checked={hubSettingsQuery.data?.shareOwnerSettingsWithNamespaces !== false}
+                        checked={hubSettingsQuery.data?.shareOwnerSettingsWithNamespaces === true}
                         disabled={!hubSettingsQuery.data || hubSettingsMutation.isPending}
                         onChange={(checked) => {
                             if (hubSettingsMutation.isPending) return

@@ -33,7 +33,6 @@ import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { getAutoPermissionModeForFlavor } from '@/lib/autoPermissionMode'
-import { QUICK_CREATE_MODEL_BY_AGENT } from '@/components/SessionGroupQuickCreate'
 import { getPermissionModesForFlavor, type AgentFlavor } from '@hapi/protocol'
 import {
     SESSION_FILES_PANEL_RESIZE,
@@ -296,8 +295,8 @@ function SessionsPage() {
         })
     }, [navigate])
     // Session list "+ Create new session": spawn straight away in the group's
-    // folder with the chosen agent in its Auto permission mode (Claude on Opus
-    // 5.5, other options at their defaults), then open the new session.
+    // folder with the chosen agent in its Auto permission mode (other options
+    // stay at their defaults), then open the new session.
     const queryClient = useQueryClient()
     const handleQuickCreateInDirectory = useCallback(async (args: { machineId: string | null; directory: string; agent?: AgentFlavor }) => {
         const { agent } = args
@@ -312,8 +311,7 @@ function SessionsPage() {
             args.machineId,
             args.directory,
             agent,
-            QUICK_CREATE_MODEL_BY_AGENT[agent],
-            undefined, undefined, undefined, undefined, undefined,
+            undefined, undefined, undefined, undefined, undefined, undefined,
             permissionMode
         )
         if (result.type !== 'success') {

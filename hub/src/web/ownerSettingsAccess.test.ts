@@ -33,8 +33,13 @@ async function probe(namespace: string, share?: boolean): Promise<boolean> {
 }
 
 describe('owner settings access', () => {
-    it('is shared with other namespaces by default', async () => {
-        expect(await probe('tenant')).toBe(true)
+    it('stays with the owner by default', async () => {
+        expect(await probe('tenant')).toBe(false)
+        expect(await probe('default')).toBe(true)
+    })
+
+    it('is shared with other namespaces once the owner turns it on', async () => {
+        expect(await probe('tenant', true)).toBe(true)
     })
 
     it('stays with the owner when sharing is off', async () => {

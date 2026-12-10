@@ -121,25 +121,25 @@ describe('SessionList quick create row', () => {
         expect(onQuickCreate).toHaveBeenCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project', agent: undefined })
     })
 
-    it('creates with the clicked agent; the box uses Codex when it is available', async () => {
+    it('creates with the clicked agent; the box uses Claude when it is available', async () => {
         const onQuickCreate = vi.fn(async () => {})
         renderWith(onQuickCreate, apiWithAvailability([
             { agent: 'claude', available: true },
             { agent: 'codex', available: true }
         ]))
-        const claude = await screen.findByTestId('session-group-quick-create-claude')
-        expect(claude).toHaveAttribute('aria-label', 'Create Claude session')
-        fireEvent.click(claude)
-        expect(onQuickCreate).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project', agent: 'claude' })
+        const codex = await screen.findByTestId('session-group-quick-create-codex')
+        expect(codex).toHaveAttribute('aria-label', 'Create Codex session')
+        fireEvent.click(codex)
+        expect(onQuickCreate).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project', agent: 'codex' })
         await waitFor(() => expect(screen.getByTestId('session-group-quick-create')).toBeEnabled())
         fireEvent.click(screen.getByTestId('session-group-quick-create'))
-        expect(onQuickCreate).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project', agent: 'codex' })
+        expect(onQuickCreate).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/home/ubuntu/project', agent: 'claude' })
     })
 
-    it('uses the only available agent for the box when Codex is unavailable', async () => {
+    it('uses the only available agent for the box when Claude is unavailable', async () => {
         const onQuickCreate = vi.fn(async () => {})
         renderWith(onQuickCreate, apiWithAvailability([
-            { agent: 'codex', available: false, reason: 'not_found' },
+            { agent: 'claude', available: false, reason: 'not_found' },
             { agent: 'agy', available: true }
         ]))
         await screen.findByTestId('session-group-quick-create-agy')

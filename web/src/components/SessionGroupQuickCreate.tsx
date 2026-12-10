@@ -4,14 +4,6 @@ import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { getCreatableAgentOptions, useAgentAvailability } from '@/hooks/queries/useAgentAvailability'
 import { useTranslation } from '@/lib/use-translation'
 
-/**
- * Model requested for a one-click session, per agent (everything else default).
- * Claude `opus` is the CLI alias the model picker lists as "Opus 5.5".
- */
-export const QUICK_CREATE_MODEL_BY_AGENT: Partial<Record<AgentFlavor, string>> = {
-    claude: 'opus',
-}
-
 function PlusIcon(props: { className?: string }) {
     return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
@@ -24,7 +16,7 @@ function PlusIcon(props: { className?: string }) {
 /**
  * First row of a folder group in the session list: a dashed box that creates a
  * session with an agent available on that machine. The main button prefers
- * Codex, then the first available agent. With no available agent, it opens the form.
+ * Claude, then the first available agent. With no available agent, it opens the form.
  */
 export function SessionGroupQuickCreate(props: {
     api: ApiClient | null
@@ -43,7 +35,7 @@ export function SessionGroupQuickCreate(props: {
             .filter((entry) => entry.available)
             .map((entry) => entry.agent)
         : []
-    const boxAgent = agents.includes('codex') ? 'codex' : agents[0]
+    const boxAgent = agents.includes('claude') ? 'claude' : agents[0]
     const busy = props.busyAgent !== null
     const inert = busy || props.disabled
 

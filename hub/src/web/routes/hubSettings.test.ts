@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
+import { STOCK_PEER_SPAWN_DEFAULTS } from '@hapi/protocol/peerSpawnDefaults'
 import type { WebAppEnv } from '../middleware/auth'
 import { createHubSettingsRoutes } from './hubSettings'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
@@ -11,9 +12,8 @@ import { writeSessionSummaryInChatEnabled } from '../../config/sessionSummaryInC
 
 const directories: string[] = []
 const stockPeerSpawnDefaults = {
-    agent: 'codex',
-    permissionMode: 'yolo',
-    models: { claude: 'sonnet' }
+    ...STOCK_PEER_SPAWN_DEFAULTS,
+    permissionMode: 'bypassPermissions' as const
 }
 
 afterEach(async () => {
@@ -43,7 +43,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
+            shareOwnerSettingsWithNamespaces: false,
             canUseOwnerSettings: true,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -62,7 +62,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
+            shareOwnerSettingsWithNamespaces: false,
             canUseOwnerSettings: true,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -73,7 +73,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
+            shareOwnerSettingsWithNamespaces: false,
             canUseOwnerSettings: true,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -94,7 +94,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
+            shareOwnerSettingsWithNamespaces: false,
             canUseOwnerSettings: true,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -113,7 +113,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
+            shareOwnerSettingsWithNamespaces: false,
             canUseOwnerSettings: true,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
@@ -138,7 +138,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
+            shareOwnerSettingsWithNamespaces: false,
             canUseOwnerSettings: true,
             peerSpawnDefaults: {
                 agent: 'cursor',
@@ -182,7 +182,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
+            shareOwnerSettingsWithNamespaces: false,
             canUseOwnerSettings: true,
             peerSpawnDefaults: {
                 agent: 'codex',
@@ -259,8 +259,8 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: false,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
-            canUseOwnerSettings: true,
+            shareOwnerSettingsWithNamespaces: false,
+            canUseOwnerSettings: false,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
 
@@ -293,13 +293,13 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             autoBridgeTransientModelErrors: false,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
+            shareOwnerSettingsWithNamespaces: false,
             canUseOwnerSettings: true,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
 
-    it('lets only the owner turn sharing of owner settings off', async () => {
+    it('lets only the owner turn sharing of owner settings on and off', async () => {
         const { app: ownerApp, dataDir } = await createApp('default')
         const tenantApp = new Hono<WebAppEnv>()
         tenantApp.use('*', async (c, next) => {
@@ -313,6 +313,11 @@ describe('GET/PUT /api/hub-settings', () => {
             body: JSON.stringify({ shareOwnerSettingsWithNamespaces: value })
         })
 
+        expect((await tenantApp.request('/api/hub-settings')).ok).toBe(true)
+        expect((await put(tenantApp, true)).status).toBe(403)
+        expect((await put(ownerApp, true)).status).toBe(200)
+        const shared = await (await tenantApp.request('/api/hub-settings')).json() as { canUseOwnerSettings: boolean }
+        expect(shared.canUseOwnerSettings).toBe(true)
         expect((await put(tenantApp, false)).status).toBe(403)
         expect((await put(ownerApp, false)).status).toBe(200)
         const tenant = await (await tenantApp.request('/api/hub-settings')).json() as {
@@ -336,7 +341,7 @@ describe('GET/PUT /api/hub-settings', () => {
             sessionSummaryInChat: true,
             autoBridgeTransientModelErrors: true,
             translateInputByDefault: false,
-            shareOwnerSettingsWithNamespaces: true,
+            shareOwnerSettingsWithNamespaces: false,
             canUseOwnerSettings: true,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })

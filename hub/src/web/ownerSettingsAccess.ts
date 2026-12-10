@@ -3,9 +3,9 @@ import { getSettingsFile, readSettingsOrThrowCached, type Settings } from '../co
 import { DEFAULT_NAMESPACE } from '../utils/accessToken'
 import type { WebAppEnv } from './middleware/auth'
 
-/** Owner-only settings are shared with other namespaces unless the owner turned it off. */
+/** Owner-only settings are shared with other namespaces only after the owner turns it on. */
 export function isOwnerSettingsShared(settings: Settings): boolean {
-    return settings.shareOwnerSettingsWithNamespaces !== false
+    return settings.shareOwnerSettingsWithNamespaces === true
 }
 
 export function createOwnerSettingsAccessMiddleware(dataDir: string): MiddlewareHandler<WebAppEnv> {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
     PeerSpawnDefaultsSchema,
+    STOCK_PEER_SPAWN_DEFAULTS,
     mergePeerSpawnDefaults,
     resolvePeerSpawnConfig,
     resolvePermissionModeForFlavor
@@ -39,14 +40,12 @@ describe('resolvePermissionModeForFlavor', () => {
 describe('mergePeerSpawnDefaults', () => {
     it('returns stock when hub settings are unset', () => {
         expect(mergePeerSpawnDefaults(null)).toEqual({
-            agent: 'codex',
-            permissionMode: 'yolo',
-            models: { claude: 'sonnet' }
+            ...STOCK_PEER_SPAWN_DEFAULTS,
+            permissionMode: 'bypassPermissions'
         })
         expect(mergePeerSpawnDefaults(undefined)).toEqual({
-            agent: 'codex',
-            permissionMode: 'yolo',
-            models: { claude: 'sonnet' }
+            ...STOCK_PEER_SPAWN_DEFAULTS,
+            permissionMode: 'bypassPermissions'
         })
     })
 
@@ -90,8 +89,9 @@ describe('resolvePeerSpawnConfig', () => {
 
     it('uses stock defaults when hub settings are unavailable', () => {
         expect(resolvePeerSpawnConfig({})).toEqual({
-            agent: 'codex',
-            permissionMode: 'yolo'
+            agent: 'claude',
+            permissionMode: 'bypassPermissions',
+            model: 'sonnet'
         })
     })
 
@@ -108,7 +108,7 @@ describe('resolvePeerSpawnConfig', () => {
     it('preserves auto-approval when hub returns resolved Claude bypassPermissions and agent overrides to codex', () => {
         expect(resolvePeerSpawnConfig(
             { agent: 'codex' },
-            mergePeerSpawnDefaults({ agent: 'claude' })
+            mergePeerSpawnDefaults(null)
         )).toEqual({
             agent: 'codex',
             permissionMode: 'yolo'
@@ -117,8 +117,9 @@ describe('resolvePeerSpawnConfig', () => {
 
     it('forwards explicit effort', () => {
         expect(resolvePeerSpawnConfig({ effort: 'high' })).toEqual({
-            agent: 'codex',
-            permissionMode: 'yolo',
+            agent: 'claude',
+            permissionMode: 'bypassPermissions',
+            model: 'sonnet',
             effort: 'high'
         })
     })
