@@ -483,30 +483,8 @@ export default function SettingsAppsMcpReviewPage() {
         )
     } else {
         const servers = filterMcpReviewServers(reviewQuery.data.servers, filter)
-        const sync = reviewQuery.data.reviewerSync
-        const none = t('settings.apps.mcp.reviewers.none')
         body = (
             <>
-                <SettingsSection>
-                    <div className="space-y-1 text-xs text-[var(--app-hint)]">
-                        <div>{t('settings.apps.mcp.reviewers.hub', { list: sync.hubReviewers.join(', ') || none })}</div>
-                        {sync.portal.configured ? (
-                            <div>
-                                {t('settings.apps.mcp.reviewers.portal', {
-                                    list: sync.portal.reviewers.join(', ') || none,
-                                    time: sync.portal.lastSyncAt ? formatDate(sync.portal.lastSyncAt) : t('settings.apps.mcp.reviewers.never'),
-                                })}
-                                {sync.portal.lastError ? (
-                                    <span className="ml-1 text-amber-600 dark:text-amber-400">
-                                        {t('settings.apps.mcp.reviewers.error', { error: sync.portal.lastError })}
-                                    </span>
-                                ) : null}
-                            </div>
-                        ) : (
-                            <div>{t('settings.apps.mcp.reviewers.portalOff')}</div>
-                        )}
-                    </div>
-                </SettingsSection>
                 <SettingsSection>
                     <SettingsChoiceGroup
                         label={t('settings.apps.mcp.filter')}

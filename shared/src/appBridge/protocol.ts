@@ -410,21 +410,7 @@ export const AppBridgeMcpReviewServerSchema = z.object({
 })
 export type AppBridgeMcpReviewServer = z.infer<typeof AppBridgeMcpReviewServerSchema>
 
-export const AppBridgeReviewerSyncSchema = z.object({
-    /** From the hub's HAPI_APP_BRIDGE_ADMINS (break-glass; always honoured). */
-    hubReviewers: z.array(z.string()),
-    /** Reviewers assigned in AIRPortal and pulled by the hub. */
-    portal: z.object({
-        configured: z.boolean(),
-        reviewers: z.array(z.string()),
-        lastSyncAt: z.number().nullable(),
-        lastError: z.string().nullable()
-    })
-})
-export type AppBridgeReviewerSync = z.infer<typeof AppBridgeReviewerSyncSchema>
-
 export const AppBridgeMcpReviewResponseSchema = z.object({
-    reviewerSync: AppBridgeReviewerSyncSchema,
     servers: z.array(AppBridgeMcpReviewServerSchema),
     /** Only on the carry-over settings response: pending versions approved by turning carry-over on. */
     carriedOverCount: z.number().int().optional()

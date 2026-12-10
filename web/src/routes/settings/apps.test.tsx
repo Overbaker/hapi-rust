@@ -139,7 +139,6 @@ describe('SettingsAppsPage', () => {
             fingerprint, description: '', inputSchema: {}, status, serverVersions: [], firstSeenAt: 1, lastSeenAt: 1, reportedBy: [], carriedOver: false, autoApproved: false,
         })
         const review: AppBridgeMcpReviewResponse = {
-            reviewerSync: { hubReviewers: ['jovian'], portal: { configured: false, reviewers: [], lastSyncAt: null, lastError: null } },
             servers: [{
                 id: 'rhinomcp',
                 names: ['RhinoMCP'],
