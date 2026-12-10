@@ -407,18 +407,6 @@ export function ComputerIcon(props: IconProps) {
     )
 }
 
-export function ComputerPlusIcon(props: IconProps) {
-    return createIcon(
-        <>
-            <rect x="3" y="4" width="18" height="12" rx="2" />
-            <path d="M8 20h8M12 16v4" />
-            <path d="M12 7v6M9 10h6" />
-        </>,
-        props,
-        1.75
-    )
-}
-
 export function ClockIcon(props: IconProps) {
     return createIcon(
         <>

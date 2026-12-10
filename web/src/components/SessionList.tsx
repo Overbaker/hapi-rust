@@ -2041,7 +2041,6 @@ export function SessionList(props: {
     /** @deprecated Prefer `toolbarExtras` so each control has its own keep rank. */
     headerActions?: React.ReactNode
     toolbarExtras?: SessionToolbarExtra[]
-    headerTrailing?: React.ReactNode
     api: ApiClient | null
     titleSuggestionAvailable?: boolean
     machineLabelsById?: Record<string, string>
@@ -3476,7 +3475,7 @@ export function SessionList(props: {
         if (!showSearch) setSearchExpanded(false)
     }, [showSearch])
 
-    const showHeaderRow = showSearch || renderHeader || Boolean(props.headerActions) || Boolean(props.toolbarExtras?.length) || Boolean(props.headerTrailing)
+    const showHeaderRow = showSearch || renderHeader || Boolean(props.headerActions) || Boolean(props.toolbarExtras?.length)
     const sessionListRef = useRef<HTMLDivElement>(null)
 
     useEffect(() => () => {
@@ -3939,7 +3938,6 @@ export function SessionList(props: {
                             })()}
                         </div>
                     ) : null}
-                    {!(showSearch && searchExpanded) ? props.headerTrailing : null}
                 </div>
             ) : null}
 

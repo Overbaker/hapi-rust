@@ -11,7 +11,6 @@ import { getGoalToolName } from '@/components/ToolCard/goalTools'
 import { parseCursorAskQuestionInput } from '@/components/ToolCard/cursorAskQuestion'
 import { resolveToolNameAlias } from '@/components/ToolCard/toolNameAliases'
 import { extractPeerTargetSessionId, parsePeerToolName } from '@/components/ToolCard/peerTools'
-import { getAppBridgeEndpointLabel, getAppCallToolName, humanizeAppToolName, parseAppBridgeToolName } from '@/components/ToolCard/appBridgeTools'
 import {
     getCodexAgentActivity,
     getCodexAgentPrompt,
@@ -753,21 +752,6 @@ export function getToolPresentation(
             title: knownPeer.title({ ...opts, t }),
             subtitle: knownPeer.subtitle ? knownPeer.subtitle(opts) : null,
             minimal: typeof knownPeer.minimal === 'function' ? knownPeer.minimal(opts) : (knownPeer.minimal ?? true)
-        }
-    }
-
-    const appBridgeTool = parseAppBridgeToolName(opts.toolName)
-    if (appBridgeTool) {
-        const calledTool = appBridgeTool === 'app_call' ? getAppCallToolName(opts.input) : null
-        const fallbackTitle = appBridgeTool === 'app_list'
-            ? 'List desktop apps'
-            : appBridgeTool === 'app_tools' ? 'List app tools' : 'Call app tool'
-        return {
-            icon: <PuzzleIcon className={DEFAULT_ICON_CLASS} />,
-            title: (calledTool ? humanizeAppToolName(calledTool) : '')
-                || (t ? t(`tool.appBridge.${appBridgeTool}`) : fallbackTitle),
-            subtitle: appBridgeTool === 'app_list' ? null : getAppBridgeEndpointLabel(opts.input, opts.result),
-            minimal: true
         }
     }
 

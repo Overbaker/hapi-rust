@@ -22,9 +22,7 @@ export default function SettingsLayout() {
         ? 'settings.voice.voice'
         : pathname === '/settings/voice/advanced'
             ? 'settings.voice.advanced.title'
-            : pathname === '/settings/apps/mcp-review'
-                ? 'settings.apps.mcp.title'
-                : category?.titleKey ?? 'settings.title'
+            : category?.titleKey ?? 'settings.title'
     const mobileTitle = t(mobileTitleKey)
 
     return (

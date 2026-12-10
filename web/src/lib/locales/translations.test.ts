@@ -115,17 +115,4 @@ describe('localized strings', () => {
         }
     })
 
-    it('localizes the desktop app and MCP review keys with matching placeholders', () => {
-        const keys = Object.keys(en).filter((key) => key.startsWith('settings.apps.') || key.startsWith('appBridge.')) as Array<keyof typeof en>
-        expect(keys).toContain('settings.apps.mcp.changed')
-        expect(keys).toContain('settings.apps.script.warning')
-        for (const [locale, dict] of [['en', en], ...SHIPPED_LOCALES] as const) {
-            for (const key of keys) {
-                const value = (dict as Record<string, string>)[key]
-                expect(value?.trim(), `${locale} should translate ${key}`).toBeTruthy()
-                expect(value.match(/\{\w+\}/g)?.sort(), `${locale} ${key} placeholders`).toEqual(en[key].match(/\{\w+\}/g)?.sort())
-                expect(value, `${locale} ${key} uses the product name`).not.toContain('HAPI Bridge')
-            }
-        }
-    })
 })

@@ -51,15 +51,6 @@ import type {
     SessionContentSearchResponse
 } from '@/types/api'
 import type {
-    AppBridgeApp,
-    AppBridgeMcpBulkReview,
-    AppBridgeMcpReviewDecision,
-    AppBridgeMcpServerSettingsUpdate,
-    AppBridgeMcpReviewResponse,
-    AppBridgeOverview,
-    AppBridgeSessionTargetsResponse
-} from '@hapi/protocol/appBridge'
-import type {
     AgyModelsResponse,
     AgentAvailabilityResponse,
     AgentQuotasResponse,
@@ -255,8 +246,6 @@ export function apiErrorMessage(error: unknown, fallback: string): string {
     }
     return parseErrorDisplay(error.body ?? '') ?? error.code?.trim() ?? fallback
 }
-
-export type AppBridgePairResult = { ok: true; app: AppBridgeApp; machineName: string }
 
 export class ApiError extends Error {
     status: number
@@ -1333,73 +1322,6 @@ export class ApiClient {
 
     async getSqliteStorageUsage(): Promise<SqliteStorageUsageResponse> {
         return await this.request<SqliteStorageUsageResponse>('/api/storage/sqlite')
-    }
-
-    async getAppBridgeOverview(): Promise<AppBridgeOverview> {
-        return await this.request<AppBridgeOverview>('/api/app-bridges')
-    }
-
-    /** Binds a pairing code to this account; the plugin panel must still confirm. */
-    async pairAppBridge(code: string, label: string): Promise<AppBridgePairResult> {
-        return await this.request<AppBridgePairResult>('/api/app-bridges/pair', {
-            method: 'POST',
-            body: JSON.stringify({ code, label })
-        })
-    }
-
-    async revokeAppBridge(tokenId: string): Promise<void> {
-        await this.request(`/api/app-bridges/${encodeURIComponent(tokenId)}`, { method: 'DELETE' })
-    }
-
-    /** Send only the switch that changed; the hub requires at least one. */
-    async updateAppBridgeSettings(
-        app: AppBridgeApp,
-        patch: { writeEnabled?: boolean; scriptEnabled?: boolean }
-    ): Promise<AppBridgeOverview> {
-        return await this.request<AppBridgeOverview>('/api/app-bridges/settings', {
-            method: 'PUT',
-            body: JSON.stringify({ app, ...patch })
-        })
-    }
-
-    /** Hub admins only (403 otherwise): every third-party MCP tool version seen by any workstation. */
-    async getAppBridgeMcpReview(): Promise<AppBridgeMcpReviewResponse> {
-        return await this.request<AppBridgeMcpReviewResponse>('/api/app-bridges/mcp-review')
-    }
-
-    async decideAppBridgeMcpTool(decision: AppBridgeMcpReviewDecision): Promise<AppBridgeMcpReviewResponse> {
-        return await this.request<AppBridgeMcpReviewResponse>('/api/app-bridges/mcp-review', {
-            method: 'POST',
-            body: JSON.stringify(decision)
-        })
-    }
-
-    /** Atomic: on 404 (`{ error, unknown: string[] }`) nothing was applied. */
-    async bulkReviewAppBridgeMcpTools(bulk: AppBridgeMcpBulkReview): Promise<AppBridgeMcpReviewResponse> {
-        return await this.request<AppBridgeMcpReviewResponse>('/api/app-bridges/mcp-review/bulk', {
-            method: 'POST',
-            body: JSON.stringify(bulk)
-        })
-    }
-
-    async updateAppBridgeMcpServerSettings(update: AppBridgeMcpServerSettingsUpdate): Promise<AppBridgeMcpReviewResponse> {
-        return await this.request<AppBridgeMcpReviewResponse>('/api/app-bridges/mcp-review/server-settings', {
-            method: 'PUT',
-            body: JSON.stringify(update)
-        })
-    }
-
-    async getSessionAppTargets(sessionId: string): Promise<AppBridgeSessionTargetsResponse> {
-        return await this.request<AppBridgeSessionTargetsResponse>(
-            `/api/sessions/${encodeURIComponent(sessionId)}/app-targets`
-        )
-    }
-
-    async setSessionAppTargets(sessionId: string, endpointIds: string[]): Promise<AppBridgeSessionTargetsResponse> {
-        return await this.request<AppBridgeSessionTargetsResponse>(
-            `/api/sessions/${encodeURIComponent(sessionId)}/app-targets`,
-            { method: 'PUT', body: JSON.stringify({ endpointIds }) }
-        )
     }
 
     async getHubSettings(): Promise<HubSettingsResponse> {

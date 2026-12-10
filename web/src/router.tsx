@@ -22,7 +22,6 @@ import {
 } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SessionChat } from '@/components/SessionChat'
-import { WorkstationToolbar } from '@/components/AppBridge/WorkstationToolbar'
 import { SessionList } from '@/components/SessionList'
 import { SidebarShowButton } from '@/components/SidebarToggle'
 import { NewSession } from '@/components/NewSession'
@@ -88,8 +87,6 @@ import SettingsVoiceVoicesPage from '@/routes/settings/voice-voices'
 import SettingsVoiceAdvancedPage from '@/routes/settings/voice-advanced'
 import SettingsMachinesPage from '@/routes/settings/machines'
 import SettingsAboutPage from '@/routes/settings/about'
-import SettingsAppsPage from '@/routes/settings/apps'
-import SettingsAppsMcpReviewPage from '@/routes/settings/apps-mcp-review'
 import SettingsStoragePage from '@/routes/settings/storage'
 import SettingsUsagePage from '@/routes/settings/usage'
 import SharePage from '@/routes/share'
@@ -368,7 +365,6 @@ function SessionsPage() {
                         // Keep ranks: new 4, sort and filter 5, settings 6,
                         // mark-all 7, browse 8. Higher sheds into More first (#2039).
                         renderHeader
-                        headerTrailing={api ? <WorkstationToolbar /> : undefined}
                         toolbarExtras={[
                             ...(canBrowse ? [{
                                 id: 'browse',
@@ -1584,18 +1580,6 @@ const settingsMachinesRoute = createRoute({
     component: SettingsMachinesPage,
 })
 
-const settingsAppsRoute = createRoute({
-    getParentRoute: () => settingsRoute,
-    path: 'apps',
-    component: SettingsAppsPage,
-})
-
-const settingsAppsMcpReviewRoute = createRoute({
-    getParentRoute: () => settingsRoute,
-    path: 'apps/mcp-review',
-    component: SettingsAppsMcpReviewPage,
-})
-
 const settingsAboutRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'about',
@@ -1647,8 +1631,6 @@ export const routeTree = rootRoute.addChildren([
         settingsVoiceVoicesRoute,
         settingsVoiceAdvancedRoute,
         settingsMachinesRoute,
-        settingsAppsRoute,
-        settingsAppsMcpReviewRoute,
         settingsStorageRoute,
         settingsUsageRoute,
         settingsAboutRoute,

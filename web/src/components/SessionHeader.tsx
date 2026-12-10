@@ -44,7 +44,6 @@ import { selectMobileSessionHeaderSecondary } from '@/lib/sessionHeaderMobileMet
 import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { isHibernatedSession } from '@/lib/sessionListOrder'
 import { HibernatedIcon } from '@/components/icons'
-import { AppTargetSelector } from '@/components/AppBridge/AppTargetSelector'
 
 /** Same preference order as session-list chips: display label → host → short id. */
 export function resolveSessionHeaderMachineLabel(
@@ -600,8 +599,6 @@ export function SessionHeader(props: {
                             ) : null}
                         </div>
                     </div>
-
-                    <AppTargetSelector api={api} sessionId={session.id} />
 
                     {props.onToggleFiles ? (
                         <button

@@ -21,7 +21,6 @@ import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
 import { acceptsGzip } from '../sseCompression'
 import type { Machine, Session, SyncEngine } from '../../sync/syncEngine'
-import { registerAppBridgeCliRoutes } from './appBridges'
 import { SessionIdentityConflictError, SessionNotAdoptableError } from '../../store/sessions'
 
 const bearerSchema = z.string().regex(/^Bearer\s+(.+)$/i)
@@ -703,8 +702,6 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         }
         return c.json({ machine: resolved.machine })
     })
-
-    registerAppBridgeCliRoutes(app, getSyncEngine)
 
     return app
 }

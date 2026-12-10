@@ -182,8 +182,6 @@ impl Launch {
             tools.push("mcp__hapi__list_peers".into());
         }
         tools.push("mcp__hapi__session_job".into());
-        // Desktop app discovery only; app_call keeps the normal permission flow.
-        tools.extend(["app_list", "app_tools"].map(|s| format!("mcp__hapi__{s}")));
         let resume = if self.fork() {
             self.resume_arg()
         } else {

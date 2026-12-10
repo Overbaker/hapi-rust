@@ -299,8 +299,7 @@ impl Bridge {
                         .unwrap_or(json!({})),
                 ) {
                     Ok(args) => tokio::time::timeout(
-                        // app_call may wait on the user approving the session in the app.
-                        Duration::from_secs(if name == "app_call" { 660 } else { 60 }),
+                        Duration::from_secs(60),
                         self.forward("tools/call", json!({"name":name,"arguments":args})),
                     )
                     .await

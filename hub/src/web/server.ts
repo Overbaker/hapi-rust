@@ -44,7 +44,6 @@ import { createDevicesRoutes } from './routes/devices'
 import { createVoiceRoutes } from './routes/voice'
 import { createHubSettingsRoutes } from './routes/hubSettings'
 import { createWorkGraphRoutes } from './routes/workGraph'
-import { createAppBridgeWebRoutes, createBridgePairingRoutes } from './routes/appBridges'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
 import type { Server as BunServer, ServerWebSocket } from 'bun'
@@ -286,7 +285,7 @@ export function getStaticCacheHeaders(requestPath: string, options?: { spaFallba
 }
 
 function isApiOrCliPath(path: string): boolean {
-    return path === '/api' || path.startsWith('/api/') || path === '/cli' || path.startsWith('/cli/') || path.startsWith('/bridge/')
+    return path === '/api' || path.startsWith('/api/') || path === '/cli' || path.startsWith('/cli/')
 }
 
 function isAssetsPath(path: string): boolean {
@@ -382,7 +381,6 @@ export function createWebApp(options: {
     }))
 
     app.route('/cli', createCliRoutes(options.getSyncEngine))
-    app.route('/bridge', createBridgePairingRoutes())
 
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
     app.route('/api', createBindRoutes(options.jwtSecret, options.store))
@@ -411,7 +409,6 @@ export function createWebApp(options: {
     app.route('/api', createUsageRoutes(options.store, options.getSyncEngine))
     app.route('/api', createActivityRoutes(options.store))
     app.route('/api', createGitRoutes(options.getSyncEngine))
-    app.route('/api', createAppBridgeWebRoutes(options.getSyncEngine))
     // 中文注释：这里提供两类 Codex 辅助能力：扫描本地 transcript 以导入到 Hapi，以及按需重启 Codex Desktop 客户端。
     app.route('/api', createCodexDesktopRoutes({
         store: options.store,

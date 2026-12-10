@@ -8,12 +8,9 @@ import { constantTimeEquals } from '../utils/crypto'
 import { parseAccessToken } from '../utils/accessToken'
 import { registerCliHandlers } from './handlers/cli'
 import { registerTerminalHandlers } from './handlers/terminal'
-import { registerBridgeNamespace } from './handlers/bridge'
-import { getAppBridge } from '../appBridge'
 import { RpcRegistry } from './rpcRegistry'
 import { SOCKET_MAX_HTTP_BUFFER_SIZE } from './socketLimits'
 import type { BackgroundTask } from '@hapi/protocol/types'
-import { APP_BRIDGE_SOCKET_NAMESPACE } from '@hapi/protocol/appBridge'
 import type { SyncEvent } from '../sync/syncEngine'
 import { TerminalRegistry } from './terminalRegistry'
 import { clearUserTerminalBuffer } from './userTerminalBuffer'
@@ -177,8 +174,6 @@ export function createSocketServer(deps: SocketServerDeps): {
         maxTerminalsPerSocket,
         maxTerminalsPerSession
     }))
-
-    registerBridgeNamespace(io.of(APP_BRIDGE_SOCKET_NAMESPACE), getAppBridge)
 
     return {
         io,

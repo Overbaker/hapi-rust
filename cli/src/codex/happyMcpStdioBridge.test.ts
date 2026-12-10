@@ -156,9 +156,6 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'ping_peer',
             'session_job',
             'spawn_peer',
-            'app_list',
-            'app_tools',
-            'app_call',
         ].sort())
         expect(harness.tools.has('link_pr')).toBe(false)
     })
@@ -293,9 +290,6 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
             'display_video',
             'display_media',
             'session_job',
-            'app_list',
-            'app_tools',
-            'app_call',
             'ping_peer',
             'spawn_peer',
             'inspect_peer',
@@ -316,9 +310,6 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
                 'display_video',
                 'display_media',
                 'session_job',
-                'app_list',
-                'app_tools',
-                'app_call',
             ])
         } finally {
             delete process.env.HAPI_DISABLE_PEER_TOOLS
