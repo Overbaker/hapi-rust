@@ -56,11 +56,11 @@ All work lands on `sync/upstream-20261210` (draft PR #59), one commit per phase,
 
 ## 7. Final verification
 
-- [ ] 7.1 Full Rust workspace including the Bun-driven models.
+- [x] 7.1 Full Rust workspace including the Bun-driven models.
   Verify: `cargo test --workspace`
-- [ ] 7.2 Lint and format.
+- [x] 7.2 Lint and format.
   Verify: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] 7.3 TypeScript typecheck.
+- [x] 7.3 TypeScript typecheck.
   Verify: `bun typecheck`
-- [ ] 7.4 Both runtimes against all TS goldens with a fresh release binary.
+- [x] 7.4 Both runtimes against all TS goldens with a fresh release binary.
   Verify: `cargo build --locked --release -p hapi-session-wrapper && PARITY_RUNTIME=both HAPI_PARITY_RUST_BIN=target/release/hapi-session-wrapper bun run test:parity`
