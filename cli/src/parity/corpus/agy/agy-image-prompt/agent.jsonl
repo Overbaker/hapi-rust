@@ -1,0 +1,9 @@
+{"config": {"imagePrompts": true}}
+{"await": "session/prompt", "as": "first", "match": {"prompt": [{"type": "text", "text": "hello"}]}}
+{"notify": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Recorded answer"}}}
+{"awaitMarker": "first-answered"}
+{"reply": {"stopReason": "end_turn", "usage": {"inputTokens": 120, "outputTokens": 7, "cachedReadTokens": 0, "cachedWriteTokens": 0, "thoughtTokens": 3, "totalTokens": 130}}, "to": "first"}
+{"await": "session/prompt", "as": "images", "match": {"prompt": [{"type": "text"}, {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}, {"type": "image", "mimeType": "image/jpeg", "data": "/9j/4AAQSkZJRgABAQAAAQABAAD/2Q=="}]}}
+{"notify": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Image answer"}}}
+{"awaitMarker": "image-answered"}
+{"reply": {"stopReason": "end_turn", "usage": {"inputTokens": 120, "outputTokens": 7, "cachedReadTokens": 0, "cachedWriteTokens": 0, "thoughtTokens": 3, "totalTokens": 130}}, "to": "images"}

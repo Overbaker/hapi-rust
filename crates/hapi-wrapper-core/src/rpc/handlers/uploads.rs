@@ -258,6 +258,18 @@ pub fn is_authorized_upload_file(path: &Path, session_id: &str, dev: u64, ino: u
         .and_then(|files| files.get(path))
         == Some(&(dev, ino))
 }
+/// Whether the opened `file` is the upload registered at `path` for
+/// `session_id`, by the handle's own identity (TS `isAuthorizedUploadFile`
+/// with the `fstat` of the open handle).
+pub fn is_authorized_upload_handle(
+    path: &Path,
+    session_id: &str,
+    file: &File,
+    meta: &fs::Metadata,
+) -> bool {
+    let (dev, ino) = file_identity_from_file(file, meta);
+    is_authorized_upload_file(path, session_id, dev, ino)
+}
 pub fn preserve_upload_dir_on_exit(session_id: &str) {
     STATE
         .lock()

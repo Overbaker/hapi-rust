@@ -4,7 +4,7 @@
 //! session is bootstrapped: any failure there exits 86 so the runner retries
 //! with the TypeScript wrapper (which keeps the stream-json fallback).
 use super::{
-    launcher::{Command, Launcher, Session},
+    launcher::{queued_mode, Command, Launcher, Session},
     model_selection::{normalize_agy_model_selection, split_agy_model_selection},
     models,
     reactive_wakeup::default_agy_brain_dir,
@@ -154,14 +154,17 @@ async fn config_rpc(s: &Session, v: Value) -> Result<Value, String> {
 
 fn user_message(s: &Session, v: Value, id: Option<String>) {
     let text = v["content"]["text"].as_str().unwrap_or("");
-    let paths = v["content"]["attachments"]
+    let attachments = &v["content"]["attachments"];
+    let paths = attachments
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|a| a["path"].as_str().map(str::to_owned))
         .collect::<Vec<_>>();
     let text = format_message(text, &paths);
-    let mode = s.runtime();
+    // The settings and inline images are snapshotted on arrival, so a later
+    // switch cannot change an already queued turn.
+    let mode = queued_mode(s.runtime(), attachments);
     let placement = if parse_agy_swarm_board_command(&text).is_some() {
         Placement::Isolated
     } else {
@@ -177,24 +180,28 @@ fn user_message(s: &Session, v: Value, id: Option<String>) {
     }
 }
 
-fn session_rpcs(s: &Arc<Session>) {
+pub(super) fn session_rpcs(s: &Arc<Session>) {
     let session = s.clone();
     s.client.rpc.register("set-session-config", move |v| {
         let session = session.clone();
         async move { config_rpc(&session, v).await.map(Some) }
     });
-    let tx = s.tx.clone();
+    // Steer and Stop reach the launcher in frame order, each with the Stop
+    // count at its arrival.
+    let session = s.clone();
     s.client.rpc.register("steer-queued-message", move |v| {
-        let tx = tx.clone();
+        let (reply, rx) = oneshot::channel();
+        let id = v["localId"].as_str().unwrap_or("").to_owned();
+        let sent = session
+            .tx
+            .send(Command::Steer(id, session.stops(), reply))
+            .is_ok();
         async move {
-            let (reply, rx) = oneshot::channel();
-            let id = v["localId"].as_str().unwrap_or("").to_owned();
-            if tx.send(Command::Steer(id, reply)).is_err() {
-                return Ok(Some(json!({"steered":false,"error":"Session ending"})));
+            let ending = || json!({"steered":false,"error":"Session ending"});
+            if !sent {
+                return Ok(Some(ending()));
             }
-            Ok(Some(rx.await.unwrap_or_else(
-                |_| json!({"steered":false,"error":"Session ending"}),
-            )))
+            Ok(Some(rx.await.unwrap_or_else(|_| ending())))
         }
     });
     let tx = s.tx.clone();
@@ -207,13 +214,15 @@ fn session_rpcs(s: &Arc<Session>) {
             Ok(Some(rx.await.map_err(|_| "Session closed")?))
         }
     });
-    let tx = s.tx.clone();
+    let session = s.clone();
     s.client.rpc.register("abort", move |_| {
-        let tx = tx.clone();
+        session.note_stop();
+        let (done, rx) = oneshot::channel();
+        let sent = session.tx.send(Command::Abort(done)).is_ok();
         async move {
-            let (done, rx) = oneshot::channel();
-            tx.send(Command::Abort(done))
-                .map_err(|_| "Session closed")?;
+            if !sent {
+                return Err("Session closed".into());
+            }
             rx.await.map_err(|_| "Session closed")?;
             Ok(None)
         }
@@ -317,11 +326,12 @@ async fn start(opts: Value, known: &mut Option<String>) -> io::Result<i32> {
         cwd.to_string_lossy().into_owned(),
     );
     let lifecycle = RunnerLifecycle::new(client.clone(), Box::new(|_| Box::pin(async {})));
-    let tx = s.tx.clone();
+    let session = s.clone();
     // TS `onBeforeClose`: the launcher aborts the turn, stops agy and writes
     // its final state before the session is archived.
     lifecycle.set_before_close(Box::new(move |_| {
-        let tx = tx.clone();
+        session.note_stop();
+        let tx = session.tx.clone();
         Box::pin(async move {
             let (done, rx) = oneshot::channel();
             if tx.send(Command::Kill(done)).is_ok() {

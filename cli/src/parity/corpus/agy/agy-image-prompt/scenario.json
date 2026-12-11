@@ -1,0 +1,178 @@
+{
+  "flavor": "agy",
+  "argv": [
+    "agy",
+    "--started-by",
+    "runner",
+    "--hapi-session-id",
+    "a1111111-1111-4111-8111-111111111111"
+  ],
+  "env": {},
+  "hubScript": [
+    {
+      "sendUpdate": {
+        "t": "new-message",
+        "message": {
+          "id": "message-1",
+          "localId": "local-1",
+          "seq": 1,
+          "createdAt": 1,
+          "content": {
+            "role": "user",
+            "content": {
+              "type": "text",
+              "text": "hello"
+            }
+          }
+        }
+      },
+      "release": [
+        {
+          "after": {
+            "event": "message",
+            "contains": "Recorded answer"
+          },
+          "marker": "first-answered"
+        }
+      ],
+      "until": [
+        {
+          "event": "message",
+          "contains": "\"type\":\"ready\""
+        },
+        {
+          "event": "update-metadata",
+          "contains": "\"summary\":",
+          "result": "success"
+        },
+        {
+          "event": "update-state",
+          "contains": "\"steeringActive\":false",
+          "result": "success",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "rpc": "uploadFile",
+      "params": {
+        "sessionId": "a1111111-1111-4111-8111-111111111111",
+        "filename": "notes.txt",
+        "content": "UXVhcnRlcmx5IGZpZ3VyZXMgZm9yIHRoZSBjaGFydC4K",
+        "mimeType": "text/plain"
+      },
+      "expectAck": {
+        "success": true
+      },
+      "capture": "notes"
+    },
+    {
+      "rpc": "uploadFile",
+      "params": {
+        "sessionId": "a1111111-1111-4111-8111-111111111111",
+        "filename": "chart.png",
+        "content": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+        "mimeType": "image/png"
+      },
+      "expectAck": {
+        "success": true
+      },
+      "capture": "chart"
+    },
+    {
+      "rpc": "uploadFile",
+      "params": {
+        "sessionId": "a1111111-1111-4111-8111-111111111111",
+        "filename": "photo.jpg",
+        "content": "/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==",
+        "mimeType": "image/jpeg"
+      },
+      "expectAck": {
+        "success": true
+      },
+      "capture": "photo"
+    },
+    {
+      "sendUpdate": {
+        "t": "new-message",
+        "message": {
+          "id": "message-2",
+          "localId": "local-2",
+          "seq": 2,
+          "createdAt": 2,
+          "content": {
+            "role": "user",
+            "content": {
+              "type": "text",
+              "text": "Compare these",
+              "attachments": [
+                {
+                  "id": "attachment-notes",
+                  "filename": "notes.txt",
+                  "mimeType": "text/plain",
+                  "size": 33,
+                  "path": "$upload:notes"
+                },
+                {
+                  "id": "attachment-chart",
+                  "filename": "chart.png",
+                  "mimeType": "image/png",
+                  "size": 70,
+                  "path": "$upload:chart"
+                },
+                {
+                  "id": "attachment-missing",
+                  "filename": "missing.png",
+                  "mimeType": "image/png",
+                  "size": 70,
+                  "path": "/elsewhere/missing.png"
+                },
+                {
+                  "id": "attachment-photo",
+                  "filename": "photo.jpg",
+                  "mimeType": "image/jpg",
+                  "size": 22,
+                  "path": "$upload:photo"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "release": [
+        {
+          "after": {
+            "event": "message",
+            "contains": "Image answer"
+          },
+          "marker": "image-answered"
+        }
+      ],
+      "until": [
+        {
+          "event": "message",
+          "contains": "Could not attach image missing.png: invalid upload path"
+        },
+        {
+          "event": "message",
+          "contains": "\"type\":\"ready\""
+        },
+        {
+          "event": "update-state",
+          "contains": "\"steeringActive\":false",
+          "result": "success",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "signal": "SIGTERM",
+      "settledAlive": {
+        "mode": "remote",
+        "thinking": false
+      }
+    }
+  ],
+  "agentScript": "agent.jsonl",
+  "timeoutMs": 60000
+}

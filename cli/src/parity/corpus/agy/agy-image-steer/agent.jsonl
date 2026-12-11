@@ -1,0 +1,14 @@
+{"config": {"imagePrompts": true}}
+{"await": "session/prompt", "as": "main", "match": {"prompt": [{"type": "text", "text": "hello"}]}}
+{"notify": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hello"}}}
+{"notify": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Recorded answer"}}}
+{"await": "session/prompt", "as": "steer", "match": {"prompt": [{"type": "text", "text": "What does this chart show?"}, {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}]}}
+{"awaitMarker": "steer-acked"}
+{"reply": {"stopReason": "end_turn", "usage": {"inputTokens": 120, "outputTokens": 7, "cachedReadTokens": 0, "cachedWriteTokens": 0, "thoughtTokens": 3, "totalTokens": 130}}, "to": "main"}
+{"notify": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "What does this chart show?"}}}
+{"notify": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Reading the chart"}}}
+{"awaitMarker": "caption-answered"}
+{"notify": {"sessionUpdate": "user_message_chunk", "content": {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}}}
+{"notify": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Steered answer"}}}
+{"awaitMarker": "steer-answered"}
+{"reply": {"stopReason": "end_turn", "usage": {"inputTokens": 120, "outputTokens": 7, "cachedReadTokens": 0, "cachedWriteTokens": 0, "thoughtTokens": 3, "totalTokens": 130}}, "to": "steer"}

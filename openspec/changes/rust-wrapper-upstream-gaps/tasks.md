@@ -20,13 +20,13 @@ All work lands on `sync/upstream-20261210` (draft PR #59), one commit per phase,
 
 ## 3. G2a — agy inline images
 
-- [ ] 3.1 Port `agyPromptContent.ts` to `crates/hapi-session-wrapper/src/flavors/agy/prompt_content.rs` with tests ported from `agyPromptContent.test.ts` (MIME set, owned uploads, same-handle size/growth checks, 50 MiB aggregate budget, header token removal, notices).
+- [x] 3.1 Port `agyPromptContent.ts` to `crates/hapi-session-wrapper/src/flavors/agy/prompt_content.rs` with tests ported from `agyPromptContent.test.ts` (MIME set, owned uploads, same-handle size/growth checks, 50 MiB aggregate budget, header token removal, notices).
   Verify: `cargo test -p hapi-session-wrapper --lib flavors::agy::prompt_content::tests`
-- [ ] 3.2 Add the TS-compatible image echo token (MIME, base64 length, SHA-256 of base64) to `crates/hapi-wrapper-core/src/acp/backend.rs` with `image_echo_token_matches_typescript`.
+- [x] 3.2 Add the TS-compatible image echo token (MIME, base64 length, SHA-256 of base64) to `crates/hapi-wrapper-core/src/acp/backend.rs` with `image_echo_token_matches_typescript`.
   Verify: `cargo test -p hapi-wrapper-core --lib acp::backend::tests::image_echo_token_matches_typescript -- --exact`
-- [ ] 3.3 Carry attachment snapshots on queued agy items; batching key = settings + ordered attachments, steer key = settings only; one builder for prompt and steer with post-build abort / identity / pending-decision re-checks; add `flavors::agy::launcher::tests::image_batching_and_steer_keys`.
+- [x] 3.3 Carry attachment snapshots on queued agy items; batching key = settings + ordered attachments, steer key = settings only; one builder for prompt and steer with post-build abort / identity / pending-decision re-checks; add `flavors::agy::launcher::tests::image_batching_and_steer_keys`.
   Verify: `cargo test -p hapi-session-wrapper --lib flavors::agy::launcher::tests::image_batching_and_steer_keys -- --exact`
-- [ ] 3.4 Make the agy fake advertise image support, add TS-recorded scenarios `agy-image-prompt` and `agy-image-steer` (upload through the wrapper RPC), record twice for determinism, add the names to the agy known-gap scenario set.
+- [x] 3.4 Make the agy fake advertise image support, add TS-recorded scenarios `agy-image-prompt` and `agy-image-steer` (upload through the wrapper RPC), record twice for determinism, add the names to the agy known-gap scenario set.
   Verify: `PARITY_RUNTIME=ts bun run test:parity src/parity/agyParity.integration.ts -t "agy-image"`
 
 ## 4. G2b — agy skill discovery

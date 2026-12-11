@@ -4,6 +4,10 @@
 use super::{
     hapi_mcp::{self, Bridge, NativeNames},
     model_selection::{agy_acp_mode_for_permission, resolve_agy_acp_model_id},
+    prompt_content::{
+        agy_image_attachments_for, build_agy_prompt_content, js_trim, AgyImageAttachment,
+        SessionUploads, UploadAccess,
+    },
     question::{
         agy_question_content, parse_agy_question_form, question_card_input,
         question_card_input_from_tool_call, shown_labels, QUESTION_TOOL_NAME,
@@ -21,9 +25,10 @@ use super::{
     title::{apply_title_fallback, TitleSync},
     tool_cards::{background_command_result, map_agy_tool_call, map_agy_tool_result},
 };
+use futures_util::FutureExt;
 use hapi_wrapper_core::{
     acp::{
-        backend::{Backend, Sink, SteerResult, Update},
+        backend::{image_echo_token, Backend, Sink, SteerResult, Update},
         generation_clock::GenerationClock,
         permission::{AcpPermissionHandler, AcpPermissionOptions},
         tool_lifetimes::parse_lifetime_id,
@@ -39,10 +44,11 @@ use hapi_wrapper_core::{
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    future::Future,
     io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -64,21 +70,57 @@ const TIMINGS: AgyReactiveTimingConfig = AgyReactiveTimingConfig {
     max_idle_ms: 600_000,
 };
 
-/// The batch key: `{permissionMode, model, effort}` (TS `hashObject`).
+/// The batch key: `{permissionMode, model, effort}` plus the ordered
+/// `imageAttachments` when a message has any (TS `hashObject` in `runAgy`).
 pub fn mode_key(mode: &Value) -> String {
+    let mut key = json!({"permissionMode":mode["permissionMode"],"model":mode["model"],"effort":mode["effort"]});
+    if mode["imageAttachments"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty())
+    {
+        key["imageAttachments"] = mode["imageAttachments"].clone();
+    }
+    key.to_string()
+}
+
+/// Steer compatibility: the turn settings without the message's attachments
+/// (TS `agyTurnConfigKey`).
+pub fn steer_config_key(mode: &Value) -> String {
     json!({"permissionMode":mode["permissionMode"],"model":mode["model"],"effort":mode["effort"]})
         .to_string()
 }
 
+/// A queued message's mode: the session settings snapshot plus its inline
+/// images (TS `runAgy` `onUserMessage`).
+pub fn queued_mode(mut settings: Value, attachments: &Value) -> Value {
+    let images = agy_image_attachments_for(attachments);
+    if !images.is_empty() {
+        settings["imageAttachments"] = json!(images);
+    }
+    settings
+}
+
 pub enum Command {
     Abort(oneshot::Sender<()>),
-    Steer(String, oneshot::Sender<Value>),
+    /// A steer and the Stop count when its request arrived.
+    Steer(String, u64, oneshot::Sender<Value>),
     Kill(oneshot::Sender<()>),
     ListSlashCommands(oneshot::Sender<Value>),
     Question(
         FormElicitationRequest,
         oneshot::Sender<FormElicitationResponse>,
+        Option<ArrivingQuestion>,
     ),
+}
+
+/// An agy question from its arrival until the permission handler holds it,
+/// so a steer sees it before the launcher takes it (TS registers the question
+/// at once).
+pub struct ArrivingQuestion(Arc<AtomicUsize>);
+impl Drop for ArrivingQuestion {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// State shared with RPC handlers and the run loop.
@@ -90,6 +132,8 @@ pub struct Session {
     pub cwd: String,
     thinking: AtomicBool,
     pub tx: mpsc::UnboundedSender<Command>,
+    stops: AtomicU64,
+    arriving_questions: Arc<AtomicUsize>,
 }
 impl Session {
     pub fn new(
@@ -107,9 +151,27 @@ impl Session {
                 cwd,
                 thinking: false.into(),
                 tx,
+                stops: AtomicU64::new(0),
+                arriving_questions: Arc::default(),
             }),
             rx,
         )
+    }
+    /// Counts a Stop or a kill as it arrives, before the launcher takes the
+    /// command: TS marks the turn aborted at once, which a steer in flight
+    /// re-checks.
+    pub fn note_stop(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
+    }
+    pub fn stops(&self) -> u64 {
+        self.stops.load(Ordering::SeqCst)
+    }
+    fn question_arrived(&self) -> ArrivingQuestion {
+        self.arriving_questions.fetch_add(1, Ordering::SeqCst);
+        ArrivingQuestion(self.arriving_questions.clone())
+    }
+    fn questions_arriving(&self) -> bool {
+        self.arriving_questions.load(Ordering::SeqCst) > 0
     }
     pub fn runtime(&self) -> Value {
         let m = self.mode.lock().unwrap();
@@ -154,6 +216,112 @@ impl Session {
 
 fn normalize_echo(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+/// The text agy echoes for a prompt or steer: its text blocks and image
+/// tokens (TS `promptTextForEcho`).
+fn prompt_text_for_echo(prompt: &[Value]) -> String {
+    prompt
+        .iter()
+        .map(|block| match block["type"].as_str() {
+            Some("text") => block["text"].as_str().unwrap_or_default().to_owned(),
+            _ => image_echo_token(
+                block["mimeType"].as_str().unwrap_or_default(),
+                block["data"].as_str().unwrap_or_default(),
+            ),
+        })
+        .filter(|part| !js_trim(part).is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+/// The end of `s` within `units` UTF-16 units (TS `slice(-units)`).
+fn utf16_tail(s: &str, units: usize) -> &str {
+    let mut seen = 0;
+    for (i, c) in s.char_indices().rev() {
+        seen += c.len_utf16();
+        if seen > units {
+            return &s[i + c.len_utf8()..];
+        }
+    }
+    s
+}
+fn next_char(s: &str, at: usize) -> usize {
+    at + s[at..].chars().next().map_or(1, char::len_utf8)
+}
+/// Whether some echoed occurrence of `pending[i]`'s text cannot still be the
+/// start of a longer pending steer's text, caption or image token (TS
+/// `isAmbiguousWithLongerSteer`).
+fn echo_settles(i: usize, pending: &[(&str, &str)]) -> bool {
+    let (text, echo) = pending[i];
+    let mut from = 0;
+    while let Some(found) = echo[from..].find(text) {
+        let pos = from + found;
+        let tail = echo.len() - pos;
+        let ambiguous = pending.iter().enumerate().any(|(j, &(other, other_echo))| {
+            if j == i || utf16_len(other) <= utf16_len(text) {
+                return false;
+            }
+            let mut other_from = 0;
+            while let Some(found) = other[other_from..].find(text) {
+                let other_pos = other_from + found;
+                if let Some(prefix) = other.get(..other_pos + tail) {
+                    if echo.ends_with(prefix) && other_echo.ends_with(prefix) {
+                        return true;
+                    }
+                }
+                other_from = next_char(other, other_pos);
+            }
+            false
+        });
+        if !ambiguous {
+            return true;
+        }
+        from = next_char(echo, pos);
+    }
+    false
+}
+/// Feeds one echo chunk to the pending steers (`(text, echo so far)`, in
+/// steer order) and returns the ones it settles, in order: the longest
+/// settled text first, the earliest steer on ties (TS `handleUserEcho`).
+fn settle_steer_echoes(pending: &mut [(&str, &mut String)], chunk: &str) -> Vec<usize> {
+    let window = pending
+        .iter()
+        .map(|(text, _)| utf16_len(text))
+        .fold(ECHO_BUFFER_LIMIT, usize::max);
+    for (_, echo) in pending.iter_mut() {
+        let joined = normalize_echo(&format!("{echo} {chunk}"));
+        **echo = utf16_tail(&joined, window).to_owned();
+    }
+    let mut open: Vec<usize> = (0..pending.len()).collect();
+    let mut settled = Vec::new();
+    loop {
+        let view: Vec<(&str, &str)> = open
+            .iter()
+            .map(|&i| (pending[i].0, pending[i].1.as_str()))
+            .collect();
+        let mut best: Option<(usize, usize)> = None;
+        for (k, &(text, echo)) in view.iter().enumerate() {
+            if text.is_empty() || !echo.contains(text) || !echo_settles(k, &view) {
+                continue;
+            }
+            let len = utf16_len(text);
+            if best.is_none_or(|(_, longest)| len > longest) {
+                best = Some((k, len));
+            }
+        }
+        let Some((k, _)) = best else {
+            return settled;
+        };
+        let i = open.remove(k);
+        let matched = pending[i].0;
+        for &j in &open {
+            let rest = normalize_echo(&pending[j].1.replacen(matched, " ", 1));
+            *pending[j].1 = rest;
+        }
+        settled.push(i);
+    }
 }
 fn mentions_ask_question(s: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
@@ -241,7 +409,10 @@ struct SteerEntry {
 }
 
 struct Turn {
-    mode_hash: String,
+    /// Tells this turn from a later one, for a steer prepared meanwhile.
+    serial: u64,
+    /// The settings a steer must share (TS `steerConfigKey`).
+    steer_config: String,
     internal: bool,
     aborted: bool,
     stop_reason: Option<String>,
@@ -297,6 +468,39 @@ struct TurnTranscriptState {
 enum Event {
     SteerAnswered(u64),
     SteerCompleted(u64, SteerResult),
+    /// The hub's answer to a steer's `dispatching` state.
+    PrepAcked(SteerPrep, bool),
+    /// A steer's prompt, its images read.
+    PrepBuilt(SteerPrep, Vec<Value>),
+}
+
+const NO_STEERABLE_TURN: &str = "No active steerable turn";
+const DECISION_PENDING: &str =
+    "Antigravity is waiting for your approval or answer; respond to it, then steer";
+const TURN_CHANGED: &str = "Active turn changed";
+
+fn steer_error(error: &str) -> Value {
+    json!({"steered":false,"error":error})
+}
+
+/// A steer from its request to its dispatch (TS `handleSteer` up to
+/// `beginSoftSteerPrompt`). The hub's answer and the image read are awaited
+/// off the launcher, which serves the turn meanwhile.
+struct SteerPrep {
+    id: String,
+    reservation: Reservation<Value>,
+    reply: oneshot::Sender<Value>,
+    /// The Stop count when the request arrived.
+    stops: u64,
+    /// The turn it steers into, and that turn's agy.
+    turn: u64,
+    backend: Backend,
+    acp: String,
+}
+impl SteerPrep {
+    fn answer(self, error: &str) {
+        let _ = self.reply.send(steer_error(error));
+    }
 }
 
 enum Work {
@@ -345,6 +549,9 @@ pub struct Launcher {
     wakeup_running: bool,
     wakeup_aborted: bool,
     steer_key: u64,
+    turn_serial: u64,
+    /// Where queued images are read from: the session's own uploads.
+    uploads: Arc<dyn UploadAccess>,
     /// Live agy (>= 1.5.10): the wakeup streaming on the last prompt's handler.
     owner: Option<WakeupOwner>,
     /// Stop discards the activity that owns the handler: its later command
@@ -372,6 +579,7 @@ impl Launcher {
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let (up_tx, up_rx) = mpsc::unbounded_channel();
         let title = Arc::new(TitleSync::new(&s.client));
+        let uploads = Arc::new(SessionUploads(s.client.id.clone()));
         Self {
             s,
             cmd,
@@ -411,6 +619,8 @@ impl Launcher {
             wakeup_running: false,
             wakeup_aborted: false,
             steer_key: 0,
+            turn_serial: 0,
+            uploads,
             owner: None,
             discarding_stopped: false,
             stopped_calls: VecDeque::new(),
@@ -476,8 +686,7 @@ impl Launcher {
                         .filter_map(|i| i.local_id.clone())
                         .filter(|s| !s.is_empty())
                         .collect();
-                    self.run_turn(b.message, b.mode, b.hash, ids, false, None)
-                        .await;
+                    self.run_turn(b.message, b.mode, ids, false, None).await;
                 }
             }
         }
@@ -661,10 +870,13 @@ impl Launcher {
         );
         let p = permissions.clone();
         backend.on_permission_request(Some(Arc::new(move |r| p.handle_request(r))));
-        let tx = self.s.tx.clone();
+        let s = self.s.clone();
         backend.on_form_elicitation(Some(Arc::new(move |r| {
             let (reply, rx) = oneshot::channel();
-            let sent = tx.send(Command::Question(r, reply)).is_ok();
+            let arriving = parse_agy_question_form(&r)
+                .is_some()
+                .then(|| s.question_arrived());
+            let sent = s.tx.send(Command::Question(r, reply, arriving)).is_ok();
             Box::pin(async move {
                 if !sent {
                     return FormElicitationResponse::Cancel;
@@ -1022,11 +1234,9 @@ impl Launcher {
                     self.wakeup_running = false;
                     let replay = self.last_step;
                     let mode = self.current_wakeup_mode();
-                    let hash = mode_key(&mode);
                     self.run_turn(
                         AGY_WAKEUP_CONTINUE_PROMPT.into(),
                         mode,
-                        hash,
                         vec![],
                         true,
                         Some(replay),
@@ -1058,7 +1268,7 @@ impl Launcher {
                 self.handle_abort().await;
                 let _ = done.send(());
             }
-            Command::Steer(_, reply) => {
+            Command::Steer(_, _, reply) => {
                 let _ = reply.send(json!({"steered":false,"error":"No active steerable turn"}));
             }
             Command::Kill(done) => {
@@ -1070,7 +1280,7 @@ impl Launcher {
                 let v = self.list_slash_commands().await;
                 let _ = reply.send(v);
             }
-            Command::Question(_, reply) => {
+            Command::Question(_, reply, _) => {
                 let _ = reply.send(FormElicitationResponse::Cancel);
             }
         }
@@ -1359,12 +1569,10 @@ impl Launcher {
         self.s.event(json!({"type":"abort-restore","text":text}));
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_turn(
         &mut self,
         message: String,
         mode: Value,
-        hash: String,
         local_ids: Vec<String>,
         internal: bool,
         replay_after: Option<i64>,
@@ -1381,10 +1589,19 @@ impl Launcher {
         }
         self.s.thinking(true);
         *self.turn_mode.lock().unwrap() = mode["permissionMode"].as_str().map(str::to_owned);
+        self.begin_turn(&message, &mode, local_ids, internal);
+        self.turn_body(&message, &mode, swarm, internal, replay_after)
+            .await;
+        self.finish_turn().await;
+    }
+
+    fn begin_turn(&mut self, message: &str, mode: &Value, local_ids: Vec<String>, internal: bool) {
         let generation = GenerationClock::new();
         *self.clock.lock().unwrap() = Some(generation.clone());
+        self.turn_serial += 1;
         self.turn = Some(Turn {
-            mode_hash: hash,
+            serial: self.turn_serial,
+            steer_config: steer_config_key(mode),
             internal,
             aborted: false,
             stop_reason: None,
@@ -1407,7 +1624,7 @@ impl Launcher {
             steers: vec![],
             steers_taken: 0,
             main_answered: false,
-            prompt_text: normalize_echo(&message),
+            prompt_text: normalize_echo(message),
             prompt_echo: String::new(),
             prompt_echo_done: false,
             steer_wait_released: false,
@@ -1415,9 +1632,6 @@ impl Launcher {
             steer_grace: None,
             hard_stop: None,
         });
-        self.turn_body(&message, &mode, swarm, internal, replay_after)
-            .await;
-        self.finish_turn().await;
     }
 
     async fn turn_body(
@@ -1471,6 +1685,27 @@ impl Launcher {
             self.restore_prompt(message);
             return;
         }
+        // Stop and agent requests are served while the images are read; a
+        // Stop meanwhile restores the prompt.
+        let mut build = Box::pin(self.build_prompt(&backend, message.to_owned(), mode));
+        let content = loop {
+            tokio::select! {
+                biased;
+                content = &mut build => break content,
+                Some(e) = self.ev_rx.recv() => self.event(e).await,
+                Some(c) = self.cmd.recv() => self.turn_command(c).await,
+            }
+        };
+        if let Some(t) = self.turn.as_mut() {
+            t.prompt_text = normalize_echo(&prompt_text_for_echo(&content));
+        }
+        while let Ok(c) = self.cmd.try_recv() {
+            self.turn_command(c).await;
+        }
+        if self.turn.as_ref().is_some_and(|t| t.aborted) {
+            self.restore_prompt(message);
+            return;
+        }
         // Live agy does not replay a preempted wakeup into this prompt: it
         // settles on its own, and this turn's window is taken right before the
         // handler swap, so a command the wakeup starts during the pre-prompt
@@ -1487,7 +1722,6 @@ impl Launcher {
         let (swap_go, swap_go_rx) = oneshot::channel();
         let mut swap_go = Some(swap_go);
         let sink = self.up_tx.clone();
-        let content = vec![json!({"type":"text","text":message})];
         let b = backend.clone();
         let pid = id.clone();
         let swap = live.then_some((swap_ready_tx, swap_go_rx));
@@ -1582,6 +1816,28 @@ impl Launcher {
             self.paused_step = None;
         }
         self.close_background_commands(window, internal);
+    }
+
+    /// ACP blocks for `text` and the images queued with it (TS
+    /// `buildAgyPromptContent`), for a first delivery or a steer; notices go
+    /// to the hub as they occur. The read owns its inputs, so the launcher
+    /// serves the turn while it runs.
+    fn build_prompt(
+        &self,
+        backend: &Backend,
+        text: String,
+        mode: &Value,
+    ) -> impl Future<Output = Vec<Value>> + Send + 'static {
+        let images: Vec<AgyImageAttachment> =
+            serde_json::from_value(mode["imageAttachments"].clone()).unwrap_or_default();
+        let (s, uploads) = (self.s.clone(), self.uploads.clone());
+        let supported = backend.supports_image_prompts();
+        async move {
+            build_agy_prompt_content(supported, &text, &images, uploads, |notice| {
+                s.notice(&notice)
+            })
+            .await
+        }
     }
 
     /// The transcript boundary of a prompt turn (TS `beginWindow`). Live: run
@@ -1735,10 +1991,7 @@ impl Launcher {
                 self.handle_abort().await;
                 let _ = done.send(());
             }
-            Command::Steer(id, reply) => {
-                let v = self.handle_steer(id).await;
-                let _ = reply.send(v);
-            }
+            Command::Steer(id, stops, reply) => self.handle_steer(id, stops, reply),
             Command::Kill(done) => {
                 self.kill_reply.push(done);
                 self.clear_background_tasks();
@@ -1752,7 +2005,7 @@ impl Launcher {
                 let v = self.list_slash_commands().await;
                 let _ = reply.send(v);
             }
-            Command::Question(r, reply) => self.handle_question(r, reply),
+            Command::Question(r, reply, arriving) => self.handle_question(r, reply, arriving),
         }
     }
 
@@ -2219,6 +2472,7 @@ impl Launcher {
         &mut self,
         request: FormElicitationRequest,
         reply: oneshot::Sender<FormElicitationResponse>,
+        arriving: Option<ArrivingQuestion>,
     ) {
         let form = parse_agy_question_form(&request);
         let (Some(form), Some(perms)) = (form, self.permissions.clone()) else {
@@ -2238,15 +2492,24 @@ impl Launcher {
             .tool_call_id
             .as_ref()
             .and_then(|t| self.question_labels.get(t).cloned());
+        let (input, call) = (
+            question_card_input(&form.questions),
+            form.tool_call_id.clone(),
+        );
+        let mut asked = Box::pin(async move {
+            perms
+                .ask_user(&id, QUESTION_TOOL_NAME, input, call.as_deref())
+                .await
+        });
+        // The first poll hands the question to the permission handler, which
+        // reports it pending from then on.
+        let answered = asked.as_mut().now_or_never();
+        drop(arriving);
         tokio::spawn(async move {
-            let answer = perms
-                .ask_user(
-                    &id,
-                    QUESTION_TOOL_NAME,
-                    question_card_input(&form.questions),
-                    form.tool_call_id.as_deref(),
-                )
-                .await;
+            let answer = match answered {
+                Some(answer) => answer,
+                None => asked.await,
+            };
             let response = match answer.decision.as_str() {
                 "abort" => FormElicitationResponse::Cancel,
                 "denied" => FormElicitationResponse::Decline,
@@ -2344,121 +2607,213 @@ impl Launcher {
                 return;
             }
         }
-        for e in turn.steers.iter_mut().filter(|e| !e.echoed && !e.resolved) {
-            let joined = normalize_echo(&format!("{} {text}", e.echo));
-            let start = joined.len().saturating_sub(ECHO_BUFFER_LIMIT);
-            let start = (start..=joined.len())
-                .find(|i| joined.is_char_boundary(*i))
-                .unwrap_or(0);
-            e.echo = joined[start..].to_owned();
+        let mut keys = Vec::new();
+        let mut pending: Vec<(&str, &mut String)> = Vec::new();
+        for SteerEntry {
+            key,
+            text: steer_text,
+            echo,
+            ..
+        } in turn.steers.iter_mut().filter(|e| !e.echoed && !e.resolved)
+        {
+            keys.push(*key);
+            pending.push((steer_text.as_str(), echo));
         }
-        loop {
-            let turn = self.turn.as_mut().unwrap();
-            let best = turn
-                .steers
-                .iter()
-                .filter(|e| {
-                    !e.echoed && !e.resolved && !e.text.is_empty() && e.echo.contains(&e.text)
-                })
-                .max_by_key(|e| e.text.len())
-                .map(|e| (e.key, e.text.clone()));
-            let Some((key, matched)) = best else { return };
-            for e in turn.steers.iter_mut().filter(|e| e.key != key && !e.echoed) {
-                e.echo = normalize_echo(&e.echo.replacen(&matched, " ", 1));
-            }
-            if let Some(e) = turn.steers.iter_mut().find(|e| e.key == key) {
+        let settled: Vec<u64> = settle_steer_echoes(&mut pending, text)
+            .into_iter()
+            .map(|i| keys[i])
+            .collect();
+        for key in settled {
+            if let Some(e) = self
+                .turn
+                .as_mut()
+                .and_then(|t| t.steers.iter_mut().find(|e| e.key == key))
+            {
                 e.echoed = true;
             }
             self.steer_accept(key);
         }
     }
 
-    async fn handle_steer(&mut self, id: String) -> Value {
-        let fail = |e: &str| json!({"steered":false,"error":e});
+    fn decision_pending(&self) -> bool {
+        self.s.questions_arriving()
+            || self
+                .permissions
+                .as_ref()
+                .is_some_and(|p| p.has_pending_requests())
+    }
+
+    /// TS `handleSteer` up to the hub's answer: the checks and the
+    /// reservation happen at once. `stops` is the Stop count when the request
+    /// arrived.
+    fn handle_steer(&mut self, id: String, stops: u64, reply: oneshot::Sender<Value>) {
+        let (reservation, turn, backend, acp) = match self.reserve_steer(&id) {
+            Ok(reserved) => reserved,
+            Err(error) => {
+                let _ = reply.send(steer_error(error));
+                return;
+            }
+        };
+        let prep = SteerPrep {
+            id,
+            reservation,
+            reply,
+            stops,
+            turn,
+            backend,
+            acp,
+        };
+        let (s, tx) = (self.s.clone(), self.ev_tx.clone());
+        tokio::spawn(async move {
+            let ids = std::slice::from_ref(&prep.id);
+            let acked = s.client.steer_state(ids, "dispatching").await;
+            let _ = tx.send(Event::PrepAcked(prep, acked));
+        });
+    }
+
+    fn reserve_steer(
+        &self,
+        id: &str,
+    ) -> Result<(Reservation<Value>, u64, Backend, String), &'static str> {
         if id.is_empty() {
-            return fail("Missing localId");
+            return Err("Missing localId");
         }
         let (Some(backend), Some(acp)) = (self.backend.clone(), self.acp_id.clone()) else {
-            return fail("No active steerable turn");
+            return Err(NO_STEERABLE_TURN);
         };
         let Some(turn) = self.turn.as_ref().filter(|t| !t.aborted && !self.exiting) else {
-            return fail("No active steerable turn");
+            return Err(NO_STEERABLE_TURN);
         };
-        let busy = "Antigravity is waiting for your approval or answer; respond to it, then steer";
-        if self
-            .permissions
-            .as_ref()
-            .is_some_and(|p| p.has_pending_requests())
-        {
-            return fail(busy);
+        if self.decision_pending() {
+            return Err(DECISION_PENDING);
         }
-        let hash = turn.mode_hash.clone();
-        let r = {
-            let mut q = self.s.queue.lock().unwrap();
-            let Some(r) = q.take_by_local_id(&id) else {
-                return fail("Message not in queue");
-            };
-            if r.item().isolated {
-                q.restore(&r);
-                return fail("Control commands cannot be steered");
-            }
-            if r.item().hash != hash {
-                q.restore(&r);
-                return fail("Queued message mode differs from the active turn");
-            }
-            if !q.begin_dispatch(&r) {
-                return fail("Steer cancelled");
-            }
-            r
+        let mut q = self.s.queue.lock().unwrap();
+        let Some(r) = q.take_by_local_id(id) else {
+            return Err("Message not in queue");
         };
-        let ids = [id.clone()];
-        if !self.s.client.steer_state(&ids, "dispatching").await {
-            if self.s.queue.lock().unwrap().mark_indeterminate(&r) {
-                self.s.client.steer_indeterminate(&ids);
-            }
-            return fail("Steer state is indeterminate");
+        if r.item().isolated {
+            q.restore(&r);
+            return Err("Control commands cannot be steered");
         }
-        if !self.s.queue.lock().unwrap().is_dispatching(&r) {
-            self.s.client.steer_indeterminate(&ids);
-            return fail("Steer cancelled");
+        if steer_config_key(&r.item().mode) != turn.steer_config {
+            q.restore(&r);
+            return Err("Queued message mode differs from the active turn");
         }
-        let still = self.turn.as_ref().is_some_and(|t| !t.aborted)
-            && self.backend.as_ref().is_some_and(|b| b.same(&backend));
-        if !still {
-            restore_reservation(&self.s, &r, &id).await;
-            return fail("Active turn changed");
+        if !q.begin_dispatch(&r) {
+            return Err("Steer cancelled");
         }
-        if self
-            .permissions
+        Ok((r, turn.serial, backend, acp))
+    }
+
+    /// Why a prepared steer can no longer go into its turn: TS re-checks
+    /// `this.turn !== turn || this.backend !== backend || turn.aborted`, then
+    /// open requests, after each wait. A Stop counts from its arrival, before
+    /// the launcher takes it.
+    fn steer_blocked(&self, prep: &SteerPrep) -> Option<&'static str> {
+        let same_turn = self
+            .turn
             .as_ref()
-            .is_some_and(|p| p.has_pending_requests())
-        {
-            restore_reservation(&self.s, &r, &id).await;
-            return fail(busy);
+            .is_some_and(|t| t.serial == prep.turn && !t.aborted);
+        let same_agy = self.backend.as_ref().is_some_and(|b| b.same(&prep.backend));
+        if !same_turn || !same_agy || self.s.stops() != prep.stops {
+            return Some(TURN_CHANGED);
         }
-        let text = r.item().message.clone();
-        let steer = match backend.begin_soft_steer(&acp, vec![json!({"type":"text","text":text})]) {
+        self.decision_pending().then_some(DECISION_PENDING)
+    }
+
+    /// Puts a reserved steer back in the queue, then answers (TS
+    /// `restoreQueued`), without holding the launcher.
+    fn restore_steer(&self, prep: SteerPrep, error: &'static str) {
+        let s = self.s.clone();
+        tokio::spawn(async move {
+            restore_reservation(&s, &prep.reservation, &prep.id).await;
+            prep.answer(error);
+        });
+    }
+
+    /// TS `handleSteer` once the hub answered: the turn is re-checked before
+    /// the images are read.
+    async fn steer_acked(&mut self, prep: SteerPrep, acked: bool) {
+        let ids = std::slice::from_ref(&prep.id);
+        if !acked {
+            if self
+                .s
+                .queue
+                .lock()
+                .unwrap()
+                .mark_indeterminate(&prep.reservation)
+            {
+                self.s.client.steer_indeterminate(ids);
+            }
+            return prep.answer("Steer state is indeterminate");
+        }
+        if !self
+            .s
+            .queue
+            .lock()
+            .unwrap()
+            .is_dispatching(&prep.reservation)
+        {
+            self.s.client.steer_indeterminate(ids);
+            return prep.answer("Steer cancelled");
+        }
+        if let Some(error) = self.steer_blocked(&prep) {
+            return self.restore_steer(prep, error);
+        }
+        let item = prep.reservation.item();
+        let mut build =
+            Box::pin(self.build_prompt(&prep.backend, item.message.clone(), &item.mode));
+        // A steer without images goes out at once, as in TS.
+        if let Some(content) = build.as_mut().now_or_never() {
+            return self.steer_built(prep, content).await;
+        }
+        let tx = self.ev_tx.clone();
+        tokio::spawn(async move {
+            let content = build.await;
+            let _ = tx.send(Event::PrepBuilt(prep, content));
+        });
+    }
+
+    /// TS `handleSteer` once the images are read: the turn is re-checked,
+    /// then the steer goes to agy.
+    async fn steer_built(&mut self, prep: SteerPrep, content: Vec<Value>) {
+        if let Some(error) = self.steer_blocked(&prep) {
+            return self.restore_steer(prep, error);
+        }
+        let echo_text = normalize_echo(&prompt_text_for_echo(&content));
+        let steer = match prep.backend.begin_soft_steer(&prep.acp, content) {
             Ok(s) => s,
             Err(e) if e.indeterminate => {
-                if self.s.queue.lock().unwrap().mark_indeterminate(&r) {
-                    self.s.client.steer_indeterminate(&ids);
+                if self
+                    .s
+                    .queue
+                    .lock()
+                    .unwrap()
+                    .mark_indeterminate(&prep.reservation)
+                {
+                    self.s
+                        .client
+                        .steer_indeterminate(std::slice::from_ref(&prep.id));
                 }
-                return fail("Steer outcome is being reconciled");
+                return prep.answer("Steer outcome is being reconciled");
             }
-            Err(_) => {
-                restore_reservation(&self.s, &r, &id).await;
-                return fail("Failed to steer into the active turn");
-            }
+            Err(_) => return self.restore_steer(prep, "Failed to steer into the active turn"),
         };
+        let SteerPrep {
+            id,
+            reservation,
+            reply,
+            ..
+        } = prep;
         self.steer_key += 1;
         let key = self.steer_key;
         let turn = self.turn.as_mut().unwrap();
         turn.steers_taken += 1;
         turn.steers.push(SteerEntry {
             key,
-            id: id.clone(),
-            reservation: r,
-            text: normalize_echo(&text),
+            id,
+            reservation,
+            text: echo_text,
             echo: String::new(),
             echoed: false,
             resolved: false,
@@ -2478,21 +2833,24 @@ impl Launcher {
                 .unwrap_or_else(|_| Err(AcpError::closed("ACP transport closed")));
             let _ = tx.send(Event::SteerCompleted(key, r));
         });
-        match dispatched {
+        let v = match dispatched {
             Ok(()) => json!({"steered":true}),
             Err(e) if e.indeterminate => {
                 self.steer_indeterminate(key);
-                fail("Steer outcome is being reconciled")
+                steer_error("Steer outcome is being reconciled")
             }
             Err(_) => {
                 self.steer_restore(key).await;
-                fail("Failed to steer into the active turn")
+                steer_error("Failed to steer into the active turn")
             }
-        }
+        };
+        let _ = reply.send(v);
     }
 
     async fn event(&mut self, e: Event) {
         match e {
+            Event::PrepAcked(prep, acked) => self.steer_acked(prep, acked).await,
+            Event::PrepBuilt(prep, content) => self.steer_built(prep, content).await,
             Event::SteerAnswered(key) => {
                 let in_turn = match self.find_steer(key) {
                     Some((e, in_turn)) => {
@@ -2577,6 +2935,8 @@ fn record_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use hapi_wrapper_core::queue::Placement;
 
     #[test]
     fn round_summary_shape() {
@@ -2595,6 +2955,203 @@ mod tests {
             agy_round_summary(&Usage::default(), None, None, Some(5.0), None),
             json!({"type":"round-summary","summary":{"provider":"agy","agy_usage":{"input_tokens":0,"output_tokens":0}}})
         );
+    }
+
+    #[test]
+    fn image_batching_and_steer_keys() {
+        let settings = json!({"permissionMode":"request-review","model":"m","effort":null});
+        let attachment = |path: &str, mime: &str| {
+            let name = path.rsplit('/').next().unwrap();
+            json!({"id":name,"filename":name,"size":1,"path":path,"mimeType":mime})
+        };
+        let png = attachment("/u/a.png", "image/png");
+        let jpg = attachment("/u/b.jpg", "image/jpg");
+        let pdf = attachment("/u/c.pdf", "application/pdf");
+        let text = queued_mode(settings.clone(), &Value::Null);
+        let docs = queued_mode(settings.clone(), &json!([pdf]));
+        let a = queued_mode(settings.clone(), &json!([pdf, png]));
+        let ab = queued_mode(settings.clone(), &json!([png, jpg]));
+        let ba = queued_mode(settings.clone(), &json!([jpg, png]));
+        assert_eq!(text, settings);
+        assert_eq!(docs, settings);
+        assert_eq!(
+            a["imageAttachments"],
+            json!([{"path":"/u/a.png","mimeType":"image/png","filename":"a.png"}])
+        );
+        assert_eq!(
+            ab["imageAttachments"],
+            json!([
+                {"path":"/u/a.png","mimeType":"image/png","filename":"a.png"},
+                {"path":"/u/b.jpg","mimeType":"image/jpg","filename":"b.jpg"}
+            ])
+        );
+
+        // The batch key adds the ordered images; without images it is unchanged.
+        assert_eq!(
+            mode_key(&text),
+            r#"{"permissionMode":"request-review","model":"m","effort":null}"#
+        );
+        assert_eq!(mode_key(&docs), mode_key(&text));
+        let mut empty = settings.clone();
+        empty["imageAttachments"] = json!([]);
+        assert_eq!(mode_key(&empty), mode_key(&text));
+        for (x, y) in [(&a, &text), (&ab, &a), (&ab, &ba)] {
+            assert_ne!(mode_key(x), mode_key(y));
+        }
+        let mut renamed = a.clone();
+        renamed["imageAttachments"][0]["filename"] = json!("other.png");
+        assert_ne!(mode_key(&renamed), mode_key(&a));
+
+        // The steer key is the settings alone: an image steer fits a text
+        // turn and a text steer an image turn, other settings never do.
+        for mode in [&docs, &a, &ab, &ba, &empty] {
+            assert_eq!(steer_config_key(mode), steer_config_key(&text));
+        }
+        for (key, value) in [
+            ("permissionMode", json!("plan")),
+            ("model", json!("other")),
+            ("effort", json!("high")),
+        ] {
+            let mut changed = a.clone();
+            changed[key] = value;
+            assert_ne!(steer_config_key(&changed), steer_config_key(&text), "{key}");
+        }
+
+        // Batches only join equal keys, in queue order.
+        let mut q = MessageQueue2::new(mode_key);
+        for (id, mode) in [
+            ("t1", &text),
+            ("t2", &docs),
+            ("a1", &a),
+            ("a2", &a),
+            ("ab", &ab),
+            ("ba", &ba),
+            ("t3", &text),
+        ] {
+            q.enqueue(
+                Placement::Push,
+                id.into(),
+                mode.clone(),
+                Some(id.into()),
+                None,
+            )
+            .unwrap();
+        }
+        let mut batches = Vec::new();
+        while let Some(batch) = q.collect(false).unwrap() {
+            assert_eq!(batch.mode, batch.items[0].mode);
+            batches.push(batch.message);
+        }
+        assert_eq!(batches, ["t1\nt2", "a1\na2", "ab", "ba", "t3"]);
+    }
+
+    #[test]
+    fn steer_echoes_settle_like_typescript() {
+        let token = |data: &str| image_echo_token("image/png", data);
+        let image = |data: &str| json!({"type":"image","data":data,"mimeType":"image/png"});
+        let text = |t: &str| json!({"type":"text","text":t});
+        assert_eq!(
+            prompt_text_for_echo(&[text(" \n"), image("AAAA")]),
+            token("AAAA")
+        );
+        assert_eq!(
+            prompt_text_for_echo(&[text("look"), image("AAAA"), image("BBBB")]),
+            format!("look {} {}", token("AAAA"), token("BBBB"))
+        );
+
+        /// The launcher's pending steers: settled ones leave, as TS drops
+        /// them from `unechoedSteers`.
+        struct Steers {
+            texts: Vec<String>,
+            echoes: Vec<String>,
+            open: Vec<usize>,
+        }
+        impl Steers {
+            fn new(prompts: &[Vec<Value>]) -> Self {
+                let texts: Vec<String> = prompts
+                    .iter()
+                    .map(|p| normalize_echo(&prompt_text_for_echo(p)))
+                    .collect();
+                Self {
+                    echoes: vec![String::new(); texts.len()],
+                    open: (0..texts.len()).collect(),
+                    texts,
+                }
+            }
+            fn echo(&mut self, chunk: &str) -> Vec<usize> {
+                let open = self.open.clone();
+                let mut pending: Vec<(&str, &mut String)> = self
+                    .texts
+                    .iter()
+                    .zip(self.echoes.iter_mut())
+                    .enumerate()
+                    .filter(|(i, _)| open.contains(i))
+                    .map(|(_, (t, e))| (t.as_str(), e))
+                    .collect();
+                let settled: Vec<usize> = settle_steer_echoes(&mut pending, chunk)
+                    .into_iter()
+                    .map(|k| open[k])
+                    .collect();
+                self.open.retain(|i| !settled.contains(i));
+                settled
+            }
+        }
+
+        // TS: "distinguishes two identically captioned image steers that
+        // differ only in the middle of the payload and does not prematurely
+        // consume a text-only steer with the same caption".
+        let payload = |middle: &str| {
+            let mut bytes = vec![0x41; 96];
+            bytes.extend_from_slice(middle.as_bytes());
+            bytes.extend([0x5a; 96]);
+            STANDARD.encode(bytes)
+        };
+        let one = payload("MIDDLE_PAYLOAD_ONE_1111");
+        let two = payload("MIDDLE_PAYLOAD_TWO_2222");
+        let caption = format!("{} same caption", "x".repeat(64 * 1024 - 12));
+        let mut steers = Steers::new(&[
+            vec![text("caption")],
+            vec![text(&caption), image(&one)],
+            vec![text(&caption), image(&two)],
+        ]);
+        assert_eq!(steers.echo(&caption), Vec::<usize>::new());
+        assert_eq!(steers.echo(&token(&two)), [2]);
+        assert_eq!(steers.open, [0, 1]);
+
+        // TS: "does not misattribute a coalesced image caption suffix to a
+        // shorter text steer".
+        let chart = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let mut steers = Steers::new(&[
+            vec![text("ok")],
+            vec![text("show chart")],
+            vec![text("please show chart"), image(chart)],
+        ]);
+        assert_eq!(steers.echo("ok\nplease show chart"), [0]);
+        assert_eq!(steers.echo(&token(chart)), [2]);
+        assert_eq!(steers.open, [1]);
+
+        // An image-only steer settles on its token alone.
+        let mut steers = Steers::new(&[vec![image("AAAA")]]);
+        assert_eq!(steers.echo(&token("AAAA")), [0]);
+
+        // Equal lengths settle in steer order (TS stable sort).
+        let mut steers = Steers::new(&[vec![text("xyz")], vec![text("abc")]]);
+        assert_eq!(steers.echo("abc xyz"), [0, 1]);
+
+        // A text longer than the echo buffer still settles, split or whole.
+        let long = "y".repeat(ECHO_BUFFER_LIMIT + 10);
+        let mut steers = Steers::new(&[vec![text(&long)]]);
+        assert_eq!(steers.echo(&long), [0]);
+        let spaced = format!("{} {}", "y".repeat(ECHO_BUFFER_LIMIT), "z".repeat(10));
+        let mut steers = Steers::new(&[vec![text(&spaced)]]);
+        assert_eq!(
+            steers.echo(&"y".repeat(ECHO_BUFFER_LIMIT)),
+            Vec::<usize>::new()
+        );
+        assert_eq!(steers.echo(&"z".repeat(10)), [0]);
+        assert_eq!(utf16_tail("a\u{1F600}b", 3), "\u{1F600}b");
+        assert_eq!(utf16_tail("a\u{1F600}b", 2), "b");
+        assert_eq!(utf16_tail("ab", 5), "ab");
     }
 
     #[test]
@@ -2617,5 +3174,740 @@ mod tests {
             mode_key(&json!({"effort":null,"permissionMode":"plan","model":"m"})),
             r#"{"permissionMode":"plan","model":"m","effort":null}"#
         );
+    }
+
+    /// The launcher on the fake hub and the parity fake agy; queued images
+    /// are read through a gate the test opens, so each check runs while an
+    /// image is being read.
+    #[cfg(target_os = "linux")]
+    mod while_images_are_read {
+        use super::*;
+        use crate::flavors::agy::{prompt_content::UploadAccess, run::session_rpcs};
+        use hapi_wrapper_core::{
+            acp::{backend::BackendOptions, message_handler::TextChunkMode},
+            config::Config,
+            rest::Rest,
+        };
+        use std::{
+            fs::{self, File, Metadata},
+            path::Path,
+            sync::mpsc as sync_mpsc,
+        };
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+            process::{Child, ChildStdout, Command as Process},
+            time::timeout,
+        };
+
+        const LIMIT: Duration = Duration::from_secs(10);
+        const CAPTION: &str = "What does this chart show?";
+
+        /// Upload access that holds each read until the test releases it.
+        struct Gate {
+            entered: mpsc::UnboundedSender<()>,
+            release: Mutex<sync_mpsc::Receiver<()>>,
+        }
+        impl UploadAccess for Gate {
+            fn within(&self, _: &Path) -> bool {
+                true
+            }
+            fn authorized(&self, _: &Path, _: &File, _: &Metadata) -> bool {
+                let _ = self.entered.send(());
+                self.release.lock().unwrap().recv_timeout(LIMIT).is_ok()
+            }
+        }
+
+        struct Fixture {
+            dir: tempfile::TempDir,
+            hub: Child,
+            hub_out: Lines<BufReader<ChildStdout>>,
+            client: Arc<SessionClient>,
+            s: Arc<Session>,
+            backend: Backend,
+            image: String,
+            entered: mpsc::UnboundedReceiver<()>,
+            release: sync_mpsc::Sender<()>,
+        }
+
+        impl Fixture {
+            async fn start(script: &[Value]) -> (Self, Launcher) {
+                let dir = tempfile::tempdir().unwrap();
+                let lines: Vec<String> = std::iter::once(json!({"config":{"imagePrompts":true}}))
+                    .chain(script.iter().cloned())
+                    .map(|step| step.to_string())
+                    .collect();
+                let agent = dir.path().join("agent.jsonl");
+                fs::write(&agent, lines.join("\n")).unwrap();
+                let image = dir.path().join("chart.png");
+                fs::write(&image, b"\x89PNG").unwrap();
+                let mut hub = Process::new("bun")
+                    .arg(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../hapi-wrapper-core/tests/session_hub.cjs"
+                    ))
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap();
+                let mut hub_out = BufReader::new(hub.stdout.take().unwrap()).lines();
+                let port = hub_out.next_line().await.unwrap().unwrap();
+                let config = Config {
+                    home: dir.path().into(),
+                    api_url: format!("http://127.0.0.1:{port}"),
+                    cli_api_token: "token".into(),
+                    extra_headers: vec![("x-fixture".into(), "extra".into())],
+                    machine_id: None,
+                };
+                let (client, _events) = SessionClient::start(
+                    &config,
+                    Rest::new(&config).await.unwrap(),
+                    &json!({"id":"s","metadata":{"host":"test","path":"/tmp"},"agentState":{},
+                        "metadataVersion":1,"agentStateVersion":1}),
+                )
+                .unwrap();
+                let cwd = dir.path().to_string_lossy().into_owned();
+                let (s, cmd) = Session::new(client.clone(), settings(), cwd);
+                session_rpcs(&s);
+                let out = dir.path().to_string_lossy().into_owned();
+                let backend = Backend::new(BackendOptions {
+                    command: "bun".into(),
+                    args: vec![
+                        concat!(
+                            env!("CARGO_MANIFEST_DIR"),
+                            "/../../cli/src/parity/fakes/agy.ts"
+                        )
+                        .into(),
+                        "acp".into(),
+                    ],
+                    env: Some(HashMap::from([
+                        ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+                        ("HOME".into(), out.clone()),
+                        ("PARITY_OUT".into(), out),
+                        (
+                            "PARITY_AGENT_SCRIPT".into(),
+                            agent.to_string_lossy().into_owned(),
+                        ),
+                    ])),
+                    cwd: None,
+                    flavor: Some("agy".into()),
+                    text_chunk_mode: TextChunkMode::Delta,
+                    elicitation_form: true,
+                    client_version: "test".into(),
+                });
+                backend.initialize().await.unwrap();
+                let mut launcher = Launcher::new(
+                    s.clone(),
+                    cmd,
+                    backend.clone(),
+                    Box::new(|| unreachable!("the fixture keeps its agy")),
+                    dir.path().join("brain"),
+                );
+                let (entered_tx, entered) = mpsc::unbounded_channel();
+                let (release, released) = sync_mpsc::channel();
+                launcher.uploads = Arc::new(Gate {
+                    entered: entered_tx,
+                    release: Mutex::new(released),
+                });
+                launcher.start_backend(None).await.unwrap();
+                assert!(client.metadata.drain().await, "hub connected");
+                let image = image.to_string_lossy().into_owned();
+                let fixture = Self {
+                    dir,
+                    hub,
+                    hub_out,
+                    client,
+                    s,
+                    backend,
+                    image,
+                    entered,
+                    release,
+                };
+                (fixture, launcher)
+            }
+
+            fn message(&self) -> String {
+                format!("@{}\n\n{CAPTION}", self.image)
+            }
+
+            fn image_mode(&self) -> Value {
+                let attachments = json!([{"id":"chart","filename":"chart.png",
+                    "mimeType":"image/png","size":4,"path":self.image}]);
+                queued_mode(self.s.runtime(), &attachments)
+            }
+
+            /// A main prompt sent outside the launcher, for tests that drive
+            /// the launcher step by step; in flight once this returns.
+            async fn main_prompt(&self, launcher: &mut Launcher) -> tokio::task::JoinHandle<()> {
+                let (sent, dispatched) = oneshot::channel();
+                let (sink, updates) = mpsc::unbounded_channel();
+                let (backend, acp) = (self.backend.clone(), launcher.acp_id.clone().unwrap());
+                let main = tokio::spawn(async move {
+                    let prompt = vec![json!({"type":"text","text":"hello"})];
+                    backend
+                        .prompt(&acp, prompt, sink, Some(sent), None, None)
+                        .await;
+                    drop(updates);
+                });
+                dispatched.await.unwrap();
+                launcher.begin_turn("hello", &self.s.runtime(), vec!["local-1".into()], false);
+                main
+            }
+
+            /// Queues an image message and asks to steer it into the turn; the
+            /// request reaches the launcher's commands at once.
+            fn steer(&self, id: &str) -> impl Future<Output = Option<String>> {
+                self.s
+                    .queue
+                    .lock()
+                    .unwrap()
+                    .enqueue(
+                        Placement::Push,
+                        self.message(),
+                        self.image_mode(),
+                        Some(id.into()),
+                        None,
+                    )
+                    .unwrap();
+                self.client.rpc.start_request(&json!({
+                    "method":"s:steer-queued-message","params":json!({"localId":id}).to_string()
+                }))
+            }
+
+            fn stop(&self) -> impl Future<Output = Option<String>> {
+                self.client
+                    .rpc
+                    .start_request(&json!({"method":"s:abort","params":"{}"}))
+            }
+
+            fn mark(&self, name: &str) {
+                fs::write(self.dir.path().join(name), "").unwrap();
+            }
+
+            async fn hub(&mut self, op: &str, value: Value) -> Value {
+                let line = json!({"op":op,"value":value}).to_string() + "\n";
+                let input = self.hub.stdin.as_mut().unwrap();
+                input.write_all(line.as_bytes()).await.unwrap();
+                serde_json::from_str(&self.hub_out.next_line().await.unwrap().unwrap()).unwrap()
+            }
+
+            /// `messages-steer-state` as the hub received them.
+            async fn steer_states(&mut self) -> Vec<Value> {
+                let snapshot = self.hub("snapshot", Value::Null).await;
+                snapshot["emitted"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e["event"] == "messages-steer-state")
+                    .map(|e| json!([e["payload"]["localIds"], e["payload"]["state"]]))
+                    .collect()
+            }
+
+            async fn until_steer_state(&mut self, state: Value) {
+                timeout(LIMIT, async {
+                    while !self.steer_states().await.contains(&state) {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+
+            /// The id of the request card the hub shows.
+            async fn card(&mut self) -> String {
+                timeout(LIMIT, async {
+                    loop {
+                        let snapshot = self.hub("snapshot", Value::Null).await;
+                        let requests = &snapshot["row"]["agentState"]["requests"];
+                        if let Some(id) = requests.as_object().and_then(|r| r.keys().next()) {
+                            return id.clone();
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap()
+            }
+
+            /// The frames agy read, once it read every earlier one.
+            async fn agent_frames(&self) -> Vec<Value> {
+                // agy answers in order, so it has read every earlier frame.
+                self.backend.new_session(&self.s.cwd).await.unwrap();
+                let log = fs::read_to_string(self.dir.path().join("agent-1.log.json")).unwrap();
+                let log: Value = serde_json::from_str(&log).unwrap();
+                log["stdin"].as_array().unwrap().clone()
+            }
+
+            /// The `session/prompt` requests agy read.
+            async fn prompts(&self) -> Vec<Value> {
+                self.agent_frames()
+                    .await
+                    .into_iter()
+                    .filter(|f| f["method"] == "session/prompt")
+                    .map(|f| f["params"]["prompt"].clone())
+                    .collect()
+            }
+
+            fn pending(&self) -> Vec<String> {
+                self.s.queue.lock().unwrap().pending_local_ids()
+            }
+        }
+
+        fn settings() -> Value {
+            json!({"permissionMode":"request-review","model":null,"effort":null})
+        }
+
+        async fn until(check: impl Fn() -> bool) {
+            timeout(LIMIT, async {
+                while !check() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+
+        async fn answer(reply: impl Future<Output = Option<String>>) -> Value {
+            serde_json::from_str(&timeout(LIMIT, reply).await.unwrap().unwrap()).unwrap()
+        }
+
+        /// Hands the launcher its next command, as its loop would.
+        async fn take_command(launcher: &mut Launcher) {
+            let c = launcher.cmd.try_recv().unwrap();
+            launcher.turn_command(c).await;
+        }
+
+        /// Hands the launcher its next event, as its loop would.
+        async fn take_event(launcher: &mut Launcher) {
+            let e = timeout(LIMIT, launcher.ev_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            launcher.event(e).await;
+        }
+
+        fn hello() -> Value {
+            json!([{"type":"text","text":"hello"}])
+        }
+
+        fn chart() -> Value {
+            json!([{"type":"text","text":CAPTION},
+                {"type":"image","data":"iVBORw==","mimeType":"image/png"}])
+        }
+
+        fn states(id: &str) -> [Value; 2] {
+            [json!([[id], "dispatching"]), json!([[id], "queued"])]
+        }
+
+        fn changed() -> Value {
+            steer_error(TURN_CHANGED)
+        }
+
+        #[tokio::test]
+        async fn stop_while_first_prompt_images_are_read_restores_the_prompt() {
+            let (mut f, mut launcher) = Fixture::start(&[]).await;
+            let (message, mode) = (f.message(), f.image_mode());
+            let turn =
+                launcher.run_turn(message.clone(), mode, vec!["local-1".into()], false, None);
+            let script = async {
+                f.entered.recv().await.unwrap();
+                // The Stop is served while the image is read.
+                assert_eq!(timeout(LIMIT, f.stop()).await.unwrap(), None);
+                f.release.send(()).unwrap();
+            };
+            timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            assert_eq!(f.prompts().await, Vec::<Value>::new());
+            assert!(f.client.agent_state.drain().await);
+            let snapshot = f.hub("snapshot", Value::Null).await;
+            let restored: Vec<&Value> = snapshot["emitted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["event"] == "message")
+                .map(|e| &e["payload"]["message"]["content"]["data"])
+                .filter(|data| data["type"] == "abort-restore")
+                .collect();
+            assert_eq!(restored, [&json!({"type":"abort-restore","text":message})]);
+        }
+
+        #[tokio::test]
+        async fn turn_ending_while_steer_images_are_read_requeues_the_steer() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"awaitMarker":"end"}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"main"}),
+                json!({"await":"session/prompt","as":"next"}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"next"}),
+            ])
+            .await;
+            let mut steer = None;
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                steer = Some(f.steer("local-2"));
+                f.entered.recv().await.unwrap();
+                // agy ends the turn while the image is still being read.
+                f.mark("end");
+            };
+            let turn = launcher.run_turn("hello".into(), settings(), vec![], false, None);
+            timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            let steer = steer.unwrap();
+            assert!(launcher.turn.is_none());
+            f.release.send(()).unwrap();
+            let work = timeout(LIMIT, launcher.next_work()).await.unwrap().unwrap();
+            assert_eq!(answer(steer).await, changed());
+            assert_eq!(f.steer_states().await, states("local-2"));
+            assert_eq!(f.prompts().await, [hello()]);
+            // The steer comes back as the next turn.
+            let Work::Batch(batch) = work else {
+                panic!("the steer is not queued");
+            };
+            let ids: Vec<String> = batch
+                .items
+                .iter()
+                .filter_map(|i| i.local_id.clone())
+                .collect();
+            assert_eq!(ids, ["local-2"]);
+            f.release.send(()).unwrap();
+            let next = launcher.run_turn(batch.message, batch.mode, ids, false, None);
+            timeout(LIMIT, next).await.unwrap();
+            assert_eq!(f.prompts().await, [hello(), chart()]);
+        }
+
+        #[tokio::test]
+        async fn steer_read_for_an_ended_turn_stays_out_of_the_next() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"awaitMarker":"end"}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"main"}),
+                json!({"await":"session/prompt","as":"next"}),
+                json!({"awaitMarker":"next-end"}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"next"}),
+            ])
+            .await;
+            let turn = launcher.run_turn("hello".into(), settings(), vec![], false, None);
+            let mut steer = None;
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                steer = Some(f.steer("local-2"));
+                f.entered.recv().await.unwrap();
+                f.mark("end");
+            };
+            timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            let steer = steer.unwrap();
+            // The next turn starts while the image is still being read.
+            let turn = launcher.run_turn("next".into(), settings(), vec![], false, None);
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                f.release.send(()).unwrap();
+                let reply = answer(steer).await;
+                f.mark("next-end");
+                reply
+            };
+            let ((), reply) = timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            assert_eq!(reply, changed());
+            assert_eq!(f.pending(), ["local-2"]);
+            assert_eq!(f.steer_states().await, states("local-2"));
+            assert_eq!(
+                f.prompts().await,
+                [hello(), json!([{"type":"text","text":"next"}])]
+            );
+        }
+
+        #[tokio::test]
+        async fn stop_while_steer_images_are_read_keeps_the_row_queued() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"await":"session/cancel"}),
+                json!({"reply":{"stopReason":"cancelled"},"to":"main"}),
+            ])
+            .await;
+            let mut steer = None;
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                steer = Some(f.steer("local-2"));
+                f.entered.recv().await.unwrap();
+                // Acknowledged while the image is read; agy ends the turn on
+                // its cancel.
+                assert_eq!(timeout(LIMIT, f.stop()).await.unwrap(), None);
+            };
+            let turn = launcher.run_turn("hello".into(), settings(), vec![], false, None);
+            timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            let steer = steer.unwrap();
+            assert!(launcher.turn.is_none());
+            f.release.send(()).unwrap();
+            take_event(&mut launcher).await;
+            assert_eq!(answer(steer).await, changed());
+            assert_eq!(f.pending(), ["local-2"]);
+            assert_eq!(f.steer_states().await, states("local-2"));
+            assert_eq!(f.prompts().await, [hello()]);
+        }
+
+        #[tokio::test]
+        async fn question_answered_while_steer_images_are_read_lets_the_steer_in() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"awaitMarker":"ask"}),
+                json!({"request":"elicitation/create","params":{"mode":"form","message":"Pick one",
+                    "requestedSchema":{"type":"object","properties":{"q1":{"type":"string",
+                        "title":"Which chart?","oneOf":[{"const":"a","title":"Bar"}]}}}}}),
+                json!({"await":"session/prompt","as":"steer"}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"main"}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"steer"}),
+            ])
+            .await;
+            let permissions = launcher.permissions.clone().unwrap();
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                let steer = f.steer("local-2");
+                f.entered.recv().await.unwrap();
+                f.mark("ask");
+                // The question shows while the image is read, and is answered.
+                let id = f.card().await;
+                let params = json!({"id":id,"approved":true,"answers":{"0":["Bar"]}});
+                f.hub(
+                    "rpc",
+                    json!({"method":"s:permission","params":params.to_string()}),
+                )
+                .await;
+                assert!(!permissions.has_pending_requests());
+                f.release.send(()).unwrap();
+                answer(steer).await
+            };
+            let turn = launcher.run_turn("hello".into(), settings(), vec![], false, None);
+            let ((), steered) = timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            assert_eq!(steered, json!({"steered":true}));
+            let frames = f.agent_frames().await;
+            let answered: Vec<&Value> = frames
+                .iter()
+                .filter(|f| f["id"] == "agent-1" && f.get("method").is_none())
+                .map(|f| &f["result"])
+                .collect();
+            assert_eq!(answered, [&json!({"action":"accept","content":{"q1":"a"}})]);
+            assert_eq!(f.prompts().await, [hello(), chart()]);
+        }
+
+        #[tokio::test]
+        async fn permission_request_while_steer_images_are_read_keeps_the_row_queued() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"awaitMarker":"ask"}),
+                json!({"request":"session/request_permission","params":{
+                    "toolCall":{"toolCallId":"call-run","title":"make test","kind":"execute",
+                        "rawInput":{"CommandLine":"make test"}},
+                    "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},
+                        {"optionId":"reject","name":"Reject","kind":"reject_once"}]}}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"main"}),
+            ])
+            .await;
+            let permissions = launcher.permissions.clone().unwrap();
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                let steer = f.steer("local-2");
+                f.entered.recv().await.unwrap();
+                f.mark("ask");
+                until(|| permissions.has_pending_requests()).await;
+                f.release.send(()).unwrap();
+                let reply = answer(steer).await;
+                permissions.cancel_all("Test finished");
+                reply
+            };
+            let turn = launcher.run_turn("hello".into(), settings(), vec![], false, None);
+            let ((), reply) = timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            assert_eq!(reply, steer_error(DECISION_PENDING));
+            assert_eq!(f.pending(), ["local-2"]);
+            assert_eq!(f.steer_states().await, states("local-2"));
+            assert_eq!(f.prompts().await, [hello()]);
+        }
+
+        #[tokio::test]
+        async fn question_arriving_as_the_steer_is_sent_keeps_the_row_queued() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"awaitMarker":"ask"}),
+                json!({"request":"elicitation/create","params":{"mode":"form","message":"Pick one",
+                    "requestedSchema":{"type":"object","properties":{"q1":{"type":"string",
+                        "title":"Which chart?","oneOf":[{"const":"a","title":"Bar"}]}}}}}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"main"}),
+            ])
+            .await;
+            let main = f.main_prompt(&mut launcher).await;
+            let steer = f.steer("local-2");
+            take_command(&mut launcher).await;
+            take_event(&mut launcher).await;
+            f.entered.recv().await.unwrap();
+            f.mark("ask");
+            let s = f.s.clone();
+            until(|| s.questions_arriving()).await;
+            f.release.send(()).unwrap();
+            // The read ends before the launcher took the question.
+            take_event(&mut launcher).await;
+            assert_eq!(answer(steer).await, steer_error(DECISION_PENDING));
+            assert_eq!(f.pending(), ["local-2"]);
+            assert_eq!(f.steer_states().await, states("local-2"));
+            take_command(&mut launcher).await;
+            assert!(!s.questions_arriving());
+            assert!(launcher.decision_pending());
+            launcher
+                .permissions
+                .clone()
+                .unwrap()
+                .cancel_all("Test finished");
+            main.await.unwrap();
+            assert_eq!(f.prompts().await, [hello()]);
+        }
+
+        #[tokio::test]
+        async fn steer_requested_before_a_stop_is_restored_after_it() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"await":"session/cancel"}),
+                json!({"reply":{"stopReason":"cancelled"},"to":"main"}),
+            ])
+            .await;
+            let main = f.main_prompt(&mut launcher).await;
+            let first = f.steer("local-2");
+            take_command(&mut launcher).await;
+            take_event(&mut launcher).await;
+            f.entered.recv().await.unwrap();
+            // A second steer arrives behind the held read, then a Stop.
+            let second = f.steer("local-3");
+            let stop = f.stop();
+            take_command(&mut launcher).await;
+            // The hub answers the second steer before the launcher takes the Stop.
+            take_event(&mut launcher).await;
+            assert_eq!(answer(second).await, changed());
+            assert!(f.entered.try_recv().is_err());
+            assert_eq!(f.pending(), ["local-3"]);
+            take_command(&mut launcher).await;
+            assert_eq!(timeout(LIMIT, stop).await.unwrap(), None);
+            f.release.send(()).unwrap();
+            take_event(&mut launcher).await;
+            assert_eq!(answer(first).await, changed());
+            assert_eq!(f.pending(), ["local-2", "local-3"]);
+            main.await.unwrap();
+            assert_eq!(f.prompts().await, [hello()]);
+        }
+
+        #[tokio::test]
+        async fn steer_on_the_turn_after_a_stop_reaches_agy() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"first"}),
+                json!({"await":"session/cancel"}),
+                json!({"reply":{"stopReason":"cancelled"},"to":"first"}),
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"await":"session/prompt","as":"steer"}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"main"}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"steer"}),
+            ])
+            .await;
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                assert_eq!(timeout(LIMIT, f.stop()).await.unwrap(), None);
+            };
+            let turn = launcher.run_turn("hello".into(), settings(), vec![], false, None);
+            timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                let steer = f.steer("local-2");
+                f.entered.recv().await.unwrap();
+                f.release.send(()).unwrap();
+                answer(steer).await
+            };
+            let turn = launcher.run_turn("again".into(), settings(), vec![], false, None);
+            let ((), steered) = timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            assert_eq!(steered, json!({"steered":true}));
+            assert_eq!(
+                f.prompts().await,
+                [hello(), json!([{"type":"text","text":"again"}]), chart()]
+            );
+        }
+
+        #[tokio::test]
+        async fn stop_while_the_hub_holds_the_steer_ack_keeps_the_row_queued() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"await":"session/cancel"}),
+                json!({"awaitMarker":"end"}),
+                json!({"reply":{"stopReason":"cancelled"},"to":"main"}),
+            ])
+            .await;
+            f.hub("holdSteer", Value::Null).await;
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                let steer = f.steer("local-2");
+                f.until_steer_state(json!([["local-2"], "dispatching"]))
+                    .await;
+                assert_eq!(timeout(LIMIT, f.stop()).await.unwrap(), None);
+                f.hub("releaseSteer", Value::Null).await;
+                let reply = answer(steer).await;
+                f.mark("end");
+                reply
+            };
+            let turn = launcher.run_turn("hello".into(), settings(), vec![], false, None);
+            let ((), reply) = timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            assert_eq!(reply, changed());
+            assert_eq!(f.pending(), ["local-2"]);
+            assert_eq!(f.steer_states().await, states("local-2"));
+            assert!(f.entered.try_recv().is_err());
+            assert_eq!(f.prompts().await, [hello()]);
+        }
+
+        #[tokio::test]
+        async fn permission_request_while_the_hub_holds_the_steer_ack_keeps_the_row_queued() {
+            let (mut f, mut launcher) = Fixture::start(&[
+                json!({"await":"session/prompt","as":"main"}),
+                json!({"awaitMarker":"ask"}),
+                json!({"request":"session/request_permission","params":{
+                    "toolCall":{"toolCallId":"call-run","title":"make test","kind":"execute",
+                        "rawInput":{"CommandLine":"make test"}},
+                    "options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},
+                        {"optionId":"reject","name":"Reject","kind":"reject_once"}]}}),
+                json!({"reply":{"stopReason":"end_turn"},"to":"main"}),
+            ])
+            .await;
+            let permissions = launcher.permissions.clone().unwrap();
+            f.hub("holdSteer", Value::Null).await;
+            let script = async {
+                until(|| f.backend.is_prompt_request_in_flight()).await;
+                let steer = f.steer("local-2");
+                f.until_steer_state(json!([["local-2"], "dispatching"]))
+                    .await;
+                f.mark("ask");
+                until(|| permissions.has_pending_requests()).await;
+                f.hub("releaseSteer", Value::Null).await;
+                let reply = answer(steer).await;
+                permissions.cancel_all("Test finished");
+                reply
+            };
+            let turn = launcher.run_turn("hello".into(), settings(), vec![], false, None);
+            let ((), reply) = timeout(LIMIT, async { tokio::join!(turn, script) })
+                .await
+                .unwrap();
+            assert_eq!(reply, steer_error(DECISION_PENDING));
+            assert_eq!(f.pending(), ["local-2"]);
+            assert_eq!(f.steer_states().await, states("local-2"));
+            assert!(f.entered.try_recv().is_err());
+            assert_eq!(f.prompts().await, [hello()]);
+        }
     }
 }

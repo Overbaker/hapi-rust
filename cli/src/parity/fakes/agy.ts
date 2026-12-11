@@ -10,7 +10,8 @@
  *   {"request": method, "params": {...}}   agent request; waits for its answer
  *   {"awaitMarker": name} / {"sleep": ms} / {"exit": code}
  *   {"transcript": step}                   appends a brain transcript step
- * Methods the script never awaits are answered automatically.
+ * Methods the script never awaits are answered automatically. A first line
+ * {"config": {"imagePrompts": true}} makes the default `initialize` advertise image prompts.
  */
 import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
@@ -74,7 +75,7 @@ function automatic(frame: Frame) {
             if (process.env.PARITY_AGY_INITIALIZE_ERROR) return send({ id, error: { code: -32603, message: process.env.PARITY_AGY_INITIALIZE_ERROR } })
             return send({ id, result: header.initialize ?? {
                 protocolVersion: 1,
-                agentCapabilities: { loadSession: false, promptCapabilities: { image: false }, sessionCapabilities: { resume: {}, list: {} } },
+                agentCapabilities: { loadSession: false, promptCapabilities: { image: header.imagePrompts === true }, sessionCapabilities: { resume: {}, list: {} } },
                 authMethods: []
             } })
         case 'session/new':

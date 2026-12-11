@@ -42,6 +42,22 @@ function stableKeys<T>(value: T, ids = new Map<string, string>()): T {
         return ids.get(lower)!
     }), stableKeys(entry, ids)])) as T
 }
+// `$upload:<name>` stands for the path an earlier `capture: <name>` upload answered.
+function withUploads<T>(value: T, uploads: Map<string, string>): T {
+    return JSON.parse(JSON.stringify(value), (_, entry) => {
+        if (typeof entry !== 'string' || !entry.startsWith('$upload:')) return entry
+        const path = uploads.get(entry.slice('$upload:'.length))
+        assert.ok(path, 'No upload captured as ' + entry)
+        return path
+    })
+}
+// Upload paths carry a clock, a random id and each runtime's own directory naming.
+function tokenizeUploads<T>(value: T, uploads: Map<string, string>): T {
+    if (!uploads.size) return value
+    let text = JSON.stringify(value)
+    for (const [name, path] of uploads) text = text.replaceAll(JSON.stringify(path).slice(1, -1), '<upload:' + name + '>')
+    return JSON.parse(text)
+}
 function waitForClose(child: ChildProcess) {
     return new Promise<void>(resolve => child.once('close', () => resolve()))
 }
@@ -51,7 +67,8 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
     const directory = join(agyCorpus, name)
     const scenario: { argv: string[]; env: Record<string,string>; agentScript: string; timeoutMs: number
         hubScript: (ScriptStep & { until?: Fence | Fence[]; release?: { after: Fence; marker: string }[]
-            settledAlive?: Record<string, unknown>; expectAck?: unknown })[] } =
+            settledAlive?: Record<string, unknown>; expectAck?: unknown; capture?: string })[]
+        expectOrder?: Fence[] } =
         JSON.parse(readFileSync(join(directory, 'scenario.json'), 'utf8'))
     const out = mkdtempSync(join(tmpdir(), 'hapi-parity-'))
     const home = join(out, 'hapi')
@@ -158,7 +175,9 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
             { event: 'update-state', contains: '"steeringActive":false', result: 'success' },
             { event: 'session-ready' }
         ]))
-        for (const action of scenario.hubScript) {
+        const uploads = new Map<string, string>()
+        for (const scripted of scenario.hubScript) {
+            const action = withUploads(scripted, uploads)
             if (action.settledAlive) {
                 const expected = Object.entries(action.settledAlive)
                 await wait('settled heartbeat ' + JSON.stringify(action.settledAlive),
@@ -180,25 +199,40 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
                     assert.deepEqual(response[key], value)
                 }
             }
+            if (action.capture) {
+                const row = hub.rows.slice(start).find(r => r.event === 'rpc-ack')
+                assert.ok(row, 'Missing upload acknowledgement')
+                const { path } = JSON.parse(String(row.args[0]))
+                assert.equal(typeof path, 'string', 'Upload acknowledgement without a path')
+                uploads.set(action.capture, path)
+            }
         }
         await wait('clean exit', () => exited)
         assert.equal(child.exitCode, 0, output)
+        // Each `expectOrder` row first appears after the previous one first appeared.
+        let previous = -1
+        for (const fence of scenario.expectOrder ?? []) {
+            const index = hub.rows.findIndex(row => reached([row], fence))
+            assert.ok(index > previous, 'Expected ' + JSON.stringify(fence) + ' after hub row ' + previous)
+            previous = index
+        }
         scrubDurations(hub.rows)
         for (const row of hub.rows) {
             const ready = row.event === 'session-ready' ? row.args[0] as { time?: unknown } | undefined : undefined
             if (typeof ready?.time === 'number') ready.time = '<ts>'
         }
+        const rows = tokenizeUploads(hub.rows, uploads)
         const decoded = JSON.parse(execFileSync(bun, [join(parity, 'decode.ts')], {
-            input: JSON.stringify(hub.rows), encoding: 'utf8', cwd
+            input: JSON.stringify(rows), encoding: 'utf8', cwd
         }))
-        const logs = readLaunches(out)
+        const logs = tokenizeUploads(readLaunches(out), uploads)
         const compiledRuntime = join(home, 'runtime', pkg.version)
         const runtimeDir = binary && (hub.session.metadata as { happyLibDir?: string } | null)?.happyLibDir === compiledRuntime
             ? compiledRuntime : cli
         // The ACP launcher advertises its HAPI MCP bridge in metadata (and clears it on shutdown).
-        const mcpUrl = /"hapiMcpUrl":"http:\/\/127\.0\.0\.1:(\d+)\/"/.exec(JSON.stringify(hub.rows))
+        const mcpUrl = /"hapiMcpUrl":"http:\/\/127\.0\.0\.1:(\d+)\/"/.exec(JSON.stringify(rows))
         const mcpPort = mcpUrl ? Number(mcpUrl[1]) : 0
-        return stableKeys(normalize(hub.rows, { pid, marker, cli, runtimeDir, out, apiUrl, startedAt, mcpPort, endedAt: Date.now(), leaseExpiry: hub.leaseExpiry }, logs, decoded))
+        return stableKeys(normalize(rows, { pid, marker, cli, runtimeDir, out, apiUrl, startedAt, mcpPort, endedAt: Date.now(), leaseExpiry: hub.leaseExpiry }, logs, decoded))
     } finally {
         watcher.close()
         try {

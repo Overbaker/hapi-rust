@@ -4,6 +4,7 @@ pub mod hapi_mcp;
 pub mod launcher;
 pub mod model_selection;
 pub mod models;
+pub mod prompt_content;
 pub mod question;
 pub mod reactive_wakeup;
 pub mod run;

@@ -9,6 +9,7 @@ use super::{
 };
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -205,6 +206,37 @@ pub fn extract_num_turns(response: &Value) -> Option<f64> {
     c.into_iter()
         .find_map(|v| v.as_f64().filter(|f| f.is_finite() && *f > 0.0))
         .map(f64::round)
+}
+
+/// How an echoed image reads in the prompt-echo text (TS
+/// `formatAcpImageEchoToken`): MIME type, base64 length in UTF-16 units and
+/// the SHA-256 of the base64 text.
+pub fn image_echo_token(mime_type: &str, data: &str) -> String {
+    let digest: String = Sha256::digest(data.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!(
+        "[acp-image:{mime_type}:{}:{digest}]",
+        data.encode_utf16().count()
+    )
+}
+
+/// The echo of a `user_message_chunk`: its text, or the token of an image
+/// with a MIME type and data (TS `userMessageChunkText`).
+fn user_message_chunk_text(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "user_message_chunk" {
+        return None;
+    }
+    let content = &update["content"];
+    match content["type"].as_str()? {
+        "text" => content["text"].as_str().map(str::to_owned),
+        "image" => {
+            let nonempty = |k: &str| content[k].as_str().filter(|s| !s.is_empty());
+            Some(image_echo_token(nonempty("mimeType")?, nonempty("data")?))
+        }
+        _ => None,
+    }
 }
 
 fn parse_commands(source: &Value) -> Option<Vec<AvailableCommand>> {
@@ -1164,7 +1196,7 @@ impl Backend {
         }
         let session_id = params["sessionId"].as_str();
         let raw = &params["update"];
-        let (update, echo, sink) = {
+        let (update, sink) = {
             let mut s = self.0.state.lock().unwrap();
             if let (Some(active), Some(id)) = (&s.active_session, session_id) {
                 if active != id {
@@ -1177,12 +1209,9 @@ impl Backend {
             } else {
                 raw.clone()
             };
-            let echo = (update["sessionUpdate"] == "user_message_chunk"
-                && update["content"]["type"] == "text")
-                .then(|| update["content"]["text"].as_str().map(str::to_owned))
-                .flatten();
-            (update, echo, s.sink.clone())
+            (update, s.sink.clone())
         };
+        let echo = user_message_chunk_text(&update);
         if let Some(id) = session_id {
             self.capture_commands(Some(id), &update);
         }
@@ -1523,6 +1552,76 @@ mod tests {
         let o = prompt.await.unwrap();
         assert!(o.result.is_ok());
         assert!(o.sent_at.unwrap() <= o.answered_at.unwrap());
+    }
+
+    #[test]
+    fn image_echo_token_matches_typescript() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let long = "QUJD".repeat(4096);
+        let vectors = [
+            ("image/png", png),
+            ("image/jpeg", "anBn"),
+            ("image/webp", long.as_str()),
+            ("IMAGE/GIF", "R0lGODlh"),
+            // Agents may send anything: lengths count UTF-16 units and the
+            // digest hashes the UTF-8 text, as Node does.
+            ("image/png", "é😀x"),
+            ("image/png", "a\u{0}b\nc"),
+        ];
+        let script = format!(
+            "import {{formatAcpImageEchoToken}} from './src/agent/backends/acp/AcpSdkBackend';\
+             process.stdout.write(JSON.stringify({}.map(([m, d]) => formatAcpImageEchoToken(m, d))))",
+            json!(vectors.map(|(m, d)| [m, d]))
+        );
+        let out = std::process::Command::new("bun")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../cli"))
+            .args(["-e", &script])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let expected: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+        let actual: Vec<String> = vectors
+            .iter()
+            .map(|(m, d)| image_echo_token(m, d))
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            expected[1],
+            "[acp-image:image/jpeg:4:7fb574c59d4bc36b817c23a03bf8f62c4e309e94653c6028bc5b95a4f22c68ff]"
+        );
+
+        let chunk = |content: Value| {
+            user_message_chunk_text(
+                &json!({"sessionUpdate":"user_message_chunk","content":content}),
+            )
+        };
+        assert_eq!(
+            chunk(json!({"type":"image","mimeType":"image/png","data":png})),
+            Some(expected[0].clone())
+        );
+        assert_eq!(chunk(json!({"type":"text","text":""})), Some(String::new()));
+        assert_eq!(chunk(json!({"type":"text","text":"hi"})), Some("hi".into()));
+        for content in [
+            json!({"type":"image","mimeType":"","data":png}),
+            json!({"type":"image","mimeType":"image/png","data":""}),
+            json!({"type":"image","data":png}),
+            json!({"type":"image","mimeType":"image/png","data":1}),
+            json!({"type":"audio","mimeType":"audio/wav","data":"AAAA"}),
+            json!({"type":"text"}),
+            json!(["image"]),
+        ] {
+            assert_eq!(chunk(content.clone()), None, "{content}");
+        }
+        assert_eq!(
+            user_message_chunk_text(
+                &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}})
+            ),
+            None
+        );
     }
 
     #[test]

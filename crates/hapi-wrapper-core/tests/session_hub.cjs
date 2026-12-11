@@ -23,6 +23,8 @@ let failRefresh=0
 let failPages=false
 let autoBridge
 let steerReply=true
+let holdSteer=false
+const heldSteer=[]
 let forceId
 let socket
 let pings = true
@@ -101,7 +103,7 @@ io.of('/cli').on('connection', s => {
     assert.deepEqual(s.handshake.auth,{token:'token',clientType:'session-scoped',sessionId:row.id})
     s.onAny((event, payload) => emitted.push({event,payload:typeof payload==='function'?null:payload}))
     s.on('ping', ack => { if(pings) ack() })
-    s.on('messages-steer-state', (_,ack) => ack({ok:steerReply}))
+    s.on('messages-steer-state', (_,ack) => holdSteer ? heldSteer.push(ack) : ack({ok:steerReply}))
     for (const [event,key] of [['update-metadata','metadata'],['update-state','agentState']]) {
         s.on(event,(payload,ack) => {
             if (ackMode==='hold') return
@@ -138,6 +140,8 @@ createInterface({input:process.stdin}).on('line', async line => {
     if (cmd.op==='autoBridge') autoBridge=cmd.value
     if (cmd.op==='releaseRefresh') {releaseRefresh?.(); releaseRefresh=undefined}
     if (cmd.op==='steerReply') steerReply=cmd.value
+    if (cmd.op==='holdSteer') holdSteer=true
+    if (cmd.op==='releaseSteer') {holdSteer=false; for (const ack of heldSteer.splice(0)) ack({ok:steerReply})}
     if (cmd.op==='forceId') forceId=cmd.value
     if (cmd.op==='rows') rows=cmd.value
     if (cmd.op==='ackMode') ackMode=cmd.value
