@@ -31,7 +31,7 @@ All work lands on `sync/upstream-20261210` (draft PR #59), one commit per phase,
 
 ## 4. G2b — agy skill discovery
 
-- [ ] 4.1 Implement the agy candidate enumerator in `crates/hapi-wrapper-core/src/rpc/handlers/discovery.rs` (four ordered stages, precedence, plugin overrides with BOM, five manifest layouts, project-relative resolution, canonical project boundaries, bounded filter language with literal fallback, per-scope budgets, visit key = manifest+filter+depth) and extend `tests_discovery::supplied_runtime_and_discovery_roots` with the agy tree comparing ordered lists and exact lookup bodies against TS.
+- [x] 4.1 Implement the agy candidate enumerator in `crates/hapi-wrapper-core/src/rpc/handlers/discovery.rs` (four ordered stages, precedence, plugin overrides with BOM, five manifest layouts, project-relative resolution, canonical project boundaries, bounded filter language with literal fallback, per-scope budgets, visit key = manifest+filter+depth) and extend `tests_discovery::supplied_runtime_and_discovery_roots` with the agy tree comparing ordered lists and exact lookup bodies against TS.
   Verify: `cargo test -p hapi-wrapper-core --lib rpc::handlers::discovery::tests_discovery::supplied_runtime_and_discovery_roots -- --exact`
 - [ ] 4.2 Add TS-recorded parity scenario `agy-skill-lookup` with a seeded plugin tree asserting the qualified name and selected body through `skill_lookup`; record twice.
   Verify: `PARITY_RUNTIME=ts bun run test:parity src/parity/agyParity.integration.ts -t "agy-skill-lookup"`

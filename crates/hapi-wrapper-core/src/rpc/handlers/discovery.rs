@@ -1,5 +1,10 @@
 use super::*;
-use std::{collections::BTreeMap, env, fs, io::Read, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    env, fs,
+    io::Read,
+    sync::{Arc, LazyLock},
+};
 fn home() -> PathBuf {
     env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
@@ -43,6 +48,7 @@ fn projects(root: &Path) -> Vec<PathBuf> {
     }
     vec![root]
 }
+
 fn install_time(stamp: &str) -> Option<i64> {
     let (date, clock) = stamp.split_once(['T', 't']).unwrap_or((stamp, "00:00:00"));
     let mut date = date.split('-');
@@ -144,6 +150,7 @@ fn plugins(config_dir: &Path, skills: bool) -> Vec<(String, PathBuf)> {
         })
         .collect()
 }
+
 fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
 }
@@ -457,9 +464,982 @@ fn skill_dirs(root: &Path, system: bool) -> Vec<PathBuf> {
     }
     dirs
 }
-const MAX_SKILL_BYTES: usize = 128 * 1024;
+const AGY_DOT_DIRS: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
+const AGY_PLUGIN_LAYOUTS: [&str; 5] = [
+    "plugin.json",
+    ".antigravity-plugin/plugin.json",
+    ".gemini-plugin/plugin.json",
+    ".claude-plugin/plugin.json",
+    "gemini-extension.json",
+];
 
-fn discover_skills(f: &str, root: &Path, lookup: Option<&str>) -> Vec<Value> {
+fn agy_within(path: &Path, root: &Path) -> bool {
+    let path = normalize(path);
+    let root = normalize(root);
+    #[cfg(windows)]
+    let (path, root) = (
+        PathBuf::from(path.to_string_lossy().to_lowercase()),
+        PathBuf::from(root.to_string_lossy().to_lowercase()),
+    );
+    path.strip_prefix(root)
+        .is_ok_and(|rel| !rel.to_string_lossy().starts_with("..\\"))
+}
+
+fn agy_canonical_within(path: &Path, root: &Path) -> bool {
+    path.canonicalize().is_ok_and(|p| agy_within(&p, root))
+}
+
+fn agy_allowed(path: &Path, boundary: Option<&Path>) -> bool {
+    boundary.is_none_or(|root| agy_canonical_within(path, root))
+}
+
+fn agy_basename(path: &Path) -> &str {
+    path.file_name().and_then(|s| s.to_str()).unwrap_or("")
+}
+
+fn agy_relative(root: &Path, path: &Path) -> String {
+    for common in root.ancestors() {
+        if let Ok(suffix) = path.strip_prefix(common) {
+            let mut rel = PathBuf::new();
+            for _ in root.strip_prefix(common).unwrap().components() {
+                rel.push("..");
+            }
+            if !suffix.as_os_str().is_empty() {
+                rel.push(suffix);
+            }
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+    }
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn agy_strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(js_trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct AgyFilter {
+    include_only: Arc<[String]>,
+    exclude: Arc<[String]>,
+}
+
+impl AgyFilter {
+    fn parse(value: &Value) -> Option<Self> {
+        let include_only = agy_strings(&value["include_only"]);
+        let exclude = agy_strings(&value["exclude"]);
+        (!include_only.is_empty() || !exclude.is_empty()).then(|| Self {
+            include_only: include_only.into(),
+            exclude: exclude.into(),
+        })
+    }
+}
+
+fn agy_utf16_symbols(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.encode_utf16().map(|unit| {
+        let n = u32::from(unit);
+        char::from_u32(if n >= 0xd800 { n + 0x800 } else { n }).unwrap()
+    })
+}
+
+enum AgyCharTest {
+    Literal(char),
+    Range(char, char),
+    Escape(char),
+    Dot,
+    Class { negated: bool, terms: Vec<Self> },
+}
+
+impl AgyCharTest {
+    fn accepts(&self, c: char) -> bool {
+        match *self {
+            Self::Literal(ch) => c == ch,
+            Self::Range(low, high) => (low..=high).contains(&c),
+            Self::Dot => c != '\n' && c != '\r',
+            Self::Class { negated, ref terms } => {
+                terms.iter().any(|term| term.accepts(c)) != negated
+            }
+            Self::Escape(escape) => {
+                let matched = match escape.to_ascii_lowercase() {
+                    'd' => c.is_ascii_digit(),
+                    'w' => c.is_ascii_alphanumeric() || c == '_',
+                    's' => matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c' | '\x0b'),
+                    _ => return c == escape,
+                };
+                matched != escape.is_ascii_uppercase()
+            }
+        }
+    }
+}
+
+enum AgyOp {
+    Split(usize),
+    Jump,
+    Anchor(char),
+    Char(AgyCharTest),
+    Match,
+}
+
+struct AgyState {
+    op: AgyOp,
+    next: usize,
+}
+
+struct AgyFragment {
+    start: usize,
+    exits: Vec<usize>,
+}
+
+#[derive(Default)]
+struct AgyGroup {
+    alternatives: Option<AgyFragment>,
+    sequence: Option<AgyFragment>,
+}
+
+struct AgyPattern<'a> {
+    input: &'a [char],
+    states: Vec<AgyState>,
+}
+
+impl AgyPattern<'_> {
+    fn take(&mut self) -> Option<char> {
+        let (&ch, rest) = self.input.split_first()?;
+        self.input = rest;
+        Some(ch)
+    }
+
+    fn consume(&mut self, ch: char) -> bool {
+        if self.input.first() == Some(&ch) {
+            self.input = &self.input[1..];
+            return true;
+        }
+        false
+    }
+
+    fn emit(&mut self, op: AgyOp) -> Option<AgyFragment> {
+        let start = self.states.len();
+        if start >= 1024 {
+            return None;
+        }
+        self.states.push(AgyState {
+            op,
+            next: usize::MAX,
+        });
+        Some(AgyFragment {
+            start,
+            exits: vec![start],
+        })
+    }
+
+    fn patch(&mut self, exits: Vec<usize>, next: usize) {
+        for index in exits {
+            self.states[index].next = next;
+        }
+    }
+
+    fn finish_branch(&mut self, group: &mut AgyGroup) -> Option<AgyFragment> {
+        let right = match group.sequence.take() {
+            Some(sequence) => sequence,
+            None => self.emit(AgyOp::Jump)?,
+        };
+        if let Some(mut left) = group.alternatives.take() {
+            let split = self.emit(AgyOp::Split(left.start))?;
+            self.patch(split.exits, right.start);
+            left.exits.extend(right.exits);
+            left.start = split.start;
+            Some(left)
+        } else {
+            Some(right)
+        }
+    }
+
+    fn char_class(&mut self) -> Option<AgyCharTest> {
+        let negated = self.consume('^');
+        let mut terms = Vec::new();
+        while terms.is_empty() || !self.consume(']') {
+            let low = self.take()?;
+            let term = if low == '\\' {
+                AgyCharTest::Escape(self.take()?)
+            } else if matches!(self.input, ['-', high, ..] if *high != ']') {
+                self.take()?;
+                self.consume('\\');
+                let high = self.take()?;
+                if low > high {
+                    return None;
+                }
+                AgyCharTest::Range(low, high)
+            } else {
+                AgyCharTest::Literal(low)
+            };
+            terms.push(term);
+        }
+        Some(AgyCharTest::Class { negated, terms })
+    }
+
+    fn atom(&mut self, ch: char) -> Option<AgyFragment> {
+        let op = match ch {
+            '*' | '+' | '?' | '{' | '}' => return None,
+            '^' | '$' => AgyOp::Anchor(ch),
+            '[' => AgyOp::Char(self.char_class()?),
+            '.' => AgyOp::Char(AgyCharTest::Dot),
+            '\\' => {
+                let escape = self.take()?;
+                if matches!(escape, '1'..='9') {
+                    return None;
+                }
+                AgyOp::Char(AgyCharTest::Escape(escape))
+            }
+            _ => AgyOp::Char(AgyCharTest::Literal(ch)),
+        };
+        self.emit(op)
+    }
+
+    fn postfix(&mut self, mut part: AgyFragment) -> Option<AgyFragment> {
+        while let Some(&op @ ('*' | '+' | '?')) = self.input.first() {
+            self.take()?;
+            self.consume('?');
+            let split = self.emit(AgyOp::Split(part.start))?;
+            if op == '?' {
+                part.exits.extend(split.exits);
+            } else {
+                self.patch(part.exits, split.start);
+                part.exits = split.exits;
+            }
+            if op != '+' {
+                part.start = split.start;
+            }
+        }
+        Some(part)
+    }
+
+    fn compile(&mut self) -> Option<usize> {
+        let mut parents = Vec::new();
+        let mut group = AgyGroup::default();
+        while let Some(ch) = self.take() {
+            let atom = match ch {
+                '(' => {
+                    if self.consume('?') && !self.consume(':') {
+                        return None;
+                    }
+                    parents.push(std::mem::take(&mut group));
+                    continue;
+                }
+                ')' => {
+                    let inner = self.finish_branch(&mut group)?;
+                    group = parents.pop()?;
+                    inner
+                }
+                '|' => {
+                    group.alternatives = Some(self.finish_branch(&mut group)?);
+                    continue;
+                }
+                _ => self.atom(ch)?,
+            };
+            let mut part = self.postfix(atom)?;
+            if let Some(prev) = group.sequence.take() {
+                self.patch(prev.exits, part.start);
+                part.start = prev.start;
+            }
+            group.sequence = Some(part);
+        }
+        if !parents.is_empty() {
+            return None;
+        }
+        let root = self.finish_branch(&mut group)?;
+        let end = self.emit(AgyOp::Match)?.start;
+        self.patch(root.exits, end);
+        Some(root.start)
+    }
+
+    fn matches(&self, start: usize, name: &str) -> bool {
+        let mut active = vec![start];
+        let mut next = Vec::new();
+        let mut visited = vec![usize::MAX; self.states.len()];
+        let symbols = agy_utf16_symbols(name)
+            .map(Some)
+            .chain(std::iter::once(None));
+        for (position, symbol) in symbols.enumerate() {
+            while let Some(id) = active.pop() {
+                if visited[id] == position {
+                    continue;
+                }
+                visited[id] = position;
+                let state = &self.states[id];
+                match &state.op {
+                    AgyOp::Split(other) => {
+                        active.push(*other);
+                        active.push(state.next);
+                    }
+                    AgyOp::Jump => active.push(state.next),
+                    AgyOp::Anchor('^') if position == 0 => active.push(state.next),
+                    AgyOp::Anchor('$') if symbol.is_none() => active.push(state.next),
+                    AgyOp::Char(test) if symbol.is_some_and(|c| test.accepts(c)) => {
+                        next.push(state.next)
+                    }
+                    AgyOp::Match if symbol.is_none() => return true,
+                    _ => {}
+                }
+            }
+            if next.is_empty() {
+                return false;
+            }
+            std::mem::swap(&mut active, &mut next);
+        }
+        false
+    }
+}
+
+fn agy_matches(name: &str, pattern: &str) -> bool {
+    let input: Vec<_> = agy_utf16_symbols(pattern).take(513).collect();
+    if input.len() > 512 {
+        return name == pattern;
+    }
+    let mut parser = AgyPattern {
+        input: &input,
+        states: Vec::new(),
+    };
+    match parser.compile() {
+        Some(start) => parser.matches(start, name),
+        None => name == pattern,
+    }
+}
+
+fn agy_passes(name: &str, filters: &[AgyFilter], rel: Option<&str>) -> bool {
+    let matches = |pattern: &String| {
+        agy_matches(name, pattern)
+            || rel.filter(|&path| path != name).is_some_and(|path| {
+                let normalized = pattern.replace('\\', "/");
+                agy_matches(path, normalized.strip_prefix("./").unwrap_or(&normalized))
+            })
+    };
+    filters.iter().all(|filter| {
+        (filter.include_only.is_empty() || filter.include_only.iter().any(matches))
+            && !filter.exclude.iter().any(matches)
+    })
+}
+
+const MAX_AGY_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_AGY_MANIFEST_DEPTH: usize = 16;
+const MAX_AGY_MANIFEST_EXPANSIONS: usize = 64;
+const MAX_AGY_MANIFEST_TARGETS: usize = 256;
+
+#[derive(Clone, Copy)]
+enum AgyJsonField {
+    Manifest,
+    Plugins,
+    PluginOverride,
+    Skills,
+    Entries,
+    Entry,
+    Strings,
+    Text,
+    Boolean,
+}
+
+impl AgyJsonField {
+    fn member(self, name: &str) -> Option<Self> {
+        use AgyJsonField::*;
+        match (self, name) {
+            (Manifest, "plugins") => Some(Plugins),
+            (Plugins, _) => Some(PluginOverride),
+            (PluginOverride, "enabled") | (Manifest, "disabled") => Some(Boolean),
+            (Manifest, "skills") => Some(Skills),
+            (Manifest, "entries" | "inherits") => Some(Entries),
+            (Entry, "path") => Some(Text),
+            (Manifest | Entry | Skills, "include_only" | "exclude") | (Skills, "paths") => {
+                Some(Strings)
+            }
+            _ => None,
+        }
+    }
+
+    fn read(self, raw: &[u8]) -> Option<Value> {
+        use AgyJsonField::*;
+        match (self, raw.first()?) {
+            (Manifest | Plugins | PluginOverride | Skills | Entry, b'{') => {
+                let mut fields = serde_json::Map::new();
+                let mut members = agy_json_members(raw);
+                while let Some(key) = members.next() {
+                    let key: String = crate::jsjson::decode(key).ok()?;
+                    let value = members.next()?;
+                    if let Some(field) = self.member(&key) {
+                        fields.insert(key, field.read(value).unwrap_or(Value::Null));
+                    }
+                }
+                Some(Value::Object(fields))
+            }
+            (Strings | Skills | Entries, b'[') => {
+                let element = if matches!(self, Entries) { Entry } else { Text };
+                Some(Value::Array(
+                    agy_json_members(raw)
+                        .filter_map(|v| element.read(v))
+                        .collect(),
+                ))
+            }
+            (Text | Skills, b'"') => crate::jsjson::decode(raw).ok(),
+            (Boolean, b't' | b'f') => Some(Value::Bool(raw == b"true")),
+            _ => None,
+        }
+    }
+}
+
+fn agy_json_members(container: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = container[1..container.len() - 1].trim_ascii();
+    std::iter::from_fn(move || {
+        let mut stream =
+            serde_json::Deserializer::from_slice(rest).into_iter::<serde::de::IgnoredAny>();
+        stream.next()?.ok()?;
+        let (value, tail) = rest.split_at(stream.byte_offset());
+        let tail = tail.trim_ascii_start();
+        rest = tail
+            .strip_prefix(b",")
+            .or_else(|| tail.strip_prefix(b":"))
+            .unwrap_or(tail)
+            .trim_ascii_start();
+        Some(value)
+    })
+}
+
+fn agy_read_json(path: &Path) -> Option<Arc<Value>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_AGY_MANIFEST_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_AGY_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_AGY_MANIFEST_BYTES {
+        return None;
+    }
+    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes));
+    serde_json::from_slice::<serde::de::IgnoredAny>(text.as_bytes()).ok()?;
+    AgyJsonField::Manifest
+        .read(text.as_bytes().trim_ascii())
+        .map(Arc::new)
+}
+
+fn agy_absolute(path: &Path) -> PathBuf {
+    normalize(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()))
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct AgyTarget {
+    dir: PathBuf,
+    filters: Vec<AgyFilter>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct AgyManifestRoots {
+    primary: PathBuf,
+    fallback: Option<PathBuf>,
+    workspace: Option<PathBuf>,
+    boundary: Option<PathBuf>,
+}
+
+impl AgyManifestRoots {
+    fn target(&self, entry: &Value, filters: &[AgyFilter]) -> Option<AgyTarget> {
+        let path = js_trim(entry.get("path")?.as_str()?);
+        if path.is_empty() {
+            return None;
+        }
+        let expanded = if path == "~" {
+            skill_home()
+        } else if let Some(suffix) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+            skill_home().join(suffix.trim_start_matches(std::path::is_separator))
+        } else {
+            PathBuf::from(path)
+        };
+        let mut dir = normalize(&self.primary.join(&expanded));
+        if let Some(root) = &self.fallback {
+            if expanded.is_relative() && root != &self.primary && !dir.exists() {
+                dir = normalize(&root.join(expanded));
+            }
+        }
+        if self
+            .boundary
+            .as_ref()
+            .is_some_and(|root| !agy_canonical_within(&dir, root))
+        {
+            return None;
+        }
+        let mut filters = filters.to_vec();
+        filters.extend(AgyFilter::parse(entry));
+        Some(AgyTarget { dir, filters })
+    }
+
+    fn for_child(&self, path: &Path) -> Self {
+        if let Some(workspace) = self
+            .workspace
+            .as_ref()
+            .filter(|root| agy_within(path, root))
+        {
+            Self {
+                primary: workspace.clone(),
+                ..self.clone()
+            }
+        } else {
+            Self {
+                primary: path.parent().unwrap_or(path).to_owned(),
+                fallback: None,
+                workspace: None,
+                boundary: self.boundary.clone(),
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct AgyExpansion {
+    depth: usize,
+    blocked: HashSet<PathBuf>,
+    targets: Vec<AgyTarget>,
+}
+
+impl AgyExpansion {
+    fn append(&mut self, target: AgyTarget, seen: &mut HashSet<AgyTarget>) {
+        if seen.insert(target.clone()) {
+            self.targets.push(target);
+        }
+    }
+}
+
+#[derive(Default)]
+struct AgyManifests {
+    documents: HashMap<PathBuf, Option<Arc<Value>>>,
+    expansions: HashMap<(PathBuf, AgyManifestRoots, Vec<AgyFilter>), Arc<AgyExpansion>>,
+    expansion_count: usize,
+}
+
+impl AgyManifests {
+    fn json(&mut self, path: &Path) -> Option<Arc<Value>> {
+        self.documents
+            .entry(agy_absolute(path))
+            .or_insert_with_key(|path| agy_read_json(path))
+            .clone()
+    }
+
+    fn targets(
+        &mut self,
+        manifest: &Path,
+        primary: &Path,
+        fallback: Option<&Path>,
+        workspace: Option<&Path>,
+        boundary: Option<&Path>,
+    ) -> Vec<AgyTarget> {
+        let roots = AgyManifestRoots {
+            primary: agy_absolute(primary),
+            fallback: fallback.map(agy_absolute),
+            workspace: workspace.map(agy_absolute),
+            boundary: boundary.map(Path::to_owned),
+        };
+        self.expand(&agy_absolute(manifest), &roots, &[], &mut HashSet::new())
+            .targets
+            .clone()
+    }
+
+    fn expand(
+        &mut self,
+        manifest: &Path,
+        roots: &AgyManifestRoots,
+        filters: &[AgyFilter],
+        ancestors: &mut HashSet<PathBuf>,
+    ) -> Arc<AgyExpansion> {
+        let depth = ancestors.len();
+        if depth > MAX_AGY_MANIFEST_DEPTH {
+            return Arc::default();
+        }
+        let canonical = manifest.canonicalize().ok();
+        if roots
+            .boundary
+            .as_ref()
+            .is_some_and(|root| canonical.as_ref().is_none_or(|p| !agy_within(p, root)))
+        {
+            return Arc::default();
+        }
+        let visit = canonical.unwrap_or_else(|| manifest.to_owned());
+        if ancestors.contains(&visit) {
+            return Arc::new(AgyExpansion {
+                blocked: HashSet::from([visit]),
+                ..AgyExpansion::default()
+            });
+        }
+        let key = (visit.clone(), roots.clone(), filters.to_vec());
+        if let Some(cached) = self.expansions.get(&key) {
+            if depth >= cached.depth && cached.blocked.is_subset(ancestors) {
+                return Arc::clone(cached);
+            }
+        } else {
+            if self.expansion_count >= MAX_AGY_MANIFEST_EXPANSIONS {
+                return Arc::default();
+            }
+            self.expansion_count += 1;
+        }
+        let mut result = AgyExpansion {
+            depth,
+            ..AgyExpansion::default()
+        };
+        if let Some(raw) = visit.to_str().and_then(|_| self.json(&visit)) {
+            let mut filters = filters.to_vec();
+            let exclude = agy_strings(&raw["exclude"]);
+            if !exclude.is_empty() {
+                filters.push(AgyFilter {
+                    include_only: Vec::new().into(),
+                    exclude: exclude.into(),
+                });
+            }
+            let mut seen = HashSet::new();
+            for entry in raw["entries"].as_array().into_iter().flatten() {
+                if result.targets.len() >= MAX_AGY_MANIFEST_TARGETS {
+                    break;
+                }
+                if let Some(target) = roots.target(entry, &filters) {
+                    result.append(target, &mut seen);
+                }
+            }
+            ancestors.insert(visit.clone());
+            let mut child_edges = HashSet::new();
+            for entry in raw["inherits"].as_array().into_iter().flatten() {
+                if result.targets.len() >= MAX_AGY_MANIFEST_TARGETS {
+                    break;
+                }
+                let Some(edge) = roots.target(entry, &filters) else {
+                    continue;
+                };
+                if !child_edges.insert(edge.clone()) {
+                    continue;
+                }
+                let nested = self.expand(
+                    &edge.dir,
+                    &roots.for_child(&edge.dir),
+                    &edge.filters,
+                    ancestors,
+                );
+                result
+                    .blocked
+                    .extend(nested.blocked.iter().filter(|p| *p != &visit).cloned());
+                for target in &nested.targets {
+                    if result.targets.len() >= MAX_AGY_MANIFEST_TARGETS {
+                        break;
+                    }
+                    result.append(target.clone(), &mut seen);
+                }
+            }
+            ancestors.remove(&visit);
+        }
+        let result = Arc::new(result);
+        self.expansions.insert(key, Arc::clone(&result));
+        result
+    }
+}
+
+fn agy_filtered_dirs(
+    root: &Path,
+    filters: &[AgyFilter],
+    boundary: Option<&Path>,
+    skills: bool,
+) -> Vec<PathBuf> {
+    let mut dirs = skill_dirs(root, false);
+    dirs.retain(|dir| {
+        dir.file_name().and_then(|n| n.to_str()).is_some() && agy_allowed(dir, boundary)
+    });
+    if filters.is_empty() {
+        return dirs;
+    }
+    let mut seen: HashSet<_> = dirs.iter().cloned().collect();
+    for pattern in filters.iter().flat_map(|f| f.include_only.iter()) {
+        if !pattern.contains(['/', '\\']) {
+            continue;
+        }
+        let rel = pattern.replace('\\', "/");
+        let rel = rel.strip_prefix("./").unwrap_or(&rel);
+        if rel.is_empty() || Path::new(rel).is_absolute() {
+            continue;
+        }
+        let dir = normalize(&root.join(rel));
+        if !agy_within(&dir, root) || seen.contains(&dir) || !agy_allowed(&dir, boundary) {
+            continue;
+        }
+        let exists = if skills {
+            dir.join("SKILL.md").exists()
+        } else {
+            dir.exists()
+        };
+        if exists {
+            seen.insert(dir.clone());
+            dirs.push(dir);
+        }
+    }
+    dirs.retain(|dir| agy_passes(agy_basename(dir), filters, Some(&agy_relative(root, dir))));
+    dirs
+}
+
+struct SkillDir {
+    dir: PathBuf,
+    boundary: Option<PathBuf>,
+    namespace: Option<String>,
+}
+
+struct AgyDiscovery {
+    manifests: AgyManifests,
+    overrides: BTreeMap<String, bool>,
+    candidates: Vec<SkillDir>,
+}
+
+impl AgyDiscovery {
+    fn add_dirs(&mut self, dirs: Vec<PathBuf>, boundary: Option<&Path>, namespace: Option<&str>) {
+        self.candidates.extend(dirs.into_iter().map(|dir| SkillDir {
+            dir,
+            boundary: boundary.map(Path::to_owned),
+            namespace: namespace.map(str::to_owned),
+        }));
+    }
+
+    fn enabled(&self, plugin: &Path, rel: Option<&str>, boundary: Option<&Path>) -> bool {
+        if let Some(&enabled) = rel
+            .and_then(|key| self.overrides.get(key))
+            .or_else(|| self.overrides.get(agy_basename(plugin)))
+        {
+            return enabled;
+        }
+        let path = plugin.join("plugin.json");
+        if path.exists() && !agy_allowed(&path, boundary) {
+            return false;
+        }
+        !agy_read_json(&path).is_some_and(|m| m["disabled"] == true)
+    }
+
+    fn plugin_manifests<'a>(
+        plugin: &'a Path,
+        boundary: Option<&'a Path>,
+    ) -> impl Iterator<Item = PathBuf> + 'a {
+        AGY_PLUGIN_LAYOUTS
+            .into_iter()
+            .map(move |layout| plugin.join(layout))
+            .filter(move |p| p.exists() && agy_allowed(p, boundary))
+    }
+
+    fn plugin(&mut self, plugin: &Path, boundary: Option<&Path>) {
+        let canonical = boundary
+            .is_none()
+            .then(|| plugin.canonicalize().ok())
+            .flatten();
+        let plugin_boundary = boundary.or(canonical.as_deref());
+        let manifest =
+            Self::plugin_manifests(plugin, plugin_boundary).find_map(|p| self.manifests.json(&p));
+        let mut filters = Vec::new();
+        let mut dirs = Vec::new();
+        for dot in std::iter::once("").chain(AGY_DOT_DIRS) {
+            let path = plugin.join(dot).join("skills.json");
+            if !agy_allowed(&path, plugin_boundary) {
+                continue;
+            }
+            let Some(raw) = self.manifests.json(&path) else {
+                continue;
+            };
+            filters.extend(AgyFilter::parse(&raw));
+            for target in
+                self.manifests
+                    .targets(&path, plugin, Some(plugin), Some(plugin), plugin_boundary)
+            {
+                dirs.extend(agy_filtered_dirs(
+                    &target.dir,
+                    &target.filters,
+                    plugin_boundary,
+                    true,
+                ));
+            }
+        }
+        if let Some(skills) = manifest.as_ref().and_then(|m| m.get("skills")) {
+            let paths = match skills {
+                Value::String(s) => {
+                    let s = js_trim(s);
+                    if s.is_empty() {
+                        vec![]
+                    } else {
+                        vec![s.to_owned()]
+                    }
+                }
+                Value::Object(_) => {
+                    filters.extend(AgyFilter::parse(skills));
+                    agy_strings(&skills["paths"])
+                }
+                _ => agy_strings(skills),
+            };
+            for rel in paths {
+                if Path::new(&rel).is_absolute() {
+                    continue;
+                }
+                let dir = normalize(&plugin.join(rel));
+                if !agy_within(&dir, plugin) || !agy_allowed(&dir, plugin_boundary) {
+                    continue;
+                }
+                let file = dir.join("SKILL.md");
+                if !file.exists() {
+                    dirs.extend(agy_filtered_dirs(&dir, &filters, plugin_boundary, true));
+                } else if agy_allowed(&file, plugin_boundary) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        dirs.extend(agy_filtered_dirs(
+            &plugin.join("skills"),
+            &filters,
+            plugin_boundary,
+            true,
+        ));
+        let mut seen = HashSet::new();
+        dirs.retain(|dir| {
+            agy_passes(
+                agy_basename(dir),
+                &filters,
+                Some(&agy_relative(plugin, dir)),
+            ) && seen.insert(dir.clone())
+        });
+        self.add_dirs(dirs, boundary, Some(agy_basename(plugin)));
+    }
+
+    fn plugins_root(
+        &mut self,
+        root: &Path,
+        filters: &[AgyFilter],
+        boundary: Option<&Path>,
+        require_manifest: bool,
+    ) {
+        for dir in agy_filtered_dirs(root, filters, boundary, false) {
+            if require_manifest && Self::plugin_manifests(&dir, boundary).next().is_none() {
+                continue;
+            }
+            if self.enabled(&dir, Some(&agy_relative(root, &dir)), boundary) {
+                self.plugin(&dir, boundary);
+            }
+        }
+    }
+
+    fn declarations(
+        &mut self,
+        dot: &Path,
+        primary: &Path,
+        repo: Option<&Path>,
+        workspace: Option<&Path>,
+        boundary: Option<&Path>,
+    ) {
+        for target in
+            self.manifests
+                .targets(&dot.join("skills.json"), primary, repo, workspace, boundary)
+        {
+            self.add_dirs(
+                agy_filtered_dirs(&target.dir, &target.filters, boundary, true),
+                boundary,
+                None,
+            );
+        }
+        for target in self.manifests.targets(
+            &dot.join("plugins.json"),
+            primary,
+            repo,
+            workspace,
+            boundary,
+        ) {
+            self.plugins_root(&target.dir, &target.filters, boundary, false);
+            if agy_allowed(&target.dir, boundary)
+                && agy_passes(agy_basename(&target.dir), &target.filters, None)
+                && Self::plugin_manifests(&target.dir, boundary)
+                    .next()
+                    .is_some()
+                && self.enabled(&target.dir, None, boundary)
+            {
+                self.plugin(&target.dir, boundary);
+            }
+        }
+    }
+}
+
+fn agy_skill_dirs(root: &Path) -> Vec<SkillDir> {
+    let home = agy_absolute(&skill_home());
+    let config = agy_absolute(&config("agy"));
+    let legacy = home.join(".gemini/antigravity-cli");
+    let config_json = agy_read_json(&config.join("config.json"));
+    let overrides = config_json
+        .as_ref()
+        .and_then(|v| v["plugins"].as_object())
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, v)| v["enabled"].as_bool().map(|b| (key.clone(), b)))
+        .collect();
+    let mut discovery = AgyDiscovery {
+        manifests: AgyManifests::default(),
+        overrides,
+        candidates: vec![],
+    };
+    let project_dirs = projects(root);
+    let repo = project_dirs
+        .last()
+        .filter(|p| p.join(".git").exists())
+        .map(PathBuf::as_path);
+    let repo_boundary = repo.and_then(|p| p.canonicalize().ok());
+    let bounded_projects: Vec<_> = project_dirs
+        .iter()
+        .filter_map(|p| Some((p, repo_boundary.clone().or_else(|| p.canonicalize().ok())?)))
+        .collect();
+    for (project, boundary) in &bounded_projects {
+        for dot in AGY_DOT_DIRS {
+            let dirs =
+                agy_filtered_dirs(&project.join(dot).join("skills"), &[], Some(boundary), true);
+            discovery.add_dirs(dirs, Some(boundary), None);
+        }
+        for dot in AGY_DOT_DIRS {
+            discovery.plugins_root(
+                &project.join(dot).join("plugins"),
+                &[],
+                Some(boundary),
+                true,
+            );
+        }
+    }
+    for (project, boundary) in &bounded_projects {
+        for dot in AGY_DOT_DIRS {
+            discovery.declarations(
+                &project.join(dot),
+                project,
+                repo,
+                Some(project),
+                Some(boundary),
+            );
+        }
+    }
+    discovery.manifests = AgyManifests::default();
+    for dir in [
+        home.join(".agents/skills"),
+        config.join("skills"),
+        legacy.join("skills"),
+    ] {
+        discovery.add_dirs(agy_filtered_dirs(&dir, &[], None, true), None, None);
+    }
+    for dir in [&config, &legacy] {
+        discovery.plugins_root(&dir.join("plugins"), &[], None, true);
+    }
+    discovery.manifests = AgyManifests::default();
+    discovery.declarations(&config, &config, None, None, None);
+    discovery.candidates
+}
+
+fn generic_skill_dirs(f: &str, root: &Path) -> Vec<PathBuf> {
     let mut roots = vec![];
     for p in projects(root) {
         roots.push(p.join(".agents/skills"));
@@ -467,8 +1447,6 @@ fn discover_skills(f: &str, root: &Path, lookup: Option<&str>) -> Vec<Value> {
             "claude" | "codex" | "grok" | "copilot" | "dsh" => {
                 roots.push(p.join(format!(".{f}/skills")))
             }
-            "agy" => roots
-                .extend([".agent/skills", "_agents/skills", "_agent/skills"].map(|s| p.join(s))),
             _ => {}
         }
         if f == "copilot" {
@@ -476,11 +1454,8 @@ fn discover_skills(f: &str, root: &Path, lookup: Option<&str>) -> Vec<Value> {
         }
     }
     roots.push(skill_home().join(".agents/skills"));
-    if matches!(f, "claude" | "codex" | "grok" | "copilot" | "dsh" | "agy") {
+    if matches!(f, "claude" | "codex" | "grok" | "copilot" | "dsh") {
         roots.push(config(f).join("skills"))
-    }
-    if f == "agy" {
-        roots.push(skill_home().join(".gemini/antigravity-cli/skills"))
     }
     let mut dirs = vec![];
     for root in roots {
@@ -495,8 +1470,31 @@ fn discover_skills(f: &str, root: &Path, lookup: Option<&str>) -> Vec<Value> {
     if f == "codex" {
         dirs.extend(skill_dirs(Path::new("/etc/codex/skills"), true))
     }
+    dirs
+}
+
+const MAX_SKILL_BYTES: usize = 128 * 1024;
+
+fn discover_skills(f: &str, root: &Path, lookup: Option<&str>) -> Vec<Value> {
+    let dirs = if f == "agy" {
+        agy_skill_dirs(root)
+    } else {
+        generic_skill_dirs(f, root)
+            .into_iter()
+            .map(|dir| SkillDir {
+                dir,
+                boundary: None,
+                namespace: None,
+            })
+            .collect()
+    };
     let mut found = BTreeMap::new();
-    for p in dirs {
+    for SkillDir {
+        dir,
+        boundary,
+        namespace,
+    } in dirs
+    {
         let mut open = fs::OpenOptions::new();
         open.read(true);
         #[cfg(unix)]
@@ -504,7 +1502,17 @@ fn discover_skills(f: &str, root: &Path, lookup: Option<&str>) -> Vec<Value> {
             use std::os::unix::fs::OpenOptionsExt;
             open.custom_flags(nix::libc::O_NONBLOCK);
         }
-        let Ok(file) = open.open(p.join("SKILL.md")) else {
+        let mut path = dir.join("SKILL.md");
+        if let Some(boundary) = boundary {
+            let Ok(resolved) = path.canonicalize() else {
+                continue;
+            };
+            if resolved.to_str().is_none() || !agy_within(&resolved, &boundary) {
+                continue;
+            }
+            path = resolved;
+        }
+        let Ok(file) = open.open(path) else {
             continue;
         };
         let Ok(info) = file.metadata() else { continue };
@@ -522,10 +1530,20 @@ fn discover_skills(f: &str, root: &Path, lookup: Option<&str>) -> Vec<Value> {
         let (fields, body) = frontmatter(&String::from_utf8_lossy(&bytes));
         let mut name = js_trim(field(&fields, "name"));
         if name.is_empty() {
-            let Some(basename) = p.file_name().and_then(|s| s.to_str()) else {
+            let Some(basename) = dir.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
             name = basename;
+        }
+        let qualified;
+        if let Some(namespace) = namespace.as_deref().map(js_trim).filter(|s| !s.is_empty()) {
+            if !name
+                .strip_prefix(namespace)
+                .is_some_and(|s| s.starts_with(':'))
+            {
+                qualified = format!("{namespace}:{name}");
+                name = &qualified;
+            }
         }
         if let Some(target) = lookup {
             if target == name {
