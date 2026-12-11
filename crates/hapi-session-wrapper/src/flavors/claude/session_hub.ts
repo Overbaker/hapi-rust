@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {createRequire} from 'node:module'
-import {mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs'
+import {existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs'
 import {dirname,join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 
@@ -13,8 +13,34 @@ const row = {id:'s',namespace:'default',seq:0,createdAt:1,updatedAt:1,active:fal
     metadata:{},metadataVersion:1,agentState:{},agentStateVersion:1}
 const paths: string[] = []
 const emitted: Array<[string,any]> = []
+const steerAckScenario = scenario.startsWith('steer-ack-')
+const consecutiveStop = scenario==='steer-ack-stop'
+const steerThenStop = scenario==='steer-ack-then-stop'
+const stopAtEof = scenario==='steer-stop-eof'
+const abortBeforeAck = scenario==='steer-ack-abort' || consecutiveStop || steerThenStop
+const holdRewindCut = abortBeforeAck || stopAtEof
+const steerAcks = new Map<string, () => void>()
+const heldFences = new Map<string, {started:number,windowMs:number}>()
+let releaseRewindCut: (() => void) | undefined
 let socket
 let seq = 0
+function checkHeldFences(now = performance.now()) {
+    for (const [name,{started,windowMs}] of heldFences) {
+        const elapsed = now-started
+        assert.ok(elapsed<windowMs, `${name} fence expired after ${Math.round(elapsed)} ms (window ${windowMs} ms)`)
+    }
+}
+function holdAck(name:string,windowMs:number,ack:()=>void) {
+    const started = performance.now()
+    heldFences.set(name,{started,windowMs})
+    return () => {
+        const released = performance.now()
+        checkHeldFences(released)
+        heldFences.delete(name)
+        ack()
+        console.error(`${name} held ${Math.round(released-started)} ms (window ${windowMs} ms)`)
+    }
+}
 const http = createServer(async (req,res) => {
     const path = req.url!.split('?')[0]
     const chunks = []
@@ -39,13 +65,23 @@ io.of('/cli').on('connection', s => {
     assert.deepEqual(s.handshake.auth,{clientType:'session-scoped',token:'fixture',sessionId:'s'})
     s.onAny((event,payload) => emitted.push([event,payload]))
     s.on('ping', ack => ack())
-    s.on('messages-steer-state',(_,ack) => ack({ok:true}))
+    s.on('messages-steer-state',(payload,ack) => {
+        if (steerAckScenario && payload.localIds.includes('candidate')) {
+            steerAcks.set(payload.state,holdAck(`${payload.state} ACK`,5000,()=>ack({ok:true})))
+        } else {
+            ack({ok:true})
+        }
+    })
     for (const [event,key] of [['update-metadata','metadata'],['update-state','agentState']]) {
         s.on(event,(payload,ack) => {
             const version = key+'Version'
             const matches = payload.expectedVersion === row[version]
+            const holdCut = holdRewindCut && key==='metadata' && matches
+                && row.metadata.claudeRewind?.hubCutApplied && !payload.metadata.claudeRewind
             if (matches) {row[key]=payload[key];row[version]++}
-            ack({result:matches?'success':'version-mismatch',version:row[version],[key]:row[key]})
+            const result = {result:matches?'success':'version-mismatch',version:row[version],[key]:row[key]}
+            if (holdCut) releaseRewindCut = holdAck('rewind metadata ACK',2000,()=>ack(result))
+            else ack(result)
         })
     }
 })
@@ -77,7 +113,7 @@ if (scenario==='resume' || scenario==='rewind-reopen-no-turns') {
 }
 const reopenWithoutTurns = scenario==='rewind-reopen-no-transcript' || scenario==='rewind-reopen-no-turns'
 const dispatchWithoutTranscript = scenario==='rewind-dispatch-no-transcript'
-if (scenario==='rewind-reopen' || reopenWithoutTurns || dispatchWithoutTranscript) {
+if (scenario==='rewind-reopen' || reopenWithoutTurns || dispatchWithoutTranscript || holdRewindCut) {
     const resumeId = scenario==='rewind-reopen-no-transcript'?'deleted-session':'native-session'
     launchArgs.push('--existing-session-id','s','--resume',resumeId)
     row.metadata = {path:folder,host:'fixture',flavor:'claude',claudeSessionId:resumeId,
@@ -107,6 +143,7 @@ const child = Bun.spawn([binary,...launchArgs],{cwd:folder,stderr:'pipe',stdout:
 async function wait(label:string,predicate:()=>boolean) {
     const end=Date.now()+9000
     while(!predicate()) {
+        checkHeldFences()
         if (child.exitCode!==null || Date.now()>end) throw Error(label+' failed: '+JSON.stringify({exit:child.exitCode,events:events(),records:records()}))
         await Bun.sleep(10)
     }
@@ -115,7 +152,7 @@ const send = (text:string,localId:string,attachments?:any[]) => {
     socket.emit('update',{body:{t:'new-message',message:{id:localId,localId,seq:++seq,createdAt:Date.now(),content:{role:'user',content:{type:'text',text,...(attachments?{attachments}:{})},meta:{sentFrom:'web'}}}}})
 }
 const rpc = async (method:string,params={}) => {
-    const result=await socket.timeout(5000).emitWithAck('rpc-request',{method:'s:'+method,params:JSON.stringify(params)})
+    const result=await socket.timeout(steerAckScenario?15000:5000).emitWithAck('rpc-request',{method:'s:'+method,params:JSON.stringify(params)})
     return result?JSON.parse(result):undefined
 }
 const markHubCut = () => {
@@ -123,6 +160,10 @@ const markHubCut = () => {
     if (row.metadata.conversationHistoryPoints) delete row.metadata.conversationHistoryPoints.second
     row.metadata.claudeRewind.hubCutApplied = true
     socket.emit('update',{body:{t:'update-session',sid:'s',metadata:{version:++row.metadataVersion,value:row.metadata}}})
+}
+async function holdLauncher() {
+    markHubCut()
+    await wait('launcher waiting for rewind metadata ACK',()=>!!releaseRewindCut)
 }
 const nativeRows = () => readFileSync(transcript,'utf8').trim().split('\n').map(line=>JSON.parse(line))
 try {
@@ -151,6 +192,96 @@ try {
             assert.deepEqual(await rpc('fork-conversation'),{nativeSessionId:'native-session',forkSession:true})
             assert.equal(row.agentState.startingMode,'remote')
             assert.ok(emitted.some(([e,v])=>e==='messages-consumed' && v.localIds[0]==='first'))
+        }else if(steerAckScenario){
+            const control = scenario==='steer-ack-control'
+            const cancelled = scenario==='steer-ack-cancel'
+            const original = control?'hold':'tool-original'
+            const steer = (localId:string) => rpc('steer-queued-message',{localId,automatic:!consecutiveStop})
+            const cancelCandidate = () => socket.timeout(5000).emitWithAck('update',{body:{t:'cancel-queued-message',localId:'candidate'}})
+            const consumed = () => emitted.filter(([event,v])=>event==='messages-consumed' && v.localIds.includes('candidate'))
+            const states = () => emitted.filter(([event,v])=>event==='messages-steer-state' && v.localIds.includes('candidate')).map(([,v])=>v.state)
+            const pending = (id:string) => row.agentState.requests?.[id]
+            send(original,'original')
+            await wait('original target',()=>row.agentState.steeringActive && prompts().length===1
+                && (control || pending(original)) && row.metadata.conversationHistoryEntryIds?.original)
+            if (abortBeforeAck) {
+                await holdLauncher()
+                assert.equal((await steer('missing')).error,'Message not in queue')
+            }
+            send('steered','candidate')
+            const result = steer('candidate')
+            let abort: Promise<unknown> | undefined
+            if (steerThenStop) {
+                abort = rpc('abort')
+                const during = await cancelCandidate()
+                if (during.removed) {
+                    assert.fail(`Steer returned ${JSON.stringify(await result)} with transitions ${JSON.stringify(states())}; candidate was still queued after Stop`)
+                }
+                assert.deepEqual(during,{removed:false,inFlight:true,indeterminate:false,consumed:false})
+                assert.deepEqual(states(),['dispatching'])
+            } else {
+                await wait('held dispatch ACK',()=>steerAcks.has('dispatching'))
+            }
+            if (abortBeforeAck) {
+                abort ??= rpc('abort')
+                if (!consecutiveStop && !steerThenStop) {
+                    let probe
+                    do {
+                        checkHeldFences()
+                        probe = await steer('missing')
+                    } while (probe.error==='Message not in queue')
+                    assert.deepEqual(probe,{steered:false,error:'No active steerable turn'})
+                }
+            } else if (cancelled) {
+                send('/clear','clear')
+                await rpc('permission',{id:original,approved:true})
+                await wait('clear retired original turn',()=>notice('Context was reset'))
+            } else if (!control) {
+                send('tool-steer','replacement')
+                await rpc('permission',{id:original,approved:true})
+                await wait('replacement target with pending decision',()=>pending('tool-steer'))
+                assert.equal(prompts()[0].pid,prompts()[1].pid)
+            }
+            steerAcks.get('dispatching')!()
+            if (cancelled) {
+                assert.deepEqual(await result,{steered:false,error:'Steer cancelled'})
+                await wait('cancelled steer reported',()=>emitted.some(([event,v])=>event==='messages-indeterminate' && v.localIds.includes('candidate')))
+                assert.deepEqual(states(),['dispatching'])
+                assert.deepEqual(consumed(),[])
+                assert.deepEqual(prompts().map(r=>r.input.message.content),[original])
+            } else if (control) {
+                assert.deepEqual(await result,{steered:true})
+                await wait('confirmed steer pickup',()=>consumed().length===1 && ready()===1)
+                assert.deepEqual(states(),['dispatching'])
+                assert.equal(consumed()[0][1].steered,true)
+                assert.deepEqual(prompts().map(r=>r.input.message.content),['hold','steered'])
+            } else {
+                await wait('held restore ACK',()=>steerAcks.has('queued'))
+                if (abort) {
+                    assert.ok(row.agentState.steeringActive && pending(original))
+                    assert.ok(!notice('Aborted by user'))
+                    await rpc('permission',{id:original,approved:true})
+                    await wait('original process still serving its turn',()=>records().some(r=>
+                        r.input?.response?.request_id===original && r.input.response.response.behavior==='allow'))
+                    releaseRewindCut!()
+                    assert.equal(await abort,undefined)
+                    send('tool-steer','next')
+                    await wait('next turn holds the queue',()=>pending('tool-steer'))
+                }
+                steerAcks.get('queued')!()
+                assert.deepEqual(await result,{steered:false,error:'Active turn changed'})
+                assert.deepEqual(states(),['dispatching','queued'])
+                assert.ok(pending('tool-steer'))
+                assert.equal(records().find(r=>r.input?.response?.request_id==='tool-steer'),undefined)
+                await rpc('permission',{id:'tool-steer',approved:true})
+                const transcript = () => emitted.find(([event,v])=>event==='message' && v.message.content?.text==='steered')
+                await wait('native transcript echo probe',()=>!!transcript())
+                assert.equal(transcript()![1].message.meta.isTranscriptEcho,undefined)
+                assert.deepEqual(prompts().map(r=>r.input.message.content),[original,'tool-steer'])
+                assert.deepEqual(consumed(),[])
+                assert.ok(!emitted.some(([event,v])=>event==='messages-indeterminate' && v.localIds.includes('candidate')))
+                assert.deepEqual(await cancelCandidate(),{removed:true,inFlight:false,indeterminate:false,consumed:false})
+            }
         }else if(scenario==='tool'){
             const decision = id => records().find(r=>r.input?.response?.request_id===id)?.input.response.response
             const request = id => row.agentState.requests?.[id]
@@ -268,6 +399,24 @@ try {
             await wait('skill',()=>ready()===3)
             assert.equal(prompts().at(-1).input.message.content,'/review trees\n\n@/tmp/a')
             assert.ok(!spawns().at(-1).argv.includes('--resume'))
+        }else if(stopAtEof){
+            send('hold','original')
+            await wait('active original',()=>prompts().length===1 && row.agentState.steeringActive && row.metadata.conversationHistoryEntryIds?.original)
+            await holdLauncher()
+            send('unpicked','candidate')
+            assert.deepEqual(await rpc('steer-queued-message',{localId:'candidate'}),{steered:true})
+            const pid = prompts()[0].pid
+            await wait('native process exited after reading unconfirmed steer',()=>prompts().length===2 && !existsSync(`/proc/${pid}/stat`))
+            const abort = rpc('abort')
+            releaseRewindCut!()
+            assert.equal(await abort,undefined)
+            const outcome = () => emitted.find(([event,v])=>v.localIds?.includes('candidate') && (event==='messages-indeterminate' || (event==='messages-steer-state' && v.state==='queued')))
+            await wait('unconfirmed steer settled',()=>!!outcome())
+            assert.equal(outcome()![0],'messages-indeterminate')
+            send('fresh','next')
+            await wait('fresh turn completed',()=>ready()===1)
+            assert.deepEqual(prompts().map(r=>r.input.message.content),['hold','unpicked','fresh'])
+            assert.ok(!emitted.some(([event,v])=>event==='messages-consumed' && v.localIds.includes('candidate')))
         }else if(scenario==='steer-cleared'){
             send('hold','first')
             await wait('active',()=>prompts().length===1 && row.agentState.steeringActive)
@@ -458,6 +607,9 @@ try {
         assert.equal(await child.exited,0)
         assert.ok(emitted.some(([e])=>e==='session-end'))
     }
+}catch(error){
+    checkHeldFences()
+    throw error
 }finally{
     if(child.exitCode===null) child.kill('SIGKILL')
     await child.exited

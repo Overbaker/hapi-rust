@@ -352,11 +352,25 @@ impl SessionClient {
                         let _ = client.events.send(SessionEvent::Disconnected);
                     }
                     Event::Message { name, args, ack } if name == "rpc-request" => {
-                        tokio::spawn(async move {
-                            let result = client
+                        let response = catch_unwind(AssertUnwindSafe(|| {
+                            client
                                 .rpc
-                                .handle_request(args.first().unwrap_or(&Value::Null))
-                                .await;
+                                .start_request(args.first().unwrap_or(&Value::Null))
+                        }));
+                        tokio::spawn(async move {
+                            let result = match response {
+                                Ok(response) => response.await,
+                                Err(panic) => {
+                                    let message = panic
+                                        .downcast_ref::<&str>()
+                                        .copied()
+                                        .or_else(|| {
+                                            panic.downcast_ref::<String>().map(String::as_str)
+                                        })
+                                        .unwrap_or("Unknown error");
+                                    Some(crate::jsjson::stringify(&json!({"error":message})))
+                                }
+                            };
                             if let Some(ack) = ack {
                                 ack.send(vec![json!(result)]);
                             }
@@ -590,6 +604,17 @@ impl SessionClient {
         }
         let _guard = Guard(self);
         watch.await
+    }
+    pub async fn begin_steer_dispatch(&self, local_id: &str) -> bool {
+        self.socket
+            .emit_with_session_ack(
+                "messages-steer-state",
+                vec![json!({"sid":self.id,"localIds":[local_id],"state":"dispatching"})],
+                Some(Duration::from_secs(5)),
+                |args| args.first().is_some_and(|v| v["ok"] == true),
+            )
+            .await
+            .unwrap_or(false)
     }
     pub async fn flush_metadata(&self, timeout: Duration) -> bool {
         !self.is_closed()
@@ -956,6 +981,78 @@ mod tests {
             .unwrap();
         ws
     }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn steer_dispatch_ack_waits_for_the_preceding_stop_handler() {
+        use crate::sio::packet::{Packet, Payload};
+        #[derive(Default)]
+        struct ReaderTask(std::sync::OnceLock<tokio::task::Id>);
+        impl SessionExtension for ReaderTask {
+            fn connected(&self, _: &Socket, _: u64) {
+                self.0.set(tokio::task::id()).unwrap();
+            }
+        }
+        const LIMIT: Duration = Duration::from_secs(5);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (config, rest) = local(&listener).await;
+        let reader_task = Arc::new(ReaderTask::default());
+        let (client, _events) = SessionClient::start_with_options(
+            &config,
+            rest,
+            &json!({"id":"s","metadataVersion":0,"agentStateVersion":0}),
+            StartOptions {
+                extensions: vec![reader_task.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (entered, mut started) = mpsc::unbounded_channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let held = Mutex::new(held);
+        client.rpc.register("abort", move |_| {
+            entered.send(tokio::task::id()).unwrap();
+            tokio::task::block_in_place(|| held.lock().unwrap().recv_timeout(LIMIT).unwrap());
+            async { Ok(None) }
+        });
+
+        tokio::time::timeout(LIMIT, async {
+            let mut ws = accept_session(&listener).await;
+            let mut dispatch = std::pin::pin!(client.begin_steer_dispatch("candidate"));
+            assert!(dispatch.as_mut().now_or_never().is_none());
+            let ack_id = loop {
+                let raw = ws.next().await.unwrap().unwrap().into_text().unwrap();
+                let packet = Packet::decode(raw.strip_prefix('4').unwrap()).unwrap();
+                if let Payload::Event {
+                    id: Some(id), name, ..
+                } = packet.payload
+                {
+                    if name == "messages-steer-state" {
+                        break id;
+                    }
+                }
+            };
+            for frame in [
+                r#"42/cli,["rpc-request",{"method":"s:abort","params":"{}"}]"#.into(),
+                format!(r#"43/cli,{ack_id}[{{"ok":true}}]"#),
+                "2fence".into(),
+            ] {
+                ws.send(Message::text(frame)).await.unwrap();
+            }
+            while ws.next().await.unwrap().unwrap() != Message::text("3fence") {}
+            let stop_task = started.recv().await.unwrap();
+            let pending = dispatch.as_mut().now_or_never().is_none();
+            release.send(()).unwrap();
+            assert_eq!(
+                reader_task.0.get(),
+                Some(&stop_task),
+                "Stop must start on the session reader"
+            );
+            assert!(pending, "dispatch ACK passed the blocked Stop handler");
+            assert!(dispatch.await);
+        })
+        .await
+        .unwrap();
+        client.close();
+    }
     #[derive(Default)]
     struct Recorder {
         log: Mutex<Vec<String>>,
@@ -1128,6 +1225,12 @@ mod tests {
         impl SessionExtension for Tally {
             fn register(&self, id: &str, rpc: &crate::rpc::manager::RpcHandlerManager) {
                 self.0.lock().unwrap().push(format!("register:{id}"));
+                rpc.register(
+                    "panic",
+                    |_| -> std::future::Ready<Result<Option<Value>, String>> {
+                        panic!("RPC handler failed before returning a future")
+                    },
+                );
                 rpc.register("double", |v| async move {
                     Ok(Some(json!(v.as_i64().unwrap_or(0) * 2)))
                 });
@@ -1172,16 +1275,19 @@ mod tests {
             ws.send(Message::text(r#"42/cli,["terminal:open",{"n":1}]"#))
                 .await
                 .unwrap();
-            ws.send(Message::text(
-                r#"42/cli,1["rpc-request",{"method":"s:double","params":"21"}]"#,
-            ))
-            .await
-            .unwrap();
-            loop {
-                let frame = ws.next().await.unwrap().unwrap().into_text().unwrap();
-                if let Some(ack) = frame.strip_prefix("43/cli,1") {
-                    assert_eq!(ack, r#"["42"]"#);
-                    break;
+            for (id, (method, params, expected)) in [
+                ("s:panic", "{}", json!({"error":"RPC handler failed before returning a future"})),
+                ("s:double", "21", json!(42)),
+            ].into_iter().enumerate() {
+                let request = json!(["rpc-request",{"method":method,"params":params}]);
+                ws.send(Message::text(format!("42/cli,{id}{request}"))).await.unwrap();
+                let prefix = format!("43/cli,{id}");
+                loop {
+                    let frame = ws.next().await.unwrap().unwrap().into_text().unwrap();
+                    if let Some(ack) = frame.strip_prefix(&prefix) {
+                        assert_eq!(ack, json!([expected.to_string()]).to_string());
+                        break;
+                    }
                 }
             }
             assert!(matches!(

@@ -26,10 +26,12 @@ Tests:
 ## G3 — Claude steer re-check
 
 In `crates/hapi-session-wrapper/src/flavors/claude/launcher.rs` `steer()`:
-1. Capture `target` (the `Arc`) at entry, as today.
-2. Give the per-turn target an abort flag (`AtomicBool`, set at the abort decision in `remote.rs`, not at teardown) and expose `is_aborted()`.
-3. After the `steer_state(..., "dispatching")` ACK and the existing `is_dispatching` check, and before the automatic pending-decision check: if the published target is not `Arc::ptr_eq` with the captured one, or `captured.is_aborted()`, call `self.restore(&r, &ids).await` and return `fail("Active turn changed")`.
+1. Capture `target` (the `Arc`) at entry; a target already marked aborted counts as no steerable turn.
+2. Give the per-turn target an abort flag (`AtomicBool`, exposed as `mark_aborted()`/`is_aborted()` in `remote.rs`). The `abort` RPC closure sets it and enqueues `Command::Abort` in its synchronous prelude; the returned future only awaits completion.
+3. Send the dispatch state through `SessionClient::begin_steer_dispatch`. After its ACK and the existing `is_dispatching` check, and before the automatic pending-decision check: if the published target is not `Arc::ptr_eq` with the captured one, or `captured.is_aborted()`, call `self.restore(&r, &ids).await` and return `fail("Active turn changed")`.
 4. Keep the existing later `target.steer()` failure path unchanged.
+
+Receive order: `SessionClient` runs each RPC closure's synchronous prelude on the session reader in frame order (`RpcHandlerManager::start_request`) and spawns only the returned future. The `steer-queued-message` closure polls `steer()` once in its prelude, so the target capture, row reservation and dispatch emit happen on receipt. A Stop that follows a Steer, or precedes a dispatch ACK, on the wire is therefore observed in that order, as in TS. Closures must not block; a panicking prelude answers the request with `{"error":...}`.
 Order then matches `claudeRemoteLauncher.ts:244–263`: reservation cancelled → target changed/aborted → automatic pending decision → echo + delivery.
 
 Tests:

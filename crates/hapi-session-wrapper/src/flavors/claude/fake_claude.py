@@ -92,6 +92,8 @@ for line in sys.stdin:
     if frame["type"] == "control_response":
         response = frame["response"]
         decision = response["response"]
+        if scenario.startswith("steer-ack-") and response["request_id"] == "tool-steer":
+            send(type="user", message={"role": "user", "content": "steered"})
         send(type="user", message={"role":"user", "content":[{"type":"tool_result", "tool_use_id":response["request_id"],
              "content":decision.get("message","completed"), "is_error": decision["behavior"] == "deny"}]})
         if response["request_id"] != "tool-steer":
@@ -117,6 +119,8 @@ for line in sys.stdin:
         send(type="system", subtype="init", session_id=native, model="claude-fixture", **({"permissionMode":"default"} if os.environ.get("FAKE_SCENARIO")=="init-mode" else {}))
         first = False
     if text == "unpicked":
+        if scenario == "steer-stop-eof":
+            sys.exit(0)
         if scenario in ("steer-abort", "steer-cleared"):
             continue
         if first_steer:

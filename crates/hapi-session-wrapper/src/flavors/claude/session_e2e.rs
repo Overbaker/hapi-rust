@@ -25,6 +25,20 @@ fn steer_and_live_mode() {
     scenario("mode");
 }
 #[test]
+fn steer_rechecks_active_turn_after_dispatch_ack() {
+    for name in [
+        "steer-ack-replace",
+        "steer-ack-abort",
+        "steer-ack-stop",
+        "steer-ack-then-stop",
+        "steer-stop-eof",
+        "steer-ack-cancel",
+        "steer-ack-control",
+    ] {
+        scenario(name);
+    }
+}
+#[test]
 fn compact_clear_and_skill() {
     scenario("compact");
 }

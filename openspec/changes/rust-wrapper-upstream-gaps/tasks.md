@@ -13,9 +13,9 @@ All work lands on `sync/upstream-20261210` (draft PR #59), one commit per phase,
 
 ## 2. G3 — Claude steer re-check after the dispatch ACK
 
-- [ ] 2.1 Add the TS oracle case "returns Active turn changed when the turn is replaced before the dispatch ACK" to `cli/src/claude/claudeRemoteLauncher.steer.test.ts` (gated ACK; replacement turn has a pending decision; assert precedence and restore).
+- [x] 2.1 Add the TS oracle case "returns Active turn changed when the turn is replaced before the dispatch ACK" to `cli/src/claude/claudeRemoteLauncher.steer.test.ts` (gated ACK; replacement turn has a pending decision; assert precedence and restore).
   Verify: `bun run --cwd cli test src/claude/claudeRemoteLauncher.steer.test.ts -t "returns Active turn changed when the turn is replaced before the dispatch ACK"`
-- [ ] 2.2 Add an abort flag to the per-turn Claude target (set at the abort decision in `remote.rs`) and the `Arc::ptr_eq` + abort re-check in `launcher.rs` `steer()` after the dispatch ACK and before the pending-decision check; add `steer_rechecks_active_turn_after_dispatch_ack` (replace and abort variants, unchanged-target control) to `session_e2e`.
+- [x] 2.2 Add an abort flag to the per-turn Claude target (set, with `Command::Abort` enqueued, in the `abort` RPC closure's synchronous prelude, which the session reader runs in frame order) and the `Arc::ptr_eq` + abort re-check in `launcher.rs` `steer()` after the dispatch ACK and before the pending-decision check; add `steer_rechecks_active_turn_after_dispatch_ack` (replace and abort variants, unchanged-target control) to `session_e2e`.
   Verify: `cargo test -p hapi-session-wrapper --test session_e2e steer_rechecks_active_turn_after_dispatch_ack -- --exact`
 
 ## 3. G2a — agy inline images

@@ -27,6 +27,7 @@ impl RpcHandlerManager {
     fn method(&self, name: &str) -> String {
         format!("{}{name}", self.prefix)
     }
+    /// The closure runs on the session reader and must not block. Put work in the returned future.
     pub fn register<F, Fut>(&self, name: &str, handler: F)
     where
         F: Fn(Value) -> Fut + Send + Sync + 'static,
@@ -69,7 +70,10 @@ impl RpcHandlerManager {
     pub fn clear(&self) {
         self.registry.lock().unwrap().handlers.clear();
     }
-    pub async fn handle_request(&self, request: &Value) -> Option<String> {
+    pub fn start_request(
+        &self,
+        request: &Value,
+    ) -> impl Future<Output = Option<String>> + Send + 'static {
         let method = request["method"].as_str();
         let handler = self
             .registry
@@ -79,22 +83,54 @@ impl RpcHandlerManager {
             .iter()
             .find(|(k, _)| Some(k.as_str()) == method)
             .map(|(_, f)| f.clone());
-        let Some(handler) = handler else {
-            return Some(stringify(&json!({"error":"Method not found"})));
-        };
-        let params = request["params"]
-            .as_str()
-            .and_then(|s| crate::jsjson::decode(s.as_bytes()).ok())
-            .unwrap_or_default();
-        match handler(params).await {
-            Ok(v) => v.as_ref().map(stringify),
-            Err(e) => Some(stringify(&json!({"error":e}))),
+        let response = handler.map(|handler| {
+            let params = request["params"]
+                .as_str()
+                .and_then(|s| crate::jsjson::decode(s.as_bytes()).ok())
+                .unwrap_or_default();
+            handler(params)
+        });
+        async move {
+            let result = match response {
+                Some(response) => response.await,
+                None => Err("Method not found".into()),
+            };
+            match result {
+                Ok(v) => v.as_ref().map(stringify),
+                Err(e) => Some(stringify(&json!({"error":e}))),
+            }
         }
+    }
+    pub async fn handle_request(&self, request: &Value) -> Option<String> {
+        self.start_request(request).await
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn starts_requests_in_order_before_their_responses_are_polled() {
+        let m = RpcHandlerManager::new("s");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        m.register("echo", move |params| {
+            let n = params.as_u64().unwrap();
+            tx.send(("start", n)).unwrap();
+            let tx = tx.clone();
+            async move {
+                tx.send(("finish", n)).unwrap();
+                Ok(Some(params))
+            }
+        });
+        let first = m.start_request(&json!({"method":"s:echo","params":"1"}));
+        let second = m.start_request(&json!({"method":"s:echo","params":"2"}));
+        assert_eq!(rx.try_recv().unwrap(), ("start", 1));
+        assert_eq!(rx.try_recv().unwrap(), ("start", 2));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(second.await.as_deref(), Some("2"));
+        assert_eq!(first.await.as_deref(), Some("1"));
+        assert_eq!(rx.try_recv().unwrap(), ("finish", 2));
+        assert_eq!(rx.try_recv().unwrap(), ("finish", 1));
+    }
     #[tokio::test]
     async fn scoped_lookup_and_replacement() {
         let m = RpcHandlerManager::new("s");

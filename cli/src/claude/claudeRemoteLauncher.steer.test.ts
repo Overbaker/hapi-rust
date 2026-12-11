@@ -1,16 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
+import { Future } from '@/utils/future'
 import type { EnhancedMode } from './loop'
 
-// Drives the launcher's steer-queued-message RPC against a scripted
-// claudeRemote(): one plain turn that exposes a steer target until the test
-// ends it, mirroring how the real stream opens/closes the target.
 const harness = vi.hoisted(() => ({
     steered: [] as string[],
     steerUuids: [] as string[],
     deliveries: [] as Array<(delivered: boolean) => void>,
     endTurn: null as (() => void) | null,
+    replaceTurn: null as (() => Promise<void>) | null,
     signal: null as AbortSignal | null,
     denyPendingForSteer: vi.fn(),
     pendingDecision: false
@@ -21,23 +20,34 @@ vi.mock('./claudeRemote', () => ({
         const initial = await opts.nextMessage()
         if (!initial) return
         harness.signal = opts.signal
-        let open = true
-        opts.onSteerTargetChange({
-            steer: (message: string) => {
-                if (!open) return null
-                const uuid = `steer-uuid-${harness.steered.length + 1}`
-                harness.steered.push(message)
-                harness.steerUuids.push(uuid)
-                return { uuid, delivered: new Promise<boolean>((resolve) => harness.deliveries.push(resolve)) }
+        const openTarget = () => {
+            let open = true
+            opts.onSteerTargetChange({
+                steer: (message: string) => {
+                    if (!open) return null
+                    const uuid = `steer-uuid-${harness.steered.length + 1}`
+                    harness.steered.push(message)
+                    harness.steerUuids.push(uuid)
+                    return { uuid, delivered: new Promise<boolean>((resolve) => harness.deliveries.push(resolve)) }
+                }
+            })
+            return () => {
+                open = false
+                opts.onSteerTargetChange(null)
+                for (const resolve of harness.deliveries.splice(0)) resolve(false)
             }
-        })
+        }
+        let closeTarget = openTarget()
+        harness.replaceTurn = async () => {
+            closeTarget()
+            if (!await opts.nextMessage()) throw new Error('Expected a replacement turn')
+            closeTarget = openTarget()
+        }
         await new Promise<void>((resolve) => {
             harness.endTurn = resolve
             opts.signal.addEventListener('abort', () => resolve(), { once: true })
         })
-        open = false
-        opts.onSteerTargetChange(null)
-        for (const resolve of harness.deliveries.splice(0)) resolve(false)
+        closeTarget()
     }
 }))
 
@@ -153,6 +163,7 @@ describe('claudeRemoteLauncher steer', () => {
         harness.steerUuids = []
         harness.deliveries = []
         harness.endTurn = null
+        harness.replaceTurn = null
         harness.signal = null
         harness.denyPendingForSteer.mockClear()
         harness.pendingDecision = false
@@ -227,6 +238,37 @@ describe('claudeRemoteLauncher steer', () => {
             await expect(steer('steer-1')).resolves.toEqual({ steered: true })
             expect(harness.denyPendingForSteer).toHaveBeenCalledOnce()
         } finally {
+            await stop()
+        }
+    })
+
+    it('returns Active turn changed when the turn is replaced before the dispatch ACK', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        const dispatchAck = new Future<boolean>()
+        try {
+            const firstSignal = harness.signal!
+            queue.push('Also run lint', DEFAULT_MODE, 'steer-1')
+            client.setSteerDeliveryState.mockImplementationOnce(() => dispatchAck.promise)
+            const result = steer('steer-1', true)
+            expect(client.setSteerDeliveryState).toHaveBeenCalledWith(['steer-1'], 'dispatching')
+
+            queue.push('Review the results', DEFAULT_MODE, 'replacement')
+            await harness.replaceTurn!()
+            expect(harness.signal).toBe(firstSignal)
+            expect(firstSignal.aborted).toBe(false)
+            expect(client.agentState().steeringActive).toBe(true)
+            harness.pendingDecision = true
+            dispatchAck.resolve(true)
+
+            await expect(result).resolves.toEqual({ steered: false, error: 'Active turn changed' })
+            expect(client.setSteerDeliveryState).toHaveBeenLastCalledWith(['steer-1'], 'queued')
+            expect(queue.pendingLocalIds()).toEqual(['steer-1'])
+            expect(harness.steered).toEqual([])
+            expect(harness.denyPendingForSteer).not.toHaveBeenCalled()
+            expect(client.notePendingHubPromptEcho).not.toHaveBeenCalledWith('Also run lint', ['steer-1'])
+            expect(client.emitMessagesConsumed).not.toHaveBeenCalledWith(['steer-1'], { steered: true })
+        } finally {
+            dispatchAck.resolve(true)
             await stop()
         }
     })

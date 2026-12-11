@@ -11,7 +11,10 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::{
@@ -154,7 +157,7 @@ impl Launch {
         }
         self.args = out;
     }
-    fn options(
+    pub(super) fn options(
         &self,
         mode: &Value,
         session: Option<&str>,
@@ -236,9 +239,16 @@ type Pending = (oneshot::Sender<Pickup>, oneshot::Receiver<()>);
 pub(super) struct Target {
     input: InputStream,
     pub hash: String,
+    aborted: AtomicBool,
     pending: Mutex<Option<HashMap<String, Pending>>>,
 }
 impl Target {
+    pub fn mark_aborted(&self) {
+        self.aborted.store(true, Ordering::Release);
+    }
+    pub fn is_aborted(&self) -> bool {
+        self.aborted.load(Ordering::Acquire)
+    }
     /// Returns the pickup outcome and a sender the steer settles once its
     /// consumed ACK is out; output after the pickup waits for it (TS order).
     pub fn steer(
@@ -405,13 +415,7 @@ pub(super) struct Remote {
     pub mode: Value,
 }
 impl Remote {
-    pub fn spawn(
-        launch: &Launch,
-        mode: &Value,
-        id: Option<&str>,
-        rewind_boundary: Option<&str>,
-    ) -> io::Result<Self> {
-        let options = launch.options(mode, id, rewind_boundary);
+    pub fn spawn(options: Options, mode: &Value) -> io::Result<Self> {
         let startup = if options.fork_session {
             Startup::Fork
         } else if options.resume_session_at.is_some() {
@@ -449,6 +453,7 @@ impl Remote {
                 self.target = Some(Arc::new(Target {
                     input: self.query.input.clone(),
                     hash: hash.into(),
+                    aborted: AtomicBool::new(false),
                     pending: Mutex::new(Some(HashMap::new())),
                 }))
             }

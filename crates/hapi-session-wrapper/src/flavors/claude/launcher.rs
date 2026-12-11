@@ -7,6 +7,7 @@ use super::{
     special_commands,
     tool_result_images::ToolResultImages,
 };
+use futures_util::FutureExt;
 use hapi_wrapper_core::{
     jsjson::parse as parse_json,
     queue::{Batch, MessageQueue2, Placement, Reservation},
@@ -223,7 +224,13 @@ impl Session {
         if id.is_empty() {
             return fail("Missing localId");
         }
-        let Some(target) = self.target.lock().unwrap().clone() else {
+        let Some(target) = self
+            .target
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|t| !t.is_aborted())
+        else {
             return fail("No active steerable turn");
         };
         let r = {
@@ -245,13 +252,23 @@ impl Session {
             r
         };
         let ids = [id.clone()];
-        if !self.client.steer_state(&ids, "dispatching").await {
+        if !self.client.begin_steer_dispatch(&id).await {
             self.indeterminate(&r, &ids);
             return fail("Steer state is indeterminate");
         }
         if !self.queue.lock().unwrap().is_dispatching(&r) {
             self.client.steer_indeterminate(&ids);
             return fail("Steer cancelled");
+        }
+        let same_turn = self
+            .target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &target));
+        if !same_turn || target.is_aborted() {
+            self.restore(&r, &ids).await;
+            return fail("Active turn changed");
         }
         // A hub follow-up default (not the user's Steer button) must never
         // dismiss an approval or question the user still owes.
@@ -367,26 +384,28 @@ impl Launcher {
         );
         let (session, p, q) = (s.clone(), permissions.clone(), out.clone());
         s.client.rpc.register("steer-queued-message", move |v| {
-            let (s, p, q) = (session.clone(), p.clone(), q.clone());
+            let mut steer = Box::pin(session.clone().steer(
+                v["localId"].as_str().unwrap_or("").into(),
+                v["automatic"] == true,
+                p.clone(),
+                q.clone(),
+            ));
+            let immediate = steer.as_mut().now_or_never();
             async move {
-                Ok(Some(
-                    s.steer(
-                        v["localId"].as_str().unwrap_or("").into(),
-                        v["automatic"] == true,
-                        p,
-                        q,
-                    )
-                    .await,
-                ))
+                Ok(Some(match immediate {
+                    Some(result) => result,
+                    None => steer.await,
+                }))
             }
         });
-        let tx = s.tx.clone();
+        let session = s.clone();
         s.client.rpc.register("abort", move |_| {
-            let tx = tx.clone();
+            if let Some(target) = session.target.lock().unwrap().as_ref() {
+                target.mark_aborted();
+            }
+            let (done, wait) = oneshot::channel();
+            let _ = session.tx.send(Command::Abort(done));
             async move {
-                let (done, wait) = oneshot::channel();
-                tx.send(Command::Abort(done))
-                    .map_err(|_| "Session closed")?;
                 wait.await.map_err(|_| "Session closed")??;
                 Ok(None)
             }
@@ -518,7 +537,8 @@ impl Launcher {
         if self.launch.fork() && id.as_deref().is_some_and(|id| self.launch.valid_resume(id)) {
             self.launch.consume_flags();
         }
-        let remote = Remote::spawn(&self.launch, mode, id.as_deref(), rewind_boundary)?;
+        let options = self.launch.options(mode, id.as_deref(), rewind_boundary);
+        let remote = Remote::spawn(options, mode)?;
         if remote.fresh {
             self.converter.start_fresh_process_baseline();
         }
@@ -1161,4 +1181,95 @@ fn batch_and_process_keys() {
     assert_ne!(mode_key(&a, true), mode_key(&b, true));
     b["permissionMode"] = "plan".into();
     assert_ne!(mode_key(&a, false), mode_key(&b, false));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_received_before_eof_processing_settles_an_unconfirmed_pickup_as_aborted() {
+    use hapi_wrapper_core::{config::Config, rest::Rest};
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("read-two-prompts");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+read -r first && read -r steer || exit 1
+printf '{"type":"system","received":%s}\n' "$steer"
+cat >/dev/null
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = Config {
+        api_url: "http://127.0.0.1:1".into(),
+        cli_api_token: "fixture".into(),
+        home: home.path().into(),
+        machine_id: None,
+        extra_headers: vec![],
+    };
+    let (client, _events) = SessionClient::start(
+        &config,
+        Rest::new(&config).await.unwrap(),
+        &json!({"id":"s","metadataVersion":0,"agentStateVersion":0,
+            "metadata":{"host":"fixture","path":home.path(),"lifecycleState":"archived","archivedBy":"hub"}}),
+    )
+    .unwrap();
+    let mode = json!({"permissionMode":"default"});
+    let (session, commands) = Session::new(client.clone(), mode.clone());
+    let launch = Launch {
+        cwd: home.path().into(),
+        project: home.path().into(),
+        settings: home.path().join("settings.json"),
+        mcp_url: String::new(),
+        args: vec![],
+        summary: false,
+        supports_resume_at: false,
+    };
+    let mut options = launch.options(&mode, None, None);
+    options.executable = Some(script);
+    let mut remote = Remote::spawn(options, &mode).unwrap();
+    let mut launcher = Launcher::new(
+        session.clone(),
+        launch,
+        home.path(),
+        commands,
+        Default::default(),
+    );
+    remote
+        .prompt("original", &mode_key(&mode, true), None)
+        .unwrap();
+    let target = remote.target.as_ref().unwrap().clone();
+    session.target(Some(target.clone()));
+    let (_, pickup, _settle) = target.steer("unconfirmed").unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let Some(Ok(super::query::Event::Message(marker))) = remote.query.events.recv().await
+        else {
+            panic!("missing steer on child stdin");
+        };
+        assert_eq!(marker["received"]["message"]["content"], "unconfirmed");
+        let stop = client.rpc.start_request(&json!({"method":"s:abort"}));
+        assert!(target.is_aborted());
+        remote.query.input.end().unwrap();
+        assert!(remote.query.events.recv().await.is_none());
+        launcher.remote = Some(remote);
+        let run = launcher.run();
+        tokio::pin!(run);
+        let outcome = tokio::select! {
+            outcome = pickup => outcome.unwrap(),
+            result = &mut run => panic!("launcher exited: {result:?}"),
+        };
+        assert!(
+            matches!(outcome, Pickup::Aborted),
+            "EOF settled the unconfirmed steer as closed after Stop"
+        );
+        tokio::select! {
+            reply = stop => assert_eq!(reply, None),
+            result = run => panic!("launcher exited: {result:?}"),
+        }
+    })
+    .await
+    .unwrap();
+    client.close();
 }
