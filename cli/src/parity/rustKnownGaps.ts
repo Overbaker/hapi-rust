@@ -51,7 +51,7 @@ export function expectedPiRust(golden: Record<string, any>) {
 }
 
 const agyScenarios = new Set([
-    'agy-image-prompt', 'agy-image-steer', 'config-switch', 'interrupt', 'kill-session', 'plain-turn', 'question',
+    'agy-image-prompt', 'agy-image-steer', 'agy-signin-kill', 'agy-signin-session-new', 'agy-signin-wait', 'agy-skill-lookup', 'config-switch', 'interrupt', 'kill-session', 'plain-turn', 'question',
     'live-wakeup', 'live-wakeup-stop', 'resume', 'sigterm-mid-turn', 'steer', 'tool-approve', 'tool-deny',
 ])
 const agyNote = './README.md#linux-agy'

@@ -1,0 +1,96 @@
+{
+  "flavor": "agy",
+  "argv": [
+    "agy",
+    "--started-by",
+    "runner",
+    "--hapi-session-id",
+    "a1111111-1111-4111-8111-111111111111"
+  ],
+  "env": {},
+  "hubScript": [
+    {
+      "sendUpdate": {
+        "t": "new-message",
+        "message": {
+          "id": "message-3",
+          "localId": "local-3",
+          "seq": 3,
+          "createdAt": 3,
+          "content": {
+            "role": "user",
+            "content": {
+              "type": "text",
+              "text": "signed in"
+            }
+          }
+        }
+      }
+    },
+    {
+      "rpc": "abort",
+      "params": {},
+      "beforeMarker": "session-new-pending",
+      "release": [
+        {
+          "after": {
+            "event": "rpc-ack"
+          },
+          "marker": "allow-session-new",
+          "beforeReady": true
+        },
+        {
+          "after": {
+            "event": "message",
+            "contains": "Delivered after sign-in"
+          },
+          "marker": "answer-seen"
+        }
+      ],
+      "until": [
+        {
+          "event": "session-ready"
+        },
+        {
+          "event": "messages-consumed",
+          "contains": "local-3"
+        },
+        {
+          "event": "message",
+          "contains": "\"type\":\"ready\""
+        },
+        {
+          "event": "update-state",
+          "contains": "\"steeringActive\":false",
+          "result": "success",
+          "count": 2
+        },
+        {
+          "event": "update-state",
+          "contains": "\"completedRequests\":{}",
+          "result": "success"
+        },
+        {
+          "event": "update-metadata",
+          "contains": "\"summary\":",
+          "result": "success"
+        }
+      ]
+    },
+    {
+      "signal": "SIGTERM",
+      "settledAlive": {
+        "mode": "remote",
+        "thinking": false
+      }
+    }
+  ],
+  "agentScript": "agent.jsonl",
+  "timeoutMs": 60000,
+  "preReady": true,
+  "expectStartup": {
+    "attempts": 2,
+    "probes": 1,
+    "ready": 1
+  }
+}

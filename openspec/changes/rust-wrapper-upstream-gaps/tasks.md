@@ -33,16 +33,16 @@ All work lands on `sync/upstream-20261210` (draft PR #59), one commit per phase,
 
 - [x] 4.1 Implement the agy candidate enumerator in `crates/hapi-wrapper-core/src/rpc/handlers/discovery.rs` (four ordered stages, precedence, plugin overrides with BOM, five manifest layouts, project-relative resolution, canonical project boundaries, bounded filter language with literal fallback, per-scope budgets, visit key = manifest+filter+depth) and extend `tests_discovery::supplied_runtime_and_discovery_roots` with the agy tree comparing ordered lists and exact lookup bodies against TS.
   Verify: `cargo test -p hapi-wrapper-core --lib rpc::handlers::discovery::tests_discovery::supplied_runtime_and_discovery_roots -- --exact`
-- [ ] 4.2 Add TS-recorded parity scenario `agy-skill-lookup` with a seeded plugin tree asserting the qualified name and selected body through `skill_lookup`; record twice.
+- [x] 4.2 Add TS-recorded parity scenario `agy-skill-lookup` with a seeded plugin tree asserting the qualified name and selected body through `skill_lookup`; record twice.
   Verify: `PARITY_RUNTIME=ts bun run test:parity src/parity/agyParity.integration.ts -t "agy-skill-lookup"`
 
 ## 5. G2c — agy wait for sign-in
 
-- [ ] 5.1 Add `probe_account()` (SignedIn / SignedOut / Inconclusive; uncached, cancellable, 10 s timeout, auth evidence checked even on timeout) to `flavors/agy/models.rs` with `flavors::agy::models::tests::probe_account_classification`.
+- [x] 5.1 Add `probe_account()` (SignedIn / SignedOut / Inconclusive; uncached, cancellable, 15 s timeout (TS `PROBE_TIMEOUT_MS`), auth evidence checked even on timeout) to `flavors/agy/models.rs` with `flavors::agy::models::tests::probe_account_classification`.
   Verify: `cargo test -p hapi-session-wrapper --lib flavors::agy::models::tests::probe_account_classification -- --exact`
-- [ ] 5.2 Implement the startup owner in `flavors/agy/run.rs` + `launcher.rs`: carry SignedOut across bootstrap, monotonic enqueue sequence snapshotted per attempt, one retry per qualifying arrival, one fresh attempt on SignedIn, resume classification keeps the native ID, Stop/queue-close/Kill/terminal-exit semantics, session-ready only with a native ID; add `flavors::agy::run::tests::signin_wait_transitions`.
+- [x] 5.2 Implement the startup owner in `flavors/agy/run.rs` + `launcher.rs`: carry SignedOut across bootstrap, monotonic enqueue sequence snapshotted per attempt, one retry per qualifying arrival, one fresh attempt on SignedIn, resume classification keeps the native ID, Stop/queue-close/Kill/terminal-exit semantics, session-ready only with a native ID; add `flavors::agy::run::tests::signin_wait_transitions`.
   Verify: `cargo test -p hapi-session-wrapper --lib flavors::agy::run::tests::signin_wait_transitions -- --exact`
-- [ ] 5.3 Add scriptable probe results, per-invocation gates and a pre-ready fence to `cli/src/parity/fakes/agy.ts` / `agyRun.ts`; add TS-recorded scenarios `agy-signin-wait` and `agy-signin-kill`; keep the Rust-only exit-86 assertions; record twice.
+- [x] 5.3 Add scriptable probe results, per-invocation gates and a pre-ready fence to `cli/src/parity/fakes/agy.ts` / `agyRun.ts`; add TS-recorded scenarios `agy-signin-wait` and `agy-signin-kill`; keep the Rust-only exit-86 assertions; record twice.
   Verify: `PARITY_RUNTIME=ts bun run test:parity src/parity/agyParity.integration.ts -t "agy-signin"`
 
 ## 6. G1 — resumable Codex history replay

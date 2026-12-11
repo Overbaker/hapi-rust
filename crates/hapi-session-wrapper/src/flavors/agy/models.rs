@@ -1,22 +1,33 @@
 //! The agy model catalogue from `agy models`, with the hardcoded mirror as a
 //! fallback (TS `modules/common/agyModels.ts` + `handlers/agyModels.ts`).
 use super::version::capture;
-use hapi_wrapper_core::{jsjson::parse as parse_json, rpc::manager::RpcHandlerManager};
+use hapi_wrapper_core::{
+    jsjson::parse as parse_json, lifecycle::proctree, rpc::manager::RpcHandlerManager,
+};
 use regex_lite::Regex;
 use serde_json::{json, Value};
 use std::{
+    path::Path,
+    process::Stdio,
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
-use tokio::process::Command;
+use tokio::{
+    io::AsyncReadExt,
+    process::Command,
+    time::{timeout, timeout_at, Instant as TokioInstant},
+};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const PIPE_DRAIN: Duration = Duration::from_millis(500);
 const FRESH_TTL: Duration = Duration::from_secs(10 * 60);
 const STALE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const PROBE_BACKOFF: Duration = Duration::from_secs(60);
-const AUTH_REQUIRED_PATTERNS: [&str; 3] = [
-    "Authentication required",
-    "Please sign in",
+const AUTH_REQUIRED_PATTERNS: [&str; 5] = [
+    "authentication required",
+    "authentication failed",
+    "please sign in",
+    "not logged in",
     "accounts.google.com/o/oauth2/auth",
 ];
 const AUTH_ERROR: &str =
@@ -147,7 +158,8 @@ pub fn parse_agy_models_output(output: &str) -> Option<Vec<Value>> {
 }
 
 fn auth_error(output: &str) -> bool {
-    AUTH_REQUIRED_PATTERNS.iter().any(|p| output.contains(p))
+    let lower = output.to_ascii_lowercase();
+    AUTH_REQUIRED_PATTERNS.iter().any(|p| lower.contains(p))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,40 +169,145 @@ enum Fetch {
     Unavailable,
 }
 
-/// One `agy` invocation; both streams, since the auth failure may be on either.
-async fn probe(args: &[&str]) -> Option<String> {
-    let mut cmd = Command::new("agy");
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Account {
+    SignedIn,
+    SignedOut,
+    Inconclusive,
+}
+
+struct ProbeGroup(Option<u32>);
+
+impl Drop for ProbeGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+            #[cfg(windows)]
+            tokio::task::spawn_blocking(move || proctree::terminate_child_tree(pid));
+            #[cfg(not(any(unix, windows)))]
+            let _ = pid;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ProbeTiming {
+    Catalog,
+    Account,
+    Preflight(TokioInstant),
+}
+
+async fn account_output(mut cmd: Command, deadline: TokioInstant) -> Option<(String, bool)> {
+    if TokioInstant::now() >= deadline {
+        return None;
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    let mut child = {
+        proctree::configure_child_group(&mut cmd);
+        cmd.spawn().ok()?
+    };
+    #[cfg(not(unix))]
+    let mut child = proctree::spawn_child(&mut cmd).ok()?;
+    let mut group = ProbeGroup(child.id());
+    let mut stdout = child.stdout.take()?;
+    let mut stderr = child.stderr.take()?;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let finished = timeout_at(deadline, async {
+        let reads = async {
+            tokio::try_join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err))
+        };
+        tokio::pin!(reads);
+        tokio::select! {
+            status = child.wait() => {
+                status?;
+                Ok::<_, std::io::Error>(timeout(PIPE_DRAIN, reads).await.ok().transpose()?.is_some())
+            }
+            result = &mut reads => {
+                result?;
+                child.wait().await?;
+                Ok(true)
+            }
+        }
+    }).await;
+    let timed_out = match finished {
+        Ok(Ok(drained)) => {
+            if drained {
+                group.0 = None;
+            }
+            false
+        }
+        Ok(Err(_)) => return None,
+        Err(_) => true,
+    };
+    Some((
+        String::from_utf8_lossy(&out).into_owned() + &String::from_utf8_lossy(&err),
+        timed_out,
+    ))
+}
+
+async fn probe(program: &Path, args: &[&str], timing: ProbeTiming) -> Option<(String, bool)> {
+    let mut cmd = Command::new(program);
     cmd.args(args).env("GEMINI_FORCE_FILE_STORAGE", "true");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("SSH_") {
             cmd.env_remove(key);
         }
     }
-    let c = capture(cmd, PROBE_TIMEOUT, Duration::from_millis(500))
-        .await
-        .ok()??;
-    Some(c.stdout + &c.stderr)
+    let deadline = match timing {
+        ProbeTiming::Account => TokioInstant::now() + PROBE_TIMEOUT,
+        ProbeTiming::Preflight(deadline) => deadline,
+        ProbeTiming::Catalog => {
+            let c = capture(cmd, PROBE_TIMEOUT, PIPE_DRAIN).await.ok()??;
+            return Some((c.stdout + &c.stderr, false));
+        }
+    };
+    account_output(cmd, deadline).await
 }
 
-async fn fetch() -> Fetch {
-    // `--output-format` is global and only accepted in the `=` form before the
-    // subcommand; older releases ignore it and print the table.
-    let Some(output) = probe(&["--output-format=json", "models"]).await else {
-        return Fetch::Unavailable;
-    };
-    if auth_error(&output) {
-        return Fetch::AuthError;
+async fn fetch(program: &Path, timing: ProbeTiming) -> Fetch {
+    for args in [&["--output-format=json", "models"][..], &["models"]] {
+        let Some((output, timed_out)) = probe(program, args, timing).await else {
+            return Fetch::Unavailable;
+        };
+        if auth_error(&output) {
+            return Fetch::AuthError;
+        }
+        if timed_out {
+            return Fetch::Unavailable;
+        }
+        if args.len() == 2 {
+            if let Some(models) = parse_agy_models_json(&output) {
+                return Fetch::Live(models);
+            }
+        }
+        if let Some(models) = parse_agy_models_output(&output) {
+            return Fetch::Live(models);
+        }
     }
-    if let Some(m) = parse_agy_models_json(&output).or_else(|| parse_agy_models_output(&output)) {
-        return Fetch::Live(m);
+    Fetch::Unavailable
+}
+
+async fn probe_account_with(program: &Path, timing: ProbeTiming) -> Account {
+    match fetch(program, timing).await {
+        Fetch::Live(_) => Account::SignedIn,
+        Fetch::AuthError => Account::SignedOut,
+        Fetch::Unavailable => Account::Inconclusive,
     }
-    let Some(output) = probe(&["models"]).await else {
-        return Fetch::Unavailable;
-    };
-    if auth_error(&output) {
-        return Fetch::AuthError;
-    }
-    parse_agy_models_output(&output).map_or(Fetch::Unavailable, Fetch::Live)
+}
+
+pub async fn probe_account() -> Account {
+    probe_account_with(Path::new("agy"), ProbeTiming::Account).await
+}
+
+pub(super) async fn probe_account_until(deadline: TokioInstant) -> Account {
+    probe_account_with(Path::new("agy"), ProbeTiming::Preflight(deadline)).await
 }
 
 #[derive(Default)]
@@ -248,7 +365,7 @@ async fn refresh(force: bool) -> Fetch {
             }
         }
     }
-    let fetched = fetch().await;
+    let fetched = fetch(Path::new("agy"), ProbeTiming::Catalog).await;
     let mut s = STATE.lock().unwrap();
     if let Fetch::Live(models) = &fetched {
         s.cached = Some((models.clone(), Instant::now()));
@@ -307,6 +424,170 @@ mod tests {
             {"id":"gemini-3.6-flash-low","label":"Gemini 3.6 Flash (Low)"},
             {"id":"gpt-oss-120b-medium","label":"GPT-OSS 120B (Medium)"}]}}})
         .to_string()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_account_classification() {
+        use futures_util::FutureExt;
+        use std::{
+            fs,
+            io::{BufRead, BufReader, Read, Write},
+            os::unix::fs::PermissionsExt,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("agy");
+        let limit = Duration::from_secs(2);
+        assert_eq!(
+            probe_account_with(&program, ProbeTiming::Account).await,
+            Account::Inconclusive
+        );
+        let args_log = program.with_extension("args");
+        let script = |body: &str| {
+            fs::write(&args_log, "").unwrap();
+            fs::write(
+                &program,
+                format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.args\"\n{body}\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let first = "--output-format=json models\n";
+        let both = "--output-format=json models\nmodels\n";
+        for (body, expected, args) in [
+            ("echo 'NOT LOGGED IN' >&2", Account::SignedOut, first),
+            ("echo 'AuthentiCation ReQuired'", Account::SignedOut, first),
+            (
+                "printf 'Authentication '; printf failed >&2",
+                Account::SignedOut,
+                first,
+            ),
+            (
+                "echo 'ACCOUNTS.GOOGLE.COM/o/oauth2/auth'",
+                Account::SignedOut,
+                first,
+            ),
+            (
+                "echo 'gemini-sample'; echo 'PLEASE SIGN IN' >&2",
+                Account::SignedOut,
+                first,
+            ),
+            ("echo 'gemini-sample'; exit 1", Account::SignedIn, first),
+            (
+                r#"echo '{"command":{"data":{"models":[{"id":"new"}]}}}'"#,
+                Account::SignedIn,
+                first,
+            ),
+            (
+                "[ \"$1\" = models ] && echo 'gemini-sample' >&2",
+                Account::SignedIn,
+                both,
+            ),
+            (
+                "[ \"$1\" = models ] && echo 'authentication failed (expired)'",
+                Account::SignedOut,
+                both,
+            ),
+            ("echo 'no response'", Account::Inconclusive, both),
+        ] {
+            script(body);
+            assert_eq!(
+                probe_account_with(&program, ProbeTiming::Account).await,
+                expected,
+                "{body}"
+            );
+            assert_eq!(fs::read_to_string(&args_log).unwrap(), args, "{body}");
+        }
+        for (text, expected) in [
+            ("Please sign in", Fetch::AuthError),
+            ("gemini-sample", Fetch::Unavailable),
+        ] {
+            script(&format!("echo '{text}' >&2; exec sleep 60"));
+            assert_eq!(
+                fetch(
+                    &program,
+                    ProbeTiming::Preflight(TokioInstant::now() + Duration::from_millis(500))
+                )
+                .await,
+                expected
+            );
+            assert_eq!(fs::read_to_string(&args_log).unwrap(), first);
+        }
+
+        let fifo = program.with_extension("fifo");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        script(r#"read -r release <"$0.fifo"; echo 'Please sign in' >&2"#);
+        let mut release = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo)
+            .unwrap();
+        tokio::time::pause();
+        let mut late_auth = Box::pin(probe_account_with(&program, ProbeTiming::Account));
+        assert!(late_auth.as_mut().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert!(late_auth.as_mut().now_or_never().is_none());
+        tokio::time::resume();
+        writeln!(release, "release").unwrap();
+        assert_eq!(late_auth.await, Account::SignedOut);
+
+        script(
+            r#"
+            if [ "$1" != models ]; then
+                read -r release <"$0.fifo"
+            else
+                echo 'Authentication required' >&2
+                : > "$0.printed"
+                exec sleep 60
+            fi
+        "#,
+        );
+        tokio::time::pause();
+        let deadline = TokioInstant::now() + Duration::from_secs(20);
+        let mut preflight = Box::pin(probe_account_with(
+            &program,
+            ProbeTiming::Preflight(deadline),
+        ));
+        assert!(preflight.as_mut().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(17)).await;
+        assert!(preflight.as_mut().now_or_never().is_none());
+        writeln!(release, "release").unwrap();
+        let printed = program.with_extension("printed");
+        let watchdog = Instant::now() + limit;
+        while !printed.exists() {
+            assert!(
+                Instant::now() < watchdog,
+                "legacy probe did not print its evidence"
+            );
+            assert!(preflight.as_mut().now_or_never().is_none());
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_millis(3010)).await;
+        assert_eq!(preflight.as_mut().now_or_never(), Some(Account::SignedOut));
+        tokio::time::resume();
+        assert_eq!(fs::read_to_string(&args_log).unwrap(), both);
+        drop(release);
+
+        script(r#"exec 3>"$0.fifo"; sleep 60 & echo ready >&3; wait"#);
+        let (ready, observed) = tokio::sync::oneshot::channel();
+        let closed = tokio::task::spawn_blocking(move || {
+            let mut reader = BufReader::new(fs::File::open(fifo).unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            ready.send(line).unwrap();
+            reader.read_to_end(&mut Vec::new()).unwrap()
+        });
+        let mut pending = Box::pin(probe_account_with(&program, ProbeTiming::Account));
+        tokio::select! {
+            result = &mut pending => panic!("probe finished before cancellation: {result:?}"),
+            line = observed => assert_eq!(line.unwrap(), "ready\n"),
+        }
+        drop(pending);
+        assert_eq!(timeout(limit, closed).await.unwrap().unwrap(), 0);
     }
 
     #[test]

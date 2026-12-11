@@ -58,7 +58,7 @@ Tests: extend `tests_discovery::supplied_runtime_and_discovery_roots` with an ag
 
 ## G2c — agy wait for sign-in
 
-- Probe: `flavors/agy/models.rs` gains `probe_account() -> Account { SignedIn, SignedOut, Inconclusive }`, uncached and cancellable, using combined stdout+stderr and the TS case-insensitive auth patterns (`agyModels.ts` `checkOutputForAuthError`), checking auth evidence even on timeout; timeout without evidence = Inconclusive. Probe timeout = the TS value (10 s after #2827).
+- Probe: `flavors/agy/models.rs` gains `probe_account() -> Account { SignedIn, SignedOut, Inconclusive }`, uncached and cancellable, using combined stdout+stderr and the TS case-insensitive auth patterns (`agyModels.ts` `checkOutputForAuthError`), checking auth evidence even on timeout; timeout without evidence = Inconclusive. Probe timeout = the TS value (`PROBE_TIMEOUT_MS` = 15 s in `agyModels.ts`), bounded before the webhook by the runner startup deadline.
 - Startup owner: `run.rs` keeps version and pre-webhook exit-86 checks. A proven SignedOut initialize result is carried across bootstrap into one interactive hub session. Before waiting, install queue arrival tracking (monotonic `u64` enqueue sequence) and Stop/Kill/queue-close handlers. Each attempt snapshots the sequence; an arrival during initialize, model probe or teardown qualifies the next retry; several arrivals trigger one retry; old queued work alone never retries.
 - SignedIn probe result: exactly one immediate fresh attempt with a new process. Inconclusive: ordinary ACP failure path.
 - Failed advertised resume: classify sign-in before abandoning the native ID; SignedOut waits and keeps the ID.

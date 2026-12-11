@@ -1,5 +1,6 @@
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process'
 import { watch, symlinkSync, readdirSync, mkdirSync, mkdtempSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +12,9 @@ import { readLaunches } from './launchLog'
 import assert from 'node:assert/strict'
 import { fakeHub, type ScriptStep } from './fakeHub'
 import { normalize } from './normalize'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { AGY_SIGN_IN_REQUIRED_MESSAGE } from '../agy/agySignIn'
 import pkg from '../../package.json'
 
 const parity = dirname(fileURLToPath(import.meta.url))
@@ -62,12 +66,69 @@ function waitForClose(child: ChildProcess) {
     return new Promise<void>(resolve => child.once('close', () => resolve()))
 }
 
-export async function runAgy(name: string, binary?: string, options: { rust?: boolean } = {}) {
+export function assertAgyProcessRetired(marker: string) {
+    const pid = readFileSync(marker, 'utf8').trim()
+    assert.match(pid, /^[1-9]\d*$/)
+    const status = spawnSync('ps', ['-p', pid, '-o', 'stat='], { encoding: 'utf8' })
+    if (status.error) throw status.error
+    if (status.status === 1 && !status.stdout.trim() && !status.stderr.trim()) return
+    assert.equal(status.status, 0, status.stderr)
+    assert.match(status.stdout.trim(), /^[ZX]/, 'The agy process is still running')
+}
+
+export async function monitorAgyProbes(out: string) {
+    const path = join(out, 'probe-monitor.sock')
+    const sockets = new Set<Socket>()
+    const active = new Map<string, Promise<void>>()
+    const server = createServer(socket => {
+        sockets.add(socket)
+        let pid: string | undefined
+        const retired = new Promise<void>(resolve => socket.once('close', () => {
+            sockets.delete(socket)
+            if (pid) active.delete(pid)
+            resolve()
+        }))
+        socket.on('error', () => socket.destroy())
+        createInterface({ input: socket }).once('line', id => {
+            pid = id
+            active.set(id, retired)
+            socket.write('observed\n')
+        })
+    })
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(path, resolve))
+    return {
+        path,
+        async duringShutdown(marker: string, shutdown: () => Promise<void>) {
+            const pid = readFileSync(marker, 'utf8').trim()
+            const retirement = active.get(pid)
+            assert.ok(retirement, 'Shutdown must start while the account probe is blocked')
+            let timer: ReturnType<typeof setTimeout> | undefined
+            const deadline = new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(Error('Account probe survived 2 s after shutdown request')), 2_000)
+            })
+            try {
+                await Promise.all([Promise.race([retirement, deadline]), shutdown()])
+            } finally {
+                clearTimeout(timer)
+            }
+        },
+        close() {
+            server.close()
+            for (const socket of sockets) socket.end()
+        }
+    }
+}
+
+export async function runAgy(name: string, binary?: string, options: { rust?: boolean; killRpc?: boolean } = {}) {
     const startedAt = Date.now()
     const directory = join(agyCorpus, name)
     const scenario: { argv: string[]; env: Record<string,string>; agentScript: string; timeoutMs: number
-        hubScript: (ScriptStep & { until?: Fence | Fence[]; release?: { after: Fence; marker: string }[]
-            settledAlive?: Record<string, unknown>; expectAck?: unknown; capture?: string })[]
+        hubScript: (ScriptStep & { until?: Fence | Fence[]; release?: { after: Fence; marker: string; beforeReady?: boolean }[]
+            beforeMarker?: string; settledAlive?: Record<string, unknown>; expectAck?: unknown; capture?: string })[]
+        projectFiles?: Record<string, string>
+        skillLookup?: { name: string; text: string }
+        preReady?: boolean
+        expectStartup?: { attempts: number; probes: number; ready: number; retiredProbe?: string }
         expectOrder?: Fence[] } =
         JSON.parse(readFileSync(join(directory, 'scenario.json'), 'utf8'))
     const out = mkdtempSync(join(tmpdir(), 'hapi-parity-'))
@@ -75,10 +136,17 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
     mkdirSync(home)
     const cwd = join(out, 'project')
     mkdirSync(cwd)
+    for (const [file, contents] of Object.entries(scenario.projectFiles ?? {})) {
+        const path = join(cwd, file)
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(path, contents)
+    }
     const changes = new EventEmitter()
     const changed = () => { changes.emit('change') }
     const hub = await fakeHub(out, changed)
-    const watcher = watch(out, (_, file) => { if (file === 'agent-error') changed() })
+    const probes = await monitorAgyProbes(out)
+    const watchedMarkers = new Set(scenario.hubScript.map(step => step.beforeMarker))
+    const watcher = watch(out, (_, file) => { if (file === 'agent-error' || (file && watchedMarkers.has(file))) changed() })
     const apiUrl = 'http://127.0.0.1:' + hub.port
     const machineId = 'parity-machine'
     const token = 'parity-token'
@@ -87,7 +155,7 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
         ...scenario.env, PATH: process.env.PATH, HOME: out, TMPDIR: out, HAPI_API_URL: apiUrl, HAPI_HOME: home,
         HAPI_RUNNER_HTTP_TIMEOUT: String(scenario.timeoutMs),
         CLI_API_TOKEN: token, HAPI_HOSTNAME: 'parity', HAPI_CLAUDE_PATH: join(parity, 'fakes/fake-claude.ts'),
-        PARITY_AGENT_SCRIPT: join(directory, scenario.agentScript), PARITY_OUT: out, TZ: 'UTC', LC_ALL: 'C',
+        PARITY_PROBE_SOCKET: probes.path, PARITY_AGENT_SCRIPT: join(directory, scenario.agentScript), PARITY_OUT: out, TZ: 'UTC', LC_ALL: 'C',
         HAPI_CLI_EXECUTABLE: join(cli, 'bin/hapi.cjs'),
         ...(options.rust ? { HAPI_WRAPPER_CLI_VERSION: pkg.version, HAPI_WRAPPER_RUNTIME_PATH: cli } : {})
     }
@@ -109,6 +177,7 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
     function killChildren() {
         if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
         runner.kill('SIGKILL')
+        probes.close()
     }
     function removeOutput() {
         if (!process.env.PARITY_KEEP_OUTPUT) rmSync(out, { recursive: true, force: true })
@@ -168,25 +237,76 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
         await wait('socket heartbeat and runner webhook', () => hub.rows.some(r => r.event === 'session-alive') &&
             hub.rows.some(r => r.event === 'POST /session-started'))
         runner.stdin.end('connected\n')
-        await wait('startup registration and native session acknowledgement', () => reached(hub.rows, [
+        const registration: Fence[] = [
             { event: 'rpc-register', contains: ':steer-queued-message' },
-            // A resume writes the native id early and again once agy resumed.
-            { event: 'update-metadata', contains: '"agySessionId"', result: 'success', count: scenario.argv.includes('--resume') ? 3 : 1 },
             { event: 'update-state', contains: '"steeringActive":false', result: 'success' },
-            { event: 'session-ready' }
-        ]))
+        ]
+        if (scenario.preReady) {
+            await wait('startup registration and sign-in guidance', () => {
+                assert.ok(!reached(hub.rows, { event: 'session-ready' }), 'Session ready before sign-in')
+                const guidance = hub.rows.filter(row => {
+                    if (row.event !== 'message') return false
+                    const payload = row.args[0] as { message?: { content?: { data?: { type?: string; message?: string } } } }
+                    const data = payload.message?.content?.data
+                    return data?.type === 'error' && data.message === AGY_SIGN_IN_REQUIRED_MESSAGE
+                })
+                assert.ok(guidance.length <= 1, 'Repeated sign-in guidance before any arrival')
+                return reached(hub.rows, [...registration,
+                    { event: 'rpc-register', contains: ':abort"' },
+                    { event: 'update-metadata', contains: '"hapiMcpUrl"', result: 'success' },
+                ]) && guidance.length === 1
+            })
+        } else {
+            await wait('startup registration and native session acknowledgement', () => reached(hub.rows, [...registration,
+                // A resume writes the native id early and again once agy resumed.
+                { event: 'update-metadata', contains: '"agySessionId"', result: 'success', count: scenario.argv.includes('--resume') ? 3 : 1 },
+                { event: 'session-ready' }
+            ]))
+        }
+        if (scenario.skillLookup) {
+            const url = (hub.session.metadata as { hapiMcpUrl: string } | null)?.hapiMcpUrl
+            assert.ok(url, 'Missing HAPI MCP URL')
+            const client = new Client({ name: 'parity', version: '1' }, { capabilities: {} })
+            try {
+                await client.connect(new StreamableHTTPClientTransport(new URL(url)))
+                const result = await client.callTool({ name: 'skill_lookup', arguments: { name: scenario.skillLookup.name } })
+                assert.equal(result.isError, false)
+                assert.deepEqual(result.content, [{ type: 'text', text: scenario.skillLookup.text }])
+                hub.record('skill_lookup', [scenario.skillLookup.name, result.content])
+            } finally {
+                await client.close()
+            }
+        }
         const uploads = new Map<string, string>()
+        let killRpcSent = false
         for (const scripted of scenario.hubScript) {
-            const action = withUploads(scripted, uploads)
+            let action = withUploads(scripted, uploads)
+            if (options.killRpc && 'sendUpdate' in action && action.sendUpdate.metadata?.archivedBy === 'hub') {
+                const { sendUpdate, ...gates } = action
+                assert.equal(sendUpdate.metadata.lifecycleState, 'archived')
+                action = { ...gates, rpc: 'killSession', params: { expectedPid: '$pid', expectedProcessStartMarker: '$marker' },
+                    expectAck: { success: true } }
+                killRpcSent = true
+            }
             if (action.settledAlive) {
                 const expected = Object.entries(action.settledAlive)
                 await wait('settled heartbeat ' + JSON.stringify(action.settledAlive),
                     () => expected.every(([key, value]) => hub.latestAlive?.[key] === value))
             }
+            if (action.beforeMarker) {
+                const path = join(out, action.beforeMarker)
+                await wait(action.beforeMarker, () => existsSync(path))
+            }
             const start = hub.rows.length
-            await hub.execute(action, () => child!.kill('SIGTERM'), { pid, marker })
+            const execute = () => hub.execute(action, () => child!.kill('SIGTERM'), { pid, marker })
+            if (action.beforeMarker && action.beforeMarker === scenario.expectStartup?.retiredProbe) {
+                await probes.duringShutdown(join(out, action.beforeMarker), execute)
+            } else {
+                await execute()
+            }
             for (const gate of action.release ?? []) {
                 await wait(JSON.stringify(gate.after), () => reached(hub.rows.slice(start), gate.after))
+                if (gate.beforeReady) assert.ok(!reached(hub.rows, { event: 'session-ready' }), 'Ready before the session/new reply')
                 writeFileSync(join(out, gate.marker), '')
             }
             const fences = action.until
@@ -207,8 +327,27 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
                 uploads.set(action.capture, path)
             }
         }
+        if (options.killRpc) assert.ok(killRpcSent, 'Missing killSession action')
         await wait('clean exit', () => exited)
         assert.equal(child.exitCode, 0, output)
+        const launches: { argv: string[]; stdin: { method?: string }[] }[] = readLaunches(out)
+        if (scenario.expectStartup) {
+            const { attempts, probes, ready, retiredProbe } = scenario.expectStartup
+            const agents = launches.filter(log => log.argv[0] === 'acp')
+            const count = (event: string) => hub.rows.filter(row => row.event === event).length
+            assert.equal(agents.length, attempts, 'ACP attempts')
+            assert.equal(launches.filter(log => log.argv.includes('models')).length, probes, 'Account probes')
+            assert.equal(count('session-ready'), ready, 'Ready events')
+            assert.equal(count('POST /cli/sessions'), 1, 'Hub session adoptions')
+            assert.equal(count('POST /session-started'), 1, 'Runner webhooks')
+            if (ready === 0) {
+                assert.ok(!hub.rows.some(row => row.event === 'update-metadata' && JSON.stringify(row.args).includes('"agySessionId"')),
+                    'Native session ID published before sign-in')
+                assert.equal(count('messages-consumed'), 0, 'Queued messages consumed before sign-in')
+                assert.ok(!agents.some(log => log.stdin.some(frame => frame.method === 'session/prompt')), 'Prompt before sign-in')
+            }
+            if (retiredProbe) assertAgyProcessRetired(join(out, retiredProbe))
+        }
         // Each `expectOrder` row first appears after the previous one first appeared.
         let previous = -1
         for (const fence of scenario.expectOrder ?? []) {
@@ -225,7 +364,7 @@ export async function runAgy(name: string, binary?: string, options: { rust?: bo
         const decoded = JSON.parse(execFileSync(bun, [join(parity, 'decode.ts')], {
             input: JSON.stringify(rows), encoding: 'utf8', cwd
         }))
-        const logs = tokenizeUploads(readLaunches(out), uploads)
+        const logs = tokenizeUploads(launches, uploads)
         const compiledRuntime = join(home, 'runtime', pkg.version)
         const runtimeDir = binary && (hub.session.metadata as { happyLibDir?: string } | null)?.happyLibDir === compiledRuntime
             ? compiledRuntime : cli

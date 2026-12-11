@@ -1,0 +1,12 @@
+{"config":{"probes":[{"stderr":"Please sign in to view available models\n","exit":1},{"stderr":"Please sign in to view available models\n","exit":1,"entered":"probe-pending","awaitMarker":"cancel-acked"},{"stderr":"Please sign in to view available models\n","exit":1},{"stdout":"gemini-3.7-flash-high\n"}]}}
+{"invocation":1,"await":"initialize","reply":{}}
+{"invocation":2,"await":"initialize","reply":{}}
+{"invocation":3,"await":"initialize","reply":{}}
+{"invocation":4,"await":"initialize","reply":{}}
+{"invocation":5,"await":"session/new","entered":"session-new-pending"}
+{"invocation":5,"awaitMarker":"allow-session-new"}
+{"invocation":5,"reply":{"sessionId":"c3333333-3333-4333-8333-333333333333"}}
+{"invocation":5,"await":"session/prompt","match":{"prompt":[{"type":"text","text":"keep this\nsigned in"}]}}
+{"invocation":5,"notify":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Delivered after sign-in"}}}
+{"invocation":5,"awaitMarker":"answer-seen"}
+{"invocation":5,"reply":{"stopReason":"end_turn","usage":{"inputTokens":120,"outputTokens":7,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":3,"totalTokens":130}}}

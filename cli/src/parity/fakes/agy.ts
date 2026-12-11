@@ -14,7 +14,8 @@
  * {"config": {"imagePrompts": true}} makes the default `initialize` advertise image prompts.
  */
 import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -22,6 +23,7 @@ import { claimLaunch } from '../launchLog'
 
 type Frame = Record<string, any>
 type Step = Record<string, any>
+type ProbeStep = { stdout?: string; stderr?: string; exit?: number; entered?: string; awaitMarker?: string }
 
 const out = process.env.PARITY_OUT!
 const argv = process.argv.slice(2)
@@ -40,7 +42,6 @@ if (kind === 'version') {
     console.log(process.env.PARITY_AGY_VERSION ?? '1.5.3')
     process.exit(0)
 }
-if (kind === 'probe') process.exit(1)
 
 function matches(actual: any, expected: any): boolean {
     if (expected === null || typeof expected !== 'object') return actual === expected
@@ -61,6 +62,27 @@ async function waitMarker(name: string) {
 
 const lines = readFileSync(process.env.PARITY_AGENT_SCRIPT!, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
 const header: Step = lines[0]?.config ? lines.shift().config : {}
+const probe: ProbeStep | undefined = kind === 'probe' ? header.probes?.[launch.index - 1] : undefined
+if ((probe?.awaitMarker || header.holdOnStdinClose) && process.env.PARITY_PROBE_SOCKET) {
+    const monitor = connect(process.env.PARITY_PROBE_SOCKET)
+    monitor.on('error', () => process.exit(1))
+    monitor.on('close', () => process.exit(1))
+    monitor.on('end', () => process.exit(1))
+    monitor.write(process.pid + '\n')
+    await new Promise<void>(resolve => monitor.once('data', () => resolve()))
+}
+if (kind === 'probe') {
+    if (!probe) process.exit(1)
+    if (probe.stdout) writeFileSync(process.stdout.fd, probe.stdout)
+    if (probe.stderr) writeFileSync(process.stderr.fd, probe.stderr)
+    if (probe.entered) {
+        const marker = join(out, probe.entered)
+        writeFileSync(marker + '.tmp', String(process.pid))
+        renameSync(marker + '.tmp', marker)
+    }
+    if (probe.awaitMarker) await waitMarker(probe.awaitMarker)
+    process.exit(probe.exit ?? 0)
+}
 const script: Step[] = lines.filter(step => !step.invocation || step.invocation === launch.index)
 const sessionId: string = header.sessionId ?? 'c3333333-3333-4333-8333-333333333333'
 const scripted = new Set(script.filter(step => step.await).map(step => step.await as string))
@@ -117,7 +139,7 @@ input.on('line', line => {
     inbox.push(frame)
     wake?.()
 })
-input.on('close', () => process.exit(0))
+if (!header.holdOnStdinClose) input.on('close', () => process.exit(0))
 
 async function take(method: string, match: unknown): Promise<Frame> {
     for (;;) {
@@ -142,6 +164,7 @@ try {
         if (step.await) {
             last = await take(step.await, step.match)
             if (step.as) named.set(step.as, last)
+            if (step.entered) writeFileSync(join(out, step.entered), String(process.pid))
             if (step.reply !== undefined) send({ id: last.id, result: step.reply })
             if (step.error !== undefined) send({ id: last.id, error: step.error })
         } else if (step.reply !== undefined) {

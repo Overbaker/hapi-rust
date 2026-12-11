@@ -4,6 +4,7 @@
 use super::{
     hapi_mcp::{self, Bridge, NativeNames},
     model_selection::{agy_acp_mode_for_permission, resolve_agy_acp_model_id},
+    models::{self, Account},
     prompt_content::{
         agy_image_attachments_for, build_agy_prompt_content, js_trim, AgyImageAttachment,
         SessionUploads, UploadAccess,
@@ -21,11 +22,15 @@ use super::{
         AgyOpenBackgroundCommand, AgyReactiveInspection, AgyReactiveTimingConfig,
         AgySyntheticCommandMatch, AgyTranscriptStep, AGY_WAKEUP_CONTINUE_PROMPT,
     },
+    run::{start_decision, StartDecision},
     swarm_board::{format_agy_swarm_board, parse_agy_swarm_board_command},
     title::{apply_title_fallback, TitleSync},
     tool_cards::{background_command_result, map_agy_tool_call, map_agy_tool_result},
 };
-use futures_util::FutureExt;
+use futures_util::{
+    future::{BoxFuture, Shared},
+    FutureExt,
+};
 use hapi_wrapper_core::{
     acp::{
         backend::{image_echo_token, Backend, Sink, SteerResult, Update},
@@ -34,10 +39,10 @@ use hapi_wrapper_core::{
         tool_lifetimes::parse_lifetime_id,
         transport::AcpError,
         AgentMessage, AvailableCommand, FormElicitationRequest, FormElicitationResponse,
-        PermissionRequest, PermissionResponse, ToolCall, Usage,
+        PermissionRequest, ToolCall, Usage,
     },
     agent::message_converter::{convert_agent_message, num},
-    queue::{MessageQueue2, Reservation},
+    queue::{Batch, MessageQueue2, Reservation},
     session::{client::SessionClient, metadata::now},
     watch::DirWatch,
 };
@@ -54,10 +59,12 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, oneshot, Notify},
+    sync::{mpsc, oneshot, watch, Notify},
     time::Instant,
 };
 
+const SIGN_IN_REQUIRED: &str =
+    "Antigravity is not signed in. Sign in with the agy CLI, then send a message.";
 const STEER_CANCEL_GRACE: Duration = Duration::from_secs(3);
 const CANCEL_HARD_STOP: Duration = Duration::from_secs(10);
 const PROMPT_SEND_POLL: Duration = Duration::from_millis(50);
@@ -128,6 +135,7 @@ pub struct Session {
     pub client: Arc<SessionClient>,
     pub queue: Mutex<MessageQueue2<Value>>,
     pub changed: Notify,
+    arrivals: watch::Sender<u64>,
     pub mode: Mutex<Value>,
     pub cwd: String,
     thinking: AtomicBool,
@@ -142,10 +150,15 @@ impl Session {
         cwd: String,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<Command>) {
         let (tx, rx) = mpsc::unbounded_channel();
+        let (arrivals, _) = watch::channel(0);
+        let count = arrivals.clone();
+        let mut queue = MessageQueue2::new(mode_key);
+        queue.on_message = Some(Box::new(move |_, _| count.send_modify(|seq| *seq += 1)));
         (
             Arc::new(Self {
                 client,
-                queue: Mutex::new(MessageQueue2::new(mode_key)),
+                queue: Mutex::new(queue),
+                arrivals,
                 changed: Notify::new(),
                 mode: Mutex::new(mode),
                 cwd,
@@ -165,6 +178,11 @@ impl Session {
     }
     pub fn stops(&self) -> u64 {
         self.stops.load(Ordering::SeqCst)
+    }
+    #[cfg(test)]
+    pub(super) fn close_queue(&self) {
+        self.queue.lock().unwrap().close();
+        self.changed.notify_one();
     }
     fn question_arrived(&self) -> ArrivingQuestion {
         self.arriving_questions.fetch_add(1, Ordering::SeqCst);
@@ -504,9 +522,33 @@ impl SteerPrep {
 }
 
 enum Work {
-    Batch(hapi_wrapper_core::queue::Batch<Value>),
+    Batch(Batch<Value>),
     Wakeup,
     Exit,
+}
+
+fn batch_local_ids(batch: &Batch<Value>) -> Vec<String> {
+    batch
+        .items
+        .iter()
+        .filter_map(|item| item.local_id.as_ref())
+        .filter(|id| !id.is_empty())
+        .cloned()
+        .collect()
+}
+
+#[derive(Debug)]
+enum StartError {
+    Ended,
+    Wait,
+    Fresh,
+    Acp(AcpError),
+}
+
+impl From<AcpError> for StartError {
+    fn from(error: AcpError) -> Self {
+        Self::Acp(error)
+    }
 }
 
 pub struct Launcher {
@@ -517,12 +559,15 @@ pub struct Launcher {
     up_tx: Sink,
     up_rx: mpsc::UnboundedReceiver<Update>,
     make_backend: Box<dyn Fn() -> Backend + Send>,
+    pub(super) probe: Box<dyn Fn() -> BoxFuture<'static, Account> + Send>,
+    retiring: Option<Shared<BoxFuture<'static, ()>>>,
+    startup_lists: Option<Vec<oneshot::Sender<Value>>>,
     backend: Option<Backend>,
     permissions: Option<Arc<AcpPermissionHandler>>,
     turn_mode: Arc<Mutex<Option<String>>>,
     clock: Arc<Mutex<Option<GenerationClock>>>,
     title: Arc<TitleSync>,
-    commands: Arc<Mutex<Option<Vec<AvailableCommand>>>>,
+    commands: watch::Sender<Option<Vec<AvailableCommand>>>,
     brain: PathBuf,
     acp_id: Option<String>,
     default_model: Option<String>,
@@ -572,7 +617,7 @@ impl Launcher {
     pub fn new(
         s: Arc<Session>,
         cmd: mpsc::UnboundedReceiver<Command>,
-        initial: Backend,
+        initial: Option<Backend>,
         make_backend: Box<dyn Fn() -> Backend + Send>,
         brain: PathBuf,
     ) -> Self {
@@ -588,12 +633,15 @@ impl Launcher {
             up_tx,
             up_rx,
             make_backend,
-            backend: Some(initial),
+            backend: initial,
+            probe: Box::new(|| models::probe_account().boxed()),
+            retiring: None,
+            startup_lists: None,
             permissions: None,
             turn_mode: Arc::default(),
             clock: Arc::default(),
             title,
-            commands: Arc::default(),
+            commands: watch::channel(None).0,
             brain,
             acp_id: None,
             default_model: None,
@@ -643,7 +691,7 @@ impl Launcher {
                 .is_some_and(Backend::is_transport_alive)
     }
 
-    pub async fn run(&mut self, resume: Option<String>) -> io::Result<()> {
+    pub async fn run(&mut self, resume: Option<String>, fresh: bool) -> io::Result<()> {
         self.s.steering(false);
         self.s.client.metadata.update(|m| {
             let mut m = m.clone();
@@ -663,34 +711,83 @@ impl Launcher {
             self.finish_kill();
             return Ok(());
         }
-        if let Err(e) = self.start_backend(resume).await {
-            if self.exiting {
-                self.finish_kill();
-                return Ok(());
+        let mut waiting = self.backend.is_none();
+        let mut since = *self.s.arrivals.borrow();
+        let mut fresh = fresh;
+        loop {
+            if waiting {
+                if self
+                    .startup_operation(std::future::ready(()))
+                    .await
+                    .is_none()
+                {
+                    self.finish_kill();
+                    return Ok(());
+                }
+                self.report_turn_error(SIGN_IN_REQUIRED);
+                let mut arrivals = self.s.arrivals.subscribe();
+                let next = async { arrivals.wait_for(|n| *n != since).await.map(|n| *n) };
+                let Some(Ok(sequence)) = self.startup_operation(next).await else {
+                    self.finish_kill();
+                    return Ok(());
+                };
+                since = sequence;
+                fresh = false;
             }
-            let message = format!(
-                "Failed to start agy acp (requires Antigravity CLI 1.5.0 or newer): {}",
-                error_text(&e)
-            );
-            self.report_turn_error(&message);
-            return Err(io::Error::other(message));
+            match self.start_backend(resume.as_deref(), fresh).await {
+                Ok(()) => break,
+                Err(StartError::Wait) => waiting = true,
+                Err(StartError::Ended) => {
+                    self.finish_kill();
+                    return Ok(());
+                }
+                Err(StartError::Acp(e)) => {
+                    let message = format!(
+                        "Failed to start agy acp (requires Antigravity CLI 1.5.0 or newer): {}",
+                        error_text(&e)
+                    );
+                    self.report_turn_error(&message);
+                    self.restore_queued_prompts()?;
+                    return Err(io::Error::other(message));
+                }
+                Err(StartError::Fresh) => unreachable!(),
+            }
         }
         while !self.exiting {
             match self.next_work().await? {
                 Work::Exit => break,
                 Work::Wakeup => self.run_wakeup().await,
                 Work::Batch(b) => {
-                    let ids = b
-                        .items
-                        .iter()
-                        .filter_map(|i| i.local_id.clone())
-                        .filter(|s| !s.is_empty())
-                        .collect();
+                    let ids = batch_local_ids(&b);
                     self.run_turn(b.message, b.mode, ids, false, None).await;
                 }
             }
         }
         self.finish_kill();
+        Ok(())
+    }
+
+    fn restore_queued_prompts(&self) -> io::Result<()> {
+        let mut queue = self.s.queue.lock().unwrap();
+        let mut ids = Vec::new();
+        let mut texts = Vec::new();
+        while let Some(batch) = queue.collect(false)? {
+            for item in batch
+                .items
+                .into_iter()
+                .filter(|item| item.internal.is_none())
+            {
+                if let Some(id) = item.local_id.filter(|id| !id.is_empty()) {
+                    ids.push(id);
+                }
+                texts.push(item.message);
+            }
+        }
+        if !texts.is_empty() {
+            self.s.client.messages_consumed(&ids, false, false);
+            self.s
+                .event(json!({"type":"abort-restore","text":texts.join("\n")}));
+        }
         Ok(())
     }
 
@@ -717,9 +814,13 @@ impl Launcher {
     /// Ends the session's agent: late requests are cancelled, not approved.
     pub async fn cleanup(&mut self) {
         self.final_writes();
+        if let Some(retiring) = self.retiring.take() {
+            retiring.await;
+        }
         if let Some(b) = self.backend.take() {
             b.disconnect().await;
         }
+        self.finish_startup_lists();
         self.stop_bridge();
     }
 
@@ -734,29 +835,105 @@ impl Launcher {
 
     // ---- backend lifecycle -------------------------------------------------
 
-    async fn start_backend(&mut self, resume: Option<String>) -> Result<(), AcpError> {
+    async fn startup_operation<T>(&mut self, operation: impl Future<Output = T>) -> Option<T> {
+        tokio::pin!(operation);
+        let session = self.s.clone();
+        loop {
+            let changed = session.changed.notified();
+            let closed = self.exiting || session.queue.lock().unwrap().is_closed();
+            tokio::select! {
+                biased;
+                command = self.cmd.recv() => match command {
+                    Some(Command::Kill(done)) => {
+                        self.exiting = true;
+                        self.kill_reply.push(done);
+                        self.stop_bridge();
+                        self.handle_abort().await;
+                        return None;
+                    }
+                    Some(command) => self.idle_command(command).await,
+                    None => return None,
+                },
+                _ = std::future::ready(()), if closed => return None,
+                _ = changed => {},
+                result = &mut operation => return Some(result),
+            }
+        }
+    }
+
+    async fn classify_start(&mut self, error: AcpError, fresh: bool) -> StartError {
+        let probe = (self.probe)();
+        match self
+            .startup_operation(probe)
+            .await
+            .map(|account| start_decision(account, fresh))
+        {
+            None => StartError::Ended,
+            Some(StartDecision::Wait) => StartError::Wait,
+            Some(StartDecision::Fresh) => StartError::Fresh,
+            Some(StartDecision::Fail) => StartError::Acp(error),
+        }
+    }
+
+    fn finish_startup_lists(&mut self) {
+        if let Some(replies) = self.startup_lists.take().filter(|v| !v.is_empty()) {
+            self.answer_slash_commands(replies);
+        }
+    }
+
+    async fn start_backend(
+        &mut self,
+        resume: Option<&str>,
+        mut fresh: bool,
+    ) -> Result<(), StartError> {
+        loop {
+            self.startup_lists = Some(Vec::new());
+            let result = self.start_backend_once(resume, fresh).await;
+            self.finish_startup_lists();
+            if !matches!(result, Err(StartError::Fresh)) {
+                return result;
+            }
+            fresh = true;
+        }
+    }
+
+    async fn start_backend_once(
+        &mut self,
+        resume: Option<&str>,
+        fresh: bool,
+    ) -> Result<(), StartError> {
         let backend = match self.backend.clone() {
             Some(b) if !self.backend_lost => b,
-            _ => (self.make_backend)(),
+            _ => {
+                self.startup_operation(std::future::ready(()))
+                    .await
+                    .ok_or(StartError::Ended)?;
+                (self.make_backend)()
+            }
         };
         self.backend = Some(backend.clone());
         self.backend_lost = false;
-        let result = self.start_backend_inner(&backend, resume).await;
-        if result.is_err() {
-            self.backend_lost = true;
-            if self.backend.as_ref().is_some_and(|b| b.same(&backend)) {
-                self.backend = None;
-            }
-            self.retire(backend).await;
+        let Err(error) = self.start_backend_inner(&backend, resume, fresh).await else {
+            return Ok(());
+        };
+        self.backend_lost = true;
+        self.backend = None;
+        self.retire(backend).await;
+        if self.exiting || self.s.queue.lock().unwrap().is_closed() {
+            return Err(StartError::Ended);
         }
-        result
+        Err(match error {
+            StartError::Acp(error) => self.classify_start(error, fresh).await,
+            classified => classified,
+        })
     }
 
     async fn start_backend_inner(
         &mut self,
         backend: &Backend,
-        resume: Option<String>,
-    ) -> Result<(), AcpError> {
+        resume: Option<&str>,
+        fresh: bool,
+    ) -> Result<(), StartError> {
         let (client, title) = (self.s.client.clone(), self.title.clone());
         backend.on_session_title(Some(Arc::new(move |_, t| title.sync(&client, t))));
         let (client, commands) = (self.s.client.clone(), self.commands.clone());
@@ -765,7 +942,9 @@ impl Launcher {
         })));
         let s = self.s.clone();
         backend.on_stderr_error(Some(Arc::new(move |e| s.notice(&e.message))));
-        backend.initialize().await?;
+        self.startup_operation(backend.initialize())
+            .await
+            .ok_or(StartError::Ended)??;
         let meta = backend.supports_antigravity_system_prompt_append().then(|| {
             let disabled = matches!(
                 std::env::var("HAPI_DISABLE_PEER_TOOLS")
@@ -792,23 +971,38 @@ impl Launcher {
         backend.set_session_config(servers, meta);
         let cwd = self.s.cwd.clone();
         let mut id = None;
-        if let Some(r) = resume.as_deref() {
-            let resumed = if backend.supports_session_resume() {
-                backend.resume_session(r, &cwd).await
-            } else {
-                Err(AcpError::other("agy acp does not advertise session/resume"))
-            };
-            match resumed {
-                Ok(v) => id = Some(v),
-                Err(_) => self
-                    .s
-                    .notice("Antigravity could not resume the conversation; starting a new one."),
+        if let Some(r) = resume {
+            if backend.supports_session_resume() {
+                match self
+                    .startup_operation(backend.resume_session(r, &cwd))
+                    .await
+                    .ok_or(StartError::Ended)?
+                {
+                    Ok(native) if !native.is_empty() => id = Some(native),
+                    Ok(_) => {}
+                    Err(error) => match self.classify_start(error, fresh).await {
+                        StartError::Acp(_) => {}
+                        classified => return Err(classified),
+                    },
+                }
+            }
+            if id.is_none() {
+                self.s
+                    .notice("Antigravity could not resume the conversation; starting a new one.");
             }
         }
         let id = match id {
             Some(id) => id,
             None => {
-                let id = backend.new_session(&cwd).await?;
+                let id = self
+                    .startup_operation(backend.new_session(&cwd))
+                    .await
+                    .ok_or(StartError::Ended)??;
+                if id.is_empty() {
+                    return Err(
+                        AcpError::other("Invalid session/new response from ACP agent").into(),
+                    );
+                }
                 self.bg.clear();
                 self.native_tool_names.lock().unwrap().clear();
                 self.aliases.clear();
@@ -886,6 +1080,7 @@ impl Launcher {
         })));
         self.permissions = Some(permissions);
         backend.refresh_session_info(&id, &cwd);
+        tokio::task::yield_now().await;
         Ok(())
     }
 
@@ -897,22 +1092,33 @@ impl Launcher {
         }
         self.backend_lost = true;
         let id = self.acp_id.clone();
-        self.start_backend(id).await
+        self.start_backend(id.as_deref(), false)
+            .await
+            .map_err(|error| match error {
+                StartError::Acp(error) => error,
+                StartError::Wait => AcpError::other(SIGN_IN_REQUIRED),
+                StartError::Ended => AcpError::other("ACP start aborted"),
+                StartError::Fresh => unreachable!(),
+            })
     }
 
     async fn retire(&mut self, backend: Backend) {
         backend.on_available_commands(None);
-        let b = backend.clone();
-        backend.on_permission_request(Some(Arc::new(move |r: PermissionRequest| {
-            b.respond_to_permission(&r, PermissionResponse::Cancelled)
-        })));
+        backend.on_permission_request(None);
         backend.on_form_elicitation(Some(Arc::new(|_| {
             Box::pin(async { FormElicitationResponse::Cancel })
         })));
         if let Some(p) = self.permissions.take() {
             p.cancel_all("Antigravity stopped");
         }
-        backend.disconnect().await;
+        let retiring = tokio::spawn(async move { backend.disconnect().await })
+            .map(|_| ())
+            .boxed()
+            .shared();
+        self.retiring = Some(retiring.clone());
+        self.startup_operation(retiring.clone()).await;
+        retiring.await;
+        self.retiring = None;
     }
 
     async fn apply_turn_config(&mut self, backend: &Backend, id: &str, mode: &Value) -> bool {
@@ -1277,8 +1483,11 @@ impl Launcher {
                 self.finish_kill();
             }
             Command::ListSlashCommands(reply) => {
-                let v = self.list_slash_commands().await;
-                let _ = reply.send(v);
+                if let Some(replies) = &mut self.startup_lists {
+                    replies.push(reply);
+                } else {
+                    self.answer_slash_commands(vec![reply]);
+                }
             }
             Command::Question(_, reply, _) => {
                 let _ = reply.send(FormElicitationResponse::Cancel);
@@ -1476,8 +1685,10 @@ impl Launcher {
         }
     }
 
-    async fn list_slash_commands(&mut self) -> Value {
-        if self.commands.lock().unwrap().is_none() && self.alive() {
+    fn answer_slash_commands(&self, replies: Vec<oneshot::Sender<Value>>) {
+        let mut commands = self.commands.subscribe();
+        let live = self.alive();
+        if commands.borrow().is_none() && live {
             if let Some(b) = &self.backend {
                 let existing = b.available_commands(self.acp_id.as_deref());
                 if !existing.is_empty() {
@@ -1485,8 +1696,18 @@ impl Launcher {
                 }
             }
         }
-        let negotiated = self.commands.lock().unwrap().clone().unwrap_or_default();
-        super::slash_commands::list(std::path::Path::new(&self.s.cwd), &negotiated).await
+        let cwd = self.s.cwd.clone();
+        let deadline = Instant::now() + Duration::from_millis(250);
+        tokio::spawn(async move {
+            if live && commands.borrow().is_none() {
+                let _ = tokio::time::timeout_at(deadline, commands.wait_for(Option::is_some)).await;
+            }
+            let negotiated = commands.borrow().clone().unwrap_or_default();
+            let list = super::slash_commands::list(std::path::Path::new(&cwd), &negotiated).await;
+            for reply in replies {
+                let _ = reply.send(list.clone());
+            }
+        });
     }
 
     async fn begin_kill(&mut self) {
@@ -1658,10 +1879,12 @@ impl Launcher {
         let mut relaunched = false;
         if !self.alive() {
             if let Err(e) = self.relaunch().await {
-                self.report_turn_error(&format!(
-                    "Failed to restart Antigravity: {}",
-                    error_text(&e)
-                ));
+                if !self.exiting && self.turn.as_ref().is_some_and(|t| !t.aborted) {
+                    self.report_turn_error(&format!(
+                        "Failed to restart Antigravity: {}",
+                        error_text(&e)
+                    ));
+                }
                 self.restore_prompt(message);
                 return;
             }
@@ -2002,8 +2225,7 @@ impl Launcher {
                 }
             }
             Command::ListSlashCommands(reply) => {
-                let v = self.list_slash_commands().await;
-                let _ = reply.send(v);
+                self.answer_slash_commands(vec![reply]);
             }
             Command::Question(r, reply, arriving) => self.handle_question(r, reply, arriving),
         }
@@ -2920,10 +3142,10 @@ async fn restore_reservation(s: &Session, r: &Reservation<Value>, id: &str) {
 
 fn record_commands(
     client: &SessionClient,
-    store: &Mutex<Option<Vec<AvailableCommand>>>,
+    store: &watch::Sender<Option<Vec<AvailableCommand>>>,
     list: &[AvailableCommand],
 ) {
-    *store.lock().unwrap() = Some(list.to_vec());
+    store.send_replace(Some(list.to_vec()));
     let names: Vec<String> = list.iter().map(|c| c.name.clone()).collect();
     client.metadata.update(move |m| {
         let mut m = m.clone();
@@ -3299,7 +3521,7 @@ mod tests {
                 let mut launcher = Launcher::new(
                     s.clone(),
                     cmd,
-                    backend.clone(),
+                    Some(backend.clone()),
                     Box::new(|| unreachable!("the fixture keeps its agy")),
                     dir.path().join("brain"),
                 );
@@ -3309,7 +3531,7 @@ mod tests {
                     entered: entered_tx,
                     release: Mutex::new(released),
                 });
-                launcher.start_backend(None).await.unwrap();
+                launcher.start_backend(None, false).await.unwrap();
                 assert!(client.metadata.drain().await, "hub connected");
                 let image = image.to_string_lossy().into_owned();
                 let fixture = Self {
@@ -3501,6 +3723,72 @@ mod tests {
 
         fn changed() -> Value {
             steer_error(TURN_CHANGED)
+        }
+
+        #[tokio::test]
+        async fn kill_session_preserves_preparing_and_dispatched_steers() {
+            use crate::flavors::agy::run::kill_session;
+            for dispatched in [false, true] {
+                let (mut f, mut launcher) = Fixture::start(&[
+                    json!({"await":"session/prompt","as":"main"}),
+                    json!({"await":"session/prompt","as":"steer"}),
+                ])
+                .await;
+                let main = f.main_prompt(&mut launcher).await;
+                let steer = f.steer("local-2");
+                take_command(&mut launcher).await;
+                take_event(&mut launcher).await;
+                f.entered.recv().await.unwrap();
+                let done = if dispatched {
+                    f.release.send(()).unwrap();
+                    take_event(&mut launcher).await;
+                    assert_eq!(answer(steer).await, json!({"steered":true}));
+                    let done = kill_session(&f.s);
+                    take_command(&mut launcher).await;
+                    while !launcher.turn.as_ref().unwrap().steers[0].settled {
+                        take_event(&mut launcher).await;
+                    }
+                    done
+                } else {
+                    let done = kill_session(&f.s);
+                    f.release.send(()).unwrap();
+                    take_event(&mut launcher).await;
+                    assert_eq!(answer(steer).await, changed());
+                    assert_eq!(f.pending(), ["local-2"]);
+                    assert_eq!(f.steer_states().await, states("local-2"));
+                    take_command(&mut launcher).await;
+                    done
+                };
+                launcher.finish_turn().await;
+                done.await.unwrap();
+                main.await.unwrap();
+                assert!(f.client.flush(LIMIT).await);
+                let snapshot = f.hub("snapshot", Value::Null).await;
+                assert_eq!(
+                    snapshot["emitted"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e["event"] == "messages-indeterminate"
+                            && e["payload"]["localIds"] == json!(["local-2"])),
+                    dispatched
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn retired_backend_releases_its_listeners() {
+            let (f, mut launcher) = Fixture::start(&[]).await;
+            let witness = Arc::new(());
+            let released = Arc::downgrade(&witness);
+            let backend = launcher.backend.take().unwrap();
+            backend.on_session_title(Some(Arc::new(move |_, _| {
+                std::hint::black_box(&witness);
+            })));
+            launcher.retire(backend).await;
+            drop(f);
+            drop(launcher);
+            until(|| released.upgrade().is_none()).await;
         }
 
         #[tokio::test]

@@ -1,0 +1,11 @@
+{"config":{"probes":[{"stderr":"Authentication required\n","exit":1}]}}
+{"invocation":1,"await":"session/new","error":{"code":-32000,"message":"Authentication required"}}
+{"invocation":1,"await":"session/new","error":{"code":-32000,"message":"Authentication required"}}
+{"invocation":1,"await":"session/new","error":{"code":-32000,"message":"Authentication required"}}
+{"invocation":2,"await":"session/new","entered":"session-new-pending"}
+{"invocation":2,"awaitMarker":"allow-session-new"}
+{"invocation":2,"reply":{"sessionId":"c3333333-3333-4333-8333-333333333333"}}
+{"invocation":2,"await":"session/prompt","match":{"prompt":[{"type":"text","text":"signed in"}]}}
+{"invocation":2,"notify":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Delivered after sign-in"}}}
+{"invocation":2,"awaitMarker":"answer-seen"}
+{"invocation":2,"reply":{"stopReason":"end_turn","usage":{"inputTokens":120,"outputTokens":7,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":3,"totalTokens":130}}}
