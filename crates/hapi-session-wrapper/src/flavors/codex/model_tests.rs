@@ -94,8 +94,26 @@ struct Model {
     projection: projection::Projection,
     permissions: permissions::Permissions,
     questions: async_questions::AsyncQuestions,
+    replays: HashMap<u64, projection::ReplayCursor>,
+    next: u64,
 }
 impl Model {
+    fn step(&mut self, mut cursor: projection::ReplayCursor) -> Result<Value, String> {
+        if self.projection.advance(&mut cursor, &mut self.sink)? == projection::Step::Done {
+            return Ok(Value::Null);
+        }
+        if let Some((turn, item)) = cursor.compaction_request() {
+            let found = projection::Host::compaction(&mut self.sink, "", turn, item, true);
+            cursor.resolve_compaction(found);
+        }
+        let alias = cursor
+            .alias_request()
+            .map(|(id, content)| json!([id, content]));
+        self.next += 1;
+        let sent = cursor.sent();
+        self.replays.insert(self.next, cursor);
+        Ok(json!({"token":self.next,"alias":alias,"sent":sent}))
+    }
     fn call(&mut self, op: &str, a: &Value) -> Result<Value, String> {
         let p = &mut self.projection;
         let sink = &mut self.sink;
@@ -109,22 +127,42 @@ impl Model {
                 Value::Null
             }
             "titleRevision" => json!(p.title_revision()),
-            "notify" | "history" => {
+            "notify" => {
                 sink.metadata = a[5].clone();
                 sink.aliases = a[4].as_array().unwrap().iter().rev().cloned().collect();
                 if a.get(6).is_some() {
                     sink.thread = a[6].clone();
                 }
-                if op == "notify" {
-                    p.notification(sink, s, id, a[2].as_str(), a[3].as_i64().unwrap())?;
-                } else {
-                    if val["id"] == p.thread {
-                        sink.thread = val.clone();
-                    }
-                    p.history_at(sink, val, id.as_u64().unwrap(), a[2] != false)?;
-                }
+                p.notification(sink, s, id, a[2].as_str(), a[3].as_i64().unwrap())?;
                 assert!(sink.aliases.is_empty());
                 Value::Null
+            }
+            "historyBegin" => {
+                sink.metadata = a[3].clone();
+                if val["id"] == p.thread {
+                    sink.thread = val.clone();
+                }
+                let cursor = projection::ReplayCursor::new(
+                    val["turns"].clone(),
+                    id.as_u64().unwrap(),
+                    a[2] != false,
+                )
+                .yield_at_sends();
+                return self.step(cursor);
+            }
+            "historyResume" => {
+                let mut cursor = self
+                    .replays
+                    .remove(&val.as_u64().unwrap())
+                    .ok_or("unknown replay")?;
+                sink.metadata = a[2].clone();
+                if cursor.alias_request().is_some() {
+                    cursor.resolve_alias(match a[3].as_str() {
+                        Some(e) => Err(e.into()),
+                        None => Ok(id.as_array().cloned()),
+                    });
+                }
+                return self.step(cursor);
             }
             "turnFor" => json!(p.turn_for(s)),
             "seed" => {
@@ -244,6 +282,8 @@ fn original_projection_and_permission_suites() {
                 ),
                 permissions: permissions::Permissions::new(args[4].as_str().unwrap_or("").into()),
                 questions: Default::default(),
+                replays: HashMap::new(),
+                next: 0,
             }
         });
         let result = if op == "new" {

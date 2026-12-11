@@ -123,9 +123,14 @@ pub struct Root {
     work: AsyncMutex<()>,
     controls: RwLock<()>,
     close_lock: AsyncMutex<()>,
-    notify: mpsc::UnboundedSender<(String, Value, Option<String>, i64, u64)>,
+    notify: mpsc::UnboundedSender<output::Work>,
+    chain: Mutex<output::Chain>,
+    aliases: Arc<output::Aliases>,
     generation: AtomicU64,
     notification_work: AsyncMutex<()>,
+    /// Runs where a replay stops at real I/O, before it is requeued.
+    #[cfg(test)]
+    stops: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 impl Root {
     pub async fn prepare(
@@ -172,8 +177,12 @@ impl Root {
             controls: Default::default(),
             close_lock: Default::default(),
             notify,
+            chain: Default::default(),
+            aliases: Default::default(),
             generation: 0.into(),
             notification_work: Default::default(),
+            #[cfg(test)]
+            stops: Default::default(),
         });
         if let Err(e) = root.connect().await {
             root.host.stop_bridge(&root.session.id);
@@ -181,22 +190,29 @@ impl Root {
         }
         let weak = Arc::downgrade(&root);
         tokio::spawn(async move {
-            while let Some((method, p, model, at, generation)) = notifications.recv().await {
+            while let Some(work) = notifications.recv().await {
                 let Some(root) = weak.upgrade() else {
                     break;
                 };
-                let _guard = root.notification_work.lock().await;
-                if root.closed.load(Ordering::Acquire)
-                    || root.generation.load(Ordering::Acquire) != generation
-                {
-                    continue;
-                }
-                if root
-                    .notification(&method, &p, model.as_deref(), at)
-                    .await
-                    .is_err()
-                {
-                    root.fail_attached();
+                match work {
+                    output::Work::Replay(replay) => root.resume_replay(replay),
+                    output::Work::Chained(head) => {
+                        // Each notification applies whole, and those admitted
+                        // behind it run before a replay requeued meanwhile.
+                        let mut next = Some(head);
+                        while let Some(work) = next {
+                            match work {
+                                output::Chained::Live(live) => {
+                                    root.apply_live(&live, &mut notifications).await
+                                }
+                                #[cfg(test)]
+                                output::Chained::Fence(done) => {
+                                    let _ = done.send(());
+                                }
+                            }
+                            next = root.next_chained();
+                        }
+                    }
                 }
             }
         });
@@ -380,7 +396,7 @@ impl Root {
         self.accept_settings(&self.host.settings_for(thread));
         self.capture_legacy_turns().await?;
         if owned {
-            self.history(thread, &response["thread"]).await?;
+            self.history(thread, response["thread"].take()).await?;
         }
         self.refresh().await?;
         self.children(true).await
@@ -634,13 +650,51 @@ impl Root {
             }
             self.publish();
         }
-        let _ = self.notify.send((
+        self.admit(output::Chained::Live(Box::new(output::Live {
             method,
             p,
             model,
-            now() as i64,
-            self.generation.load(Ordering::Acquire),
-        ));
+            at: now() as i64,
+            generation: self.generation.load(Ordering::Acquire),
+        })));
+    }
+    /// Applies a live notification whole. Replays stopped at real I/O keep
+    /// running while it waits: it may itself wait for one.
+    async fn apply_live(
+        self: &Arc<Self>,
+        live: &output::Live,
+        notifications: &mut mpsc::UnboundedReceiver<output::Work>,
+    ) {
+        let _guard = self.notification_work.lock().await;
+        if self.closed.load(Ordering::Acquire)
+            || self.generation.load(Ordering::Acquire) != live.generation
+        {
+            return;
+        }
+        let run = self.notification(&live.method, &live.p, live.model.as_deref(), live.at);
+        tokio::pin!(run);
+        let result = loop {
+            tokio::select! {
+                biased;
+                result = &mut run => break result,
+                Some(work) = notifications.recv() => match work {
+                    output::Work::Replay(replay) => self.resume_replay(replay),
+                    output::Work::Chained(work) => {
+                        debug_assert!(false, "the chain admits nothing while its head runs");
+                        self.requeue_chained(work);
+                    }
+                },
+            }
+        };
+        if result.is_err() {
+            self.fail_attached();
+        }
+    }
+    #[cfg(test)]
+    pub(super) async fn settled(&self) {
+        let (done, settled) = tokio::sync::oneshot::channel();
+        self.admit(output::Chained::Fence(done));
+        let _ = settled.await;
     }
     fn invalidate(self: &Arc<Self>) {
         self.stop_accepting();
@@ -750,7 +804,7 @@ impl Root {
                 if self.options.attached && matches!(method, "turn/started" | "turn/completed") {
                     // This snapshot may already contain later turns. Backfill
                     // traces only; queued notifications own lifecycle ordering.
-                    self.history_with(thread, &self.read_thread(thread, false).await?, false)
+                    self.history_with(thread, self.read_thread(thread, false).await?, false)
                         .await?;
                 }
                 self.project_live(thread, method, p, None, at).await?;
@@ -943,7 +997,7 @@ impl Root {
                 m
             });
         }
-        self.history(id, &thread).await.map_err(Error::Rejected)?;
+        self.history(id, thread).await.map_err(Error::Rejected)?;
         self.q().map_err(Error::Rejected)?.reconcile().await?;
         self.alive();
         Ok(())
@@ -1066,7 +1120,7 @@ impl Root {
                         .get_mut(&id)
                         .unwrap()
                         .reset();
-                    self.history(&id, &self.read_thread(&id, false).await?)
+                    self.history(&id, self.read_thread(&id, false).await?)
                         .await?;
                 }
                 Ok(())

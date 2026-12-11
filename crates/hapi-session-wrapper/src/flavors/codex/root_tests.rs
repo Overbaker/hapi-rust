@@ -1,7 +1,7 @@
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use hapi_wrapper_core::{config::Config, rest::Rest};
-use std::process::Stdio;
+use std::{collections::VecDeque, process::Stdio};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixListener,
@@ -15,6 +15,7 @@ struct Engine {
     packets: broadcast::Sender<Value>,
     calls: Mutex<Vec<Value>>,
     connections: AtomicU64,
+    deferred: tokio::sync::Notify,
 }
 impl Engine {
     fn start(path: &Path) -> Arc<Self> {
@@ -26,6 +27,7 @@ impl Engine {
             packets: broadcast::channel(32).0,
             calls: Mutex::new(vec![]),
             connections: 0.into(),
+            deferred: Default::default(),
         });
         let weak = Arc::downgrade(&engine);
         tokio::spawn(async move {
@@ -64,7 +66,7 @@ impl Engine {
                                         true
                                     } else {false}
                                 };
-                                if defer { continue; }
+                                if defer { e.deferred.notify_one(); continue; }
                                 reply
                             }
                         };
@@ -215,7 +217,18 @@ impl Fixture {
         Self::start(id, attached, json!({}), json!({})).await
     }
     async fn start(id: &str, attached: bool, resume: Value, activate: Value) -> Self {
+        Self::start_with(id, attached, resume, activate, |_| {}).await
+    }
+    /// `setup` prepares the working directory before the root is bound.
+    async fn start_with(
+        id: &str,
+        attached: bool,
+        resume: Value,
+        activate: Value,
+        setup: impl FnOnce(&Path),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        setup(dir.path());
         let endpoint = dir.path().join("engine.sock");
         let engine = Engine::start(&endpoint);
         let mut hub = Command::new("bun")
@@ -1010,4 +1023,552 @@ async fn plan_reports_indeterminate_refresh_and_settings_dispatch() {
         assert_eq!(result["code"], "indeterminate", "{method}: {result}");
         f.root.close(false).await;
     }
+}
+/// Message rows the hub received, in arrival order and in the shape
+/// root_oracle.test.ts records: `["user", localId, text]`,
+/// `["agent", localId, body]` and `["event", body]`.
+fn oracle_rows(snapshot: &Value) -> Vec<Value> {
+    snapshot["emitted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "message")
+        .map(|e| {
+            let (id, message) = (&e["payload"]["localId"], &e["payload"]["message"]);
+            if message["role"] == "user" {
+                json!(["user", id, message["content"]["text"]])
+            } else if message["content"]["type"] == "event" {
+                json!(["event", message["content"]["data"]])
+            } else {
+                json!(["agent", id, message["content"]["data"]])
+            }
+        })
+        .collect()
+}
+/// Waits until every live notification admitted so far has finished.
+async fn settle(root: &Root) {
+    timeout(Duration::from_secs(5), root.settled())
+        .await
+        .unwrap();
+    assert!(root.session.flush(Duration::from_secs(5)).await);
+}
+fn substitute(value: &Value, dir: &str) -> Value {
+    serde_json::from_str(&value.to_string().replace("$DIR", dir)).unwrap()
+}
+/// Runs `scenario` through this root as root_oracle.test.ts runs it through
+/// the TypeScript one; each replay stop admits its live notifications before
+/// the replay is requeued.
+async fn run_scenario(scenario: &Value) -> Value {
+    let (files, ledger) = (scenario["files"].clone(), scenario["ledger"].clone());
+    let mut f = Fixture::start_with(
+        scenario["root"].as_str().unwrap(),
+        scenario["attached"] == true,
+        json!({}),
+        json!({}),
+        |dir| {
+            for (name, content) in files.as_object().into_iter().flatten() {
+                let bytes = match content.as_str().unwrap() {
+                    "png" => b"\x89PNG\r\n\x1a\n\0\0\0\0".to_vec(),
+                    text => text.as_bytes().to_vec(),
+                };
+                std::fs::write(dir.join(name), bytes).unwrap();
+            }
+            if !ledger.is_null() {
+                std::fs::write(dir.join("s.queue.json"), ledger.to_string()).unwrap();
+            }
+        },
+    )
+    .await;
+    let root = f.root.clone();
+    let dir = f._dir.path().to_str().unwrap().to_owned();
+    let stops = Arc::new(Mutex::new((VecDeque::<Value>::new(), 0)));
+    let hook: Box<dyn FnMut() + Send> = Box::new({
+        let (stops, root, dir) = (stops.clone(), Arc::downgrade(&root), dir.clone());
+        move || {
+            let actions = {
+                let mut stops = stops.lock().unwrap();
+                stops.1 += 1;
+                stops.0.pop_front().unwrap_or_default()
+            };
+            for action in actions.as_array().into_iter().flatten() {
+                match action[0].as_str().unwrap() {
+                    "live" => root.upgrade().unwrap().receive(
+                        action[1].as_str().unwrap().into(),
+                        substitute(&action[2], &dir),
+                    ),
+                    "append" => std::io::Write::write_all(
+                        &mut std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(Path::new(&dir).join(action[1].as_str().unwrap()))
+                            .unwrap(),
+                        action[2].as_str().unwrap().as_bytes(),
+                    )
+                    .unwrap(),
+                    kind => panic!("unknown action {kind}"),
+                }
+            }
+        }
+    });
+    *root.stops.lock().unwrap() = Some(hook);
+    let base = oracle_rows(&f.op("snapshot", Value::Null).await).len();
+    let (mut reached, mut marks, mut held) = (vec![], vec![], false);
+    for step in scenario["steps"].as_array().unwrap() {
+        *stops.lock().unwrap() = (
+            step["stops"].as_array().cloned().unwrap_or_default().into(),
+            0,
+        );
+        for (key, value) in step["set"].as_object().into_iter().flatten() {
+            f.engine.state.lock().unwrap()[key] = substitute(value, &dir);
+        }
+        if let Some(method) = step["hold"].as_str() {
+            f.engine.state.lock().unwrap()["defer"] = json!(method);
+            held = true;
+        }
+        if step["release"] == true {
+            timeout(Duration::from_secs(5), f.engine.deferred.notified())
+                .await
+                .unwrap();
+            let reply = f.engine.state.lock().unwrap()["heldReply"].take();
+            f.engine.packets.send(reply).unwrap();
+            held = false;
+        }
+        for live in step["lives"].as_array().into_iter().flatten() {
+            root.receive(live[0].as_str().unwrap().into(), substitute(&live[1], &dir));
+        }
+        if let Some(thread) = step["replay"].as_str() {
+            let snapshot = substitute(&step["snapshot"], &dir);
+            let replay = root.history_with(thread, snapshot, step["lifecycle"] != false);
+            timeout(Duration::from_secs(5), replay)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        if step["children"] == true {
+            timeout(Duration::from_secs(5), root.children(true))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        if held {
+            assert!(root.session.flush(Duration::from_secs(5)).await);
+        } else {
+            settle(&root).await;
+        }
+        reached.push(stops.lock().unwrap().1);
+        marks.push(oracle_rows(&f.op("snapshot", Value::Null).await).len() - base);
+    }
+    let snapshot = f.op("snapshot", Value::Null).await;
+    root.close(false).await;
+    let rows = oracle_rows(&snapshot).split_off(base);
+    let metadata = &snapshot["row"]["metadata"];
+    json!({
+        "oracle": scenario["name"],
+        "rows": rows,
+        "stops": reached,
+        "marks": marks,
+        "metadata": {
+            "name": metadata["name"],
+            "conversationHistoryPoints": metadata["conversationHistoryPoints"],
+            "conversationHistoryTurns": metadata["conversationHistoryTurns"],
+        },
+    })
+}
+/// Runs `scenarios` through the TypeScript root (root_oracle.test.ts).
+async fn typescript(scenarios: &Value) -> Vec<Value> {
+    let mut child = Command::new("bun")
+        .args(["test", "src/flavors/codex/root_oracle.test.ts"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("HAPI_RUST_CODEX_ROOT_ORACLE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input
+        .write_all(scenarios.to_string().as_bytes())
+        .await
+        .unwrap();
+    drop(input);
+    let out = timeout(Duration::from_secs(60), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|v| v["oracle"].is_string())
+        .collect()
+}
+/// Masks the measured times of duration rows.
+fn untimed(mut result: Value) -> Value {
+    fn zero(v: &mut Value) {
+        match v {
+            Value::Number(_) => *v = json!(0),
+            Value::Array(a) => a.iter_mut().for_each(zero),
+            Value::Object(o) => o.values_mut().for_each(zero),
+            _ => {}
+        }
+    }
+    for row in result["rows"].as_array_mut().unwrap() {
+        if row[1].as_str().is_some_and(|id| id.contains(":duration:")) {
+            zero(&mut row[2]);
+        }
+    }
+    result
+}
+/// Runs `scenarios` through the TypeScript root and this one, requires the
+/// same rows (raw bodies and local IDs), replay stops, rows per step and
+/// history metadata, and returns the TypeScript results.
+async fn matches_typescript(scenarios: Value) -> Vec<Value> {
+    let expected = typescript(&scenarios).await;
+    let scenarios = scenarios.as_array().unwrap();
+    assert_eq!(expected.len(), scenarios.len());
+    for (scenario, expected) in scenarios.iter().zip(&expected) {
+        assert_eq!(
+            untimed(run_scenario(scenario).await),
+            untimed(expected.clone()),
+            "{}",
+            scenario["name"]
+        );
+    }
+    expected
+}
+/// The row IDs of a result without their `codex:` prefix; events by type.
+fn ids(result: &Value) -> Vec<String> {
+    result["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| match row[0].as_str().unwrap() {
+            "event" => format!("event:{}", row[1]["type"].as_str().unwrap()),
+            _ => {
+                let id = row[1].as_str().unwrap();
+                id.strip_prefix("codex:").unwrap_or(id).to_owned()
+            }
+        })
+        .collect()
+}
+fn command(id: &str) -> Value {
+    json!({"id":id,"type":"commandExecution","command":"ls","exitCode":0,"status":"completed"})
+}
+fn answer(id: &str) -> Value {
+    json!({"id":id,"type":"agentMessage","text":id,"status":"completed"})
+}
+fn user(id: &str, text: &str) -> Value {
+    json!({"type":"userMessage","id":id,"content":[{"type":"text","text":text}]})
+}
+fn image(id: &str) -> Value {
+    json!({"id":id,"type":"imageGeneration","savedPath":"$DIR/picture.png","status":"completed"})
+}
+fn title(id: &str, title: &str) -> Value {
+    json!({"id":id,"type":"mcpToolCall","server":"hapi","tool":"change_title","arguments":{"title":title},"result":{"Ok":{}},"status":"completed"})
+}
+fn started(thread: &str, parent: Option<&str>) -> Value {
+    json!(["thread/started", {"thread":{"id":thread,"parentThreadId":parent}}])
+}
+fn completed(thread: &str, turn: &str, item: Value) -> Value {
+    json!(["item/completed", {"threadId":thread,"turnId":turn,"item":item}])
+}
+fn turn_event(method: &str, thread: &str, turn: Value) -> Value {
+    json!([method, {"threadId":thread,"turn":turn}])
+}
+/// A stop action delivering a live notification.
+fn live(notification: Value) -> Value {
+    json!(["live", notification[0], notification[1]])
+}
+fn snapshot(thread: &str, turns: Value) -> Value {
+    json!({"id":thread,"turns":turns})
+}
+#[tokio::test]
+async fn completion_during_replay_matches_typescript() {
+    let replayed = snapshot(
+        "child",
+        json!([{"id":"old-turn","status":"inProgress","items":[answer("answer"),image("img")]}]),
+    );
+    let completion = turn_event(
+        "turn/completed",
+        "child",
+        json!({"id":"old-turn","status":"completed","completedAt":102}),
+    );
+    let reply = |id: &str, text: &str| json!({"id":id,"type":"agentMessage","text":text,"status":"completed"});
+    let attached = |items: Vec<Value>| json!({"children":[{"id":"child","parentThreadId":"root","turns":[{"id":"c1","status":"inProgress","items":items}]}]});
+    let c1 = |method: &str| {
+        let mut turn = json!({"id":"c1","status":"inProgress"});
+        if method == "turn/completed" {
+            turn = json!({"id":"c1","status":"completed","completedAt":103});
+        }
+        turn_event(method, "child", turn)
+    };
+    let results = matches_typescript(json!([
+        {"name":"completion at a replay stop","root":"root","files":{"picture.png":"png"},"steps":[
+            {"lives":[started("child", Some("root")), turn_event("turn/started", "child", json!({"id":"old-turn","status":"inProgress"}))]},
+            {"replay":"child","snapshot":replayed,"stops":[[live(completion)]]},
+            {"replay":"child","snapshot":replayed},
+            {"replay":"child","snapshot":replayed}
+        ]},
+        {"name":"trace-only backfill","root":"root","attached":true,"steps":[
+            {"set":attached(vec![reply("a1","First."),reply("a2","Second.")])},
+            {"lives":[c1("turn/started"), c1("turn/completed")]}
+        ]},
+        {"name":"backfill stopped at an image","root":"root","attached":true,"files":{"picture.png":"png"},"steps":[
+            {"set":attached(vec![reply("a1","First."),image("img"),reply("a2","Second.")])},
+            {"lives":[c1("turn/started")],"stops":[[live(c1("turn/completed"))]]}
+        ]}
+    ]))
+    .await;
+    // The completion lands at the image read, after the replayed answer.
+    assert_eq!(
+        ids(&results[0]),
+        [
+            "child:lifecycle:old-turn:turn/started",
+            "child:old-turn:answer:agent_message",
+            "child:lifecycle:old-turn:turn/completed",
+            "child:old-turn:img:generated_image",
+            r#"child:history:lifecycle:old-turn:turn/started:["completed",null,null]"#,
+        ]
+    );
+    assert_eq!(results[0]["stops"], json!([0, 1, 1, 1]));
+    assert_eq!(results[0]["marks"], json!([1, 5, 5, 5]));
+    let restored = &results[0]["rows"][4][2];
+    assert_eq!(restored.get("startedAt"), Some(&Value::Null));
+    assert!(restored.get("completedAt").is_none());
+    // Each backfill replays traces only; its notification follows it.
+    for result in &results[1..] {
+        let ids = ids(result);
+        assert_eq!(ids[0], "child:c1:a1:agent_message");
+        assert_eq!(
+            ids[ids.len() - 2..],
+            [
+                "child:lifecycle:c1:turn/started",
+                "child:lifecycle:c1:turn/completed"
+            ]
+        );
+    }
+    assert_eq!(results[2]["stops"], json!([0, 2]));
+}
+#[tokio::test]
+async fn live_notifications_at_replay_stops_match_typescript() {
+    let rollout = [
+        json!({"type":"session_meta","payload":{"id":"child"}}),
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}),
+    ]
+    .map(|v| format!("{v}\n"))
+    .concat();
+    let checkpoint = [
+        json!({"type":"compacted","payload":{"message":"Checkpoint body","resume_metadata":{"last_started_turn_id":"turn"}}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"turn","item":{"type":"ContextCompaction","id":"compact"}}}),
+    ]
+    .map(|v| format!("{v}\n"))
+    .concat();
+    let running = |items: Vec<Value>| json!([{"id":"t","status":"inProgress","items":items}]);
+    let child = |id: &str| completed("child", "t", answer(id));
+    let results = matches_typescript(json!([
+        {"name":"owned child burst","root":"root","files":{"picture.png":"png"},"steps":[
+            {"lives":[started("child", Some("root"))]},
+            {"replay":"child","snapshot":snapshot("child", running(vec![command("c0"),image("img"),answer("a1"),command("c2")])),
+             "stops":[[live(child("L0")),live(child("L1")),live(completed("child","t",command("L2")))]]}
+        ]},
+        {"name":"unowned sibling","root":"root","files":{"picture.png":"png"},"steps":[
+            {"lives":[started("sib", None),started("child", Some("root"))]},
+            {"replay":"child","snapshot":snapshot("child", running(vec![answer("a1"),image("img"),answer("a2")])),
+             "stops":[[live(completed("sib","x",answer("s1"))),live(child("L1")),
+                live(turn_event("turn/completed","sib",json!({"id":"x","status":"completed"}))),live(child("L2"))]]}
+        ]},
+        {"name":"root turn duration","root":"root","files":{"picture.png":"png"},"steps":[
+            {"lives":[turn_event("turn/started","root",json!({"id":"T2","status":"inProgress"}))]},
+            {"replay":"root","snapshot":snapshot("root", json!([{"id":"T1","status":"completed","items":[answer("a1"),image("img"),answer("a2")]}])),
+             "stops":[[live(turn_event("turn/completed","root",json!({"id":"T2","status":"completed"})))]]}
+        ]},
+        {"name":"rename","root":"root","files":{"picture.png":"png"},"steps":[
+            {"replay":"root","snapshot":snapshot("root", json!([{"id":"T1","status":"completed","items":[title("t1","Replayed title"),image("img"),answer("a1")]}])),
+             "stops":[[live(json!(["item/started",{"threadId":"root","turnId":"T2","item":title("t2","Live title")}])),
+                live(completed("root","T2",title("t2","Live title")))]]}
+        ]},
+        {"name":"compaction read","root":"root","files":{"rollout.jsonl":rollout},"steps":[
+            {"lives":[started("child", Some("root"))]},
+            {"replay":"child","snapshot":{"id":"child","path":"$DIR/rollout.jsonl","turns":[{"id":"turn","status":"completed","items":[
+                command("c0"),{"id":"compact","type":"contextCompaction"}]}]},
+             "stops":[[["append","rollout.jsonl",checkpoint],live(completed("child","turn",answer("L1")))]]}
+        ]},
+        {"name":"compaction without a rollout","root":"root","files":{"picture.png":"png"},"steps":[
+            {"replay":"root","snapshot":snapshot("root", json!([{"id":"T1","status":"completed","items":[
+                {"id":"compact","type":"contextCompaction"},image("img"),answer("a1")]}])),
+             "stops":[[live(completed("root","T1",answer("L1")))]]}
+        ]},
+        {"name":"attach replays a running sub-agent","root":"root","files":{"picture.png":"png"},"steps":[
+            {"set":{"children":[{"id":"child","parentThreadId":"root","turns":running(vec![answer("a1"),image("img"),answer("a2")])}],"loaded":["child"]}},
+            {"children":true,"stops":[[live(child("L1")),live(json!(["item/started",{"threadId":"child","turnId":"t","item":command("c3")}]))]]}
+        ]},
+        {"name":"slow live notification","root":"root","files":{"picture.png":"png"},"steps":[
+            {"lives":[started("child", Some("root"))]},
+            {"set":{"children":[{"id":"other","parentThreadId":"root"}]},"hold":"thread/read",
+             "replay":"child","snapshot":snapshot("child", running(vec![command("c0"),image("img"),answer("a1"),command("c2")])),
+             "stops":[[live(completed("other","x",answer("slow"))),live(child("L1")),live(child("L2"))]]},
+            {"release":true}
+        ]}
+    ]))
+    .await;
+    let position = |result: &Value, id: &str| {
+        ids(result)
+            .iter()
+            .position(|v| v == id)
+            .unwrap_or_else(|| panic!("{} lacks {id}", result["oracle"]))
+    };
+    // Live rows land at the stop: after the rows before it, before the rest.
+    for (n, live, before, after) in [
+        (
+            0,
+            "child:t:L1:agent_message",
+            "child:t:c0:exec_command_end",
+            "child:t:img:generated_image",
+        ),
+        (
+            1,
+            "child:t:L2:agent_message",
+            "child:t:a1:agent_message",
+            "child:t:img:generated_image",
+        ),
+        (
+            2,
+            "root:duration:T2",
+            "root:T1:a1:agent_message",
+            "root:T1:img:generated_image",
+        ),
+        (
+            3,
+            "root:T2:t2:mcp_tool_call_end",
+            "root:T1:t1:mcp_tool_call_end",
+            "root:T1:img:generated_image",
+        ),
+        (
+            4,
+            "child:turn:L1:agent_message",
+            "child:turn:c0:exec_command_end",
+            "child:turn:compact:context_compacted:summary",
+        ),
+        (
+            5,
+            "root:T1:L1:agent_message",
+            "root:T1:compact:context_compacted",
+            "root:T1:img:generated_image",
+        ),
+        (
+            6,
+            "child:t:L1:agent_message",
+            "child:t:a1:agent_message",
+            "child:t:img:generated_image",
+        ),
+    ] {
+        let result = &results[n];
+        assert!(
+            position(result, before) < position(result, live),
+            "{}",
+            result["oracle"]
+        );
+        assert!(
+            position(result, live) < position(result, after),
+            "{}",
+            result["oracle"]
+        );
+        assert_eq!(
+            result["stops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_u64)
+                .sum::<u64>(),
+            1,
+            "{}",
+            result["oracle"]
+        );
+    }
+    assert!(!ids(&results[1]).iter().any(|id| id.starts_with("sib:")));
+    assert_eq!(results[3]["metadata"]["name"], "Live title");
+    // The replay finished while the slow notification waited for its
+    // ownership lookup; the later ones waited behind it.
+    let slow = &results[7];
+    assert_eq!(slow["marks"], json!([0, 7, 10]));
+    assert_eq!(
+        ids(slow)[7..],
+        [
+            "other:x:slow:agent_message",
+            "child:t:L1:agent_message",
+            "child:t:L2:agent_message"
+        ]
+    );
+}
+#[tokio::test]
+async fn live_steer_during_replay_matches_typescript() {
+    let turn = |items: Vec<Value>| {
+        snapshot(
+            "root",
+            json!([{"id":"T","status":"completed","items":items}]),
+        )
+    };
+    let mut steer = user("u2", "steer");
+    steer["clientId"] = json!("steer-1");
+    let steer = live(json!(["item/started",{"threadId":"root","turnId":"T","item":steer}]));
+    let queued = json!([{"type":"text","text":"queued"}]);
+    let ledger = json!({"version":2,"entries":{"m1":{"input":queued,"state":"queued","batchId":"batch-1"}},
+        "batches":{"batch-1":{"clientId":"batch-1","nativeId":"native-1","key":"key","state":"queued","current":0,
+            "versions":[{"input":queued,"members":[{"id":"m1","input":queued}],"status":"eligible"}]}}});
+    let unproven = |id: &str| {
+        let mut item = user(id, "not queued");
+        item["clientId"] = json!("batch-1");
+        item
+    };
+    let items = vec![user("u1", "original"), answer("a1"), command("c1")];
+    let mut with_unproven = vec![unproven("u0")];
+    with_unproven.extend(items.clone());
+    let results = matches_typescript(json!([
+        {"name":"steer saved at the last replayed alias","root":"root","steps":[
+            {"replay":"root","snapshot":turn(items.clone()),"stops":[[],[steer]]}
+        ]},
+        {"name":"steer saved at the first replayed alias","root":"root","steps":[
+            {"replay":"root","snapshot":turn(items.clone()),"stops":[[steer]]}
+        ]},
+        {"name":"unproven steer","root":"root","ledger":ledger,"steps":[
+            {"replay":"root","snapshot":turn(with_unproven),"stops":[[],[
+                live(json!(["item/started",{"threadId":"root","turnId":"T","item":unproven("u3")}])),
+                live(completed("root","T",answer("L1")))
+            ]]}
+        ]}
+    ]))
+    .await;
+    // The steer's save is chained behind the replay's, which completes
+    // after the replay's whole next stretch.
+    assert_eq!(
+        ids(&results[0]),
+        [
+            "root:user:u1",
+            "root:user:u1",
+            "root:T:a1:agent_message",
+            "root:T:c1:exec_command_begin",
+            "root:T:c1:exec_command_end",
+            "steer-1"
+        ]
+    );
+    assert_eq!(results[0]["stops"], json!([2]));
+    assert_eq!(
+        results[0]["metadata"]["conversationHistoryTurns"],
+        json!({"codex:root:user:u1":"T","steer-1":"T"})
+    );
+    // Saved at the first alias, it lands before the replay's second save.
+    assert_eq!(
+        ids(&results[1])[..3],
+        ["root:user:u1", "steer-1", "root:user:u1"]
+    );
+    // An unproven batch neither saves nor stops: the replay does not stop at
+    // u0, and the steer applies at once, so the answer behind it does too.
+    assert_eq!(results[2]["stops"], json!([2]));
+    let ids = ids(&results[2]);
+    let at = |id: &str| ids.iter().position(|v| v == id).unwrap();
+    assert!(at("root:T:L1:agent_message") < at("root:T:a1:agent_message"));
 }

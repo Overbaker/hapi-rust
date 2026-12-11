@@ -1,8 +1,11 @@
 use super::*;
 use crate::flavors::codex::permissions;
+use projection::{ReplayCursor, Step};
+use std::collections::{BTreeSet, VecDeque};
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+use tokio::sync::{oneshot, Notify};
 pub(super) struct QueuePort(pub Weak<Root>);
 impl queue::Host for QueuePort {
     fn rpc<'a>(&'a self, method: &'a str, p: Value) -> BoxFuture<'a, queue::Result<Value>> {
@@ -117,9 +120,90 @@ fn mime(b: &[u8]) -> Option<&'static str> {
     }
     None
 }
+/// Work for the root notification consumer, in the order TS runs it.
+pub(super) enum Work {
+    /// The head of the live notification chain.
+    Chained(Chained),
+    /// A replay continuing after the real I/O it stopped at.
+    Replay(Box<Replay>),
+}
+/// One entry of the TS `notifications` promise chain.
+pub(super) enum Chained {
+    Live(Box<Live>),
+    #[cfg(test)]
+    Fence(oneshot::Sender<()>),
+}
+pub(super) struct Live {
+    pub method: String,
+    pub p: Value,
+    pub model: Option<String>,
+    pub at: i64,
+    pub generation: u64,
+}
+/// The TS `notifications` promise chain: one live notification at a time,
+/// in arrival order.
+#[derive(Default)]
+pub(super) struct Chain {
+    busy: bool,
+    waiting: VecDeque<Chained>,
+}
+/// A `history()` replay stopped at real I/O.
+pub(super) struct Replay {
+    thread: String,
+    /// The snapshot's id and rollout path, for its compaction lookups.
+    source: Value,
+    cursor: ReplayCursor,
+    alias: Option<AliasTicket>,
+    done: Option<oneshot::Sender<Result<()>>>,
+}
+/// Replayed user-message alias saves whose next replay stretch has not run.
+/// TS chains queue ledger saves, so a live save made at such a stop
+/// completes after the replay's next stretch.
+#[derive(Default)]
+pub(super) struct Aliases {
+    state: Mutex<(u64, BTreeSet<u64>)>,
+    applied: Notify,
+}
+pub(super) struct AliasTicket(Arc<Aliases>, u64);
+impl Drop for AliasTicket {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().1.remove(&self.1);
+        self.0.applied.notify_waiters();
+    }
+}
+impl Aliases {
+    fn ticket(self: &Arc<Self>) -> AliasTicket {
+        let mut state = self.state.lock().unwrap();
+        state.0 += 1;
+        let ticket = state.0;
+        state.1.insert(ticket);
+        AliasTicket(self.clone(), ticket)
+    }
+    /// Waits until every replay stretch after an alias save made before this
+    /// call has run.
+    pub(super) async fn settled(&self) {
+        let horizon = self.state.lock().unwrap().0;
+        loop {
+            let applied = self.applied.notified();
+            tokio::pin!(applied);
+            applied.as_mut().enable();
+            if self
+                .state
+                .lock()
+                .unwrap()
+                .1
+                .first()
+                .is_none_or(|t| *t > horizon)
+            {
+                return;
+            }
+            applied.await;
+        }
+    }
+}
 struct Sink<'a> {
     root: &'a Root,
-    compact: HashMap<(String, String), Value>,
+    compact: &'a HashMap<(String, String), Value>,
 }
 impl projection::Host for Sink<'_> {
     fn current_metadata(&self) -> Value {
@@ -140,12 +224,7 @@ impl projection::Host for Sink<'_> {
         self.root.session.metadata.update(update);
     }
     fn committed(&mut self, id: &str, c: &Value) -> Result<Option<Vec<Value>>> {
-        Ok(self
-            .root
-            .q()?
-            .committed(id, c)
-            .map_err(|e| e.to_string())?
-            .map(|v| v.iter().map(|m| json!(m)).collect()))
+        self.root.committed(id, c)
     }
     fn observed(&mut self, t: &str, item: &Value) {
         self.root
@@ -180,7 +259,19 @@ impl projection::Host for Sink<'_> {
         }
     }
 }
+/// Whether a `committed` lookup saved the queue ledger: an unproven batch
+/// returns no members without a save.
+fn saved(aliases: &Result<Option<Vec<Value>>>) -> bool {
+    !matches!(aliases, Ok(Some(members)) if members.is_empty())
+}
 impl Root {
+    fn committed(&self, id: &str, content: &Value) -> Result<Option<Vec<Value>>> {
+        Ok(self
+            .q()?
+            .committed(id, content)
+            .map_err(|e| e.to_string())?
+            .map(|v| v.iter().map(|m| json!(m)).collect()))
+    }
     pub(super) fn ensure_projection(&self, id: &str) {
         self.projections
             .lock()
@@ -194,7 +285,7 @@ impl Root {
                 )
             });
     }
-    pub(super) async fn history(&self, id: &str, thread: &Value) -> Result<()> {
+    pub(super) async fn history(&self, id: &str, thread: Value) -> Result<()> {
         self.history_with(id, thread, true).await
     }
     /// `replay_child_lifecycle` is false for a backfill taken for a live child
@@ -202,12 +293,12 @@ impl Root {
     pub(super) async fn history_with(
         &self,
         id: &str,
-        thread: &Value,
+        mut thread: Value,
         replay_child_lifecycle: bool,
     ) -> Result<()> {
         self.ensure_projection(id);
         let revision = self.projections.lock().unwrap()[id].title_revision();
-        self.host.validate_history(id, thread).await?;
+        self.host.validate_history(id, &thread).await?;
         if id == self.thread_id() {
             let ids = thread["turns"]
                 .as_array()
@@ -223,43 +314,135 @@ impl Root {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
         }
-        let mut compact = HashMap::new();
-        for turn in thread["turns"].as_array().into_iter().flatten() {
-            for item in turn["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|v| v["type"] == "contextCompaction")
-            {
-                if let (Some(t), Some(i)) = (text(turn, "id"), text(item, "id")) {
-                    let mut summaries = self.summaries.lock().await;
-                    let lookup = summaries
-                        .entry(id.into())
-                        .or_insert_with(|| Lookup::new(id.into()));
-                    if let Some(v) = lookup.find(thread, t, i, 1).await {
-                        compact.insert((t.into(), i.into()), v);
-                    }
-                }
-            }
-        }
         self.questions
             .lock()
             .unwrap()
-            .history(&mut Controls(self), id, thread, now());
-        self.projections
-            .lock()
-            .unwrap()
-            .get_mut(id)
-            .unwrap()
-            .history_at(
-                &mut Sink {
-                    root: self,
-                    compact,
-                },
-                thread,
-                revision,
-                replay_child_lifecycle,
-            )
+            .history(&mut Controls(self), id, &thread, now());
+        let source = json!({"id":thread["id"],"path":thread["path"]});
+        let turns = thread.get_mut("turns").map(Value::take).unwrap_or_default();
+        let mut replay = Box::new(Replay {
+            thread: id.into(),
+            source,
+            cursor: ReplayCursor::new(turns, revision, replay_child_lifecycle),
+            alias: None,
+            done: None,
+        });
+        if self.replay_stretch(&mut replay)? == Step::Done {
+            return Ok(());
+        }
+        #[cfg(test)]
+        self.stopped_at_io();
+        let (done, finished) = oneshot::channel();
+        replay.done = Some(done);
+        self.compaction_lookup(&mut replay).await;
+        self.notify
+            .send(Work::Replay(replay))
+            .map_err(|_| "Codex execution is stopping")?;
+        finished
+            .await
+            .map_err(|_| "Codex execution is stopping".to_string())?
+    }
+    /// Advances the replay under the projections guard until it stops at
+    /// real I/O TS awaits (a saved user-message alias, an image read, a
+    /// rollout read for a compaction summary) or is done. Every other TS
+    /// await resolves before the next socket message is handled. The ticket
+    /// of the previous alias stop is released once the stretch has run.
+    fn replay_stretch(&self, replay: &mut Replay) -> Result<Step> {
+        let mut projections = self.projections.lock().unwrap();
+        let projection = projections.get_mut(&replay.thread).unwrap();
+        let none = HashMap::new();
+        let mut sink = Sink {
+            root: self,
+            compact: &none,
+        };
+        let _previous = replay.alias.take();
+        loop {
+            if projection.advance(&mut replay.cursor, &mut sink)? == Step::Done {
+                return Ok(Step::Done);
+            }
+            if let Some((id, content)) = replay.cursor.alias_request() {
+                let aliases = projection::Host::committed(&mut sink, id, content);
+                let saved = saved(&aliases);
+                replay.cursor.resolve_alias(aliases);
+                if saved {
+                    replay.alias = Some(self.aliases.ticket());
+                    return Ok(Step::Yield);
+                }
+            } else if let Some((turn, item)) = replay.cursor.compaction_request() {
+                if readable(&replay.source, &replay.thread, turn, item) {
+                    return Ok(Step::Yield);
+                }
+                replay.cursor.resolve_compaction(None);
+            } else if replay.cursor.image_read() {
+                return Ok(Step::Yield);
+            }
+        }
+    }
+    /// Makes the compaction-summary lookup the replay stopped at.
+    async fn compaction_lookup(&self, replay: &mut Replay) {
+        let Some((turn, item)) = replay.cursor.compaction_request() else {
+            return;
+        };
+        let mut summaries = self.summaries.lock().await;
+        let lookup = summaries
+            .entry(replay.thread.clone())
+            .or_insert_with(|| Lookup::new(replay.thread.clone()));
+        let found = lookup.find(&replay.source, turn, item, 1).await;
+        drop(summaries);
+        replay.cursor.resolve_compaction(found);
+    }
+    /// Continues a replay after its I/O stop; at its next stop it goes back
+    /// behind the live notifications admitted meanwhile, once any rollout
+    /// read it awaits has finished.
+    pub(super) fn resume_replay(self: &Arc<Self>, mut replay: Box<Replay>) {
+        match self.replay_stretch(&mut replay) {
+            Ok(Step::Yield) => {
+                #[cfg(test)]
+                self.stopped_at_io();
+                if replay.cursor.compaction_request().is_some() {
+                    let root = self.clone();
+                    tokio::spawn(async move {
+                        root.compaction_lookup(&mut replay).await;
+                        let _ = root.notify.send(Work::Replay(replay));
+                    });
+                } else {
+                    let _ = self.notify.send(Work::Replay(replay));
+                }
+            }
+            result => {
+                if let Some(done) = replay.done.take() {
+                    let _ = done.send(result.map(drop));
+                }
+            }
+        }
+    }
+    #[cfg(test)]
+    fn stopped_at_io(&self) {
+        if let Some(stop) = self.stops.lock().unwrap().as_mut() {
+            stop();
+        }
+    }
+    /// Admits a live notification to the chain behind its predecessors.
+    pub(super) fn admit(&self, work: Chained) {
+        let mut chain = self.chain.lock().unwrap();
+        if chain.busy {
+            chain.waiting.push_back(work);
+        } else {
+            chain.busy = true;
+            let _ = self.notify.send(Work::Chained(work));
+        }
+    }
+    /// The chain's next notification, or `None` once the chain is idle.
+    pub(super) fn next_chained(&self) -> Option<Chained> {
+        let mut chain = self.chain.lock().unwrap();
+        let next = chain.waiting.pop_front();
+        chain.busy = next.is_some();
+        next
+    }
+    /// A chained notification that reached the consumer while the chain's
+    /// head was running; it runs next.
+    pub(super) fn requeue_chained(&self, work: Chained) {
+        self.chain.lock().unwrap().waiting.push_front(work);
     }
     pub(super) async fn project_live(
         &self,
@@ -287,24 +470,47 @@ impl Root {
                 }
             }
         }
+        let mut sink = Sink {
+            root: self,
+            compact: &compact,
+        };
+        let call = self
+            .projections
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .live(&mut sink, method, p, model, at)?;
+        let Some(mut call) = call else {
+            return Ok(());
+        };
+        if let Some((user, content)) = call.alias_request() {
+            let aliases = self.committed(user, content);
+            let saved = saved(&aliases);
+            call.resolve_alias(aliases);
+            // The save is chained behind the replayed ones, each of which
+            // completes after its replay's next stretch.
+            if saved {
+                self.aliases.settled().await;
+            }
+        }
         self.projections
             .lock()
             .unwrap()
             .get_mut(id)
             .unwrap()
-            .notification(
-                &mut Sink {
-                    root: self,
-                    compact,
-                },
-                method,
-                p,
-                model,
-                at,
-            )
+            .resume_live(&mut sink, call)
     }
 }
 
+/// Whether TS reads the rollout for this compaction summary (its
+/// `findNow` guard); otherwise the lookup resolves without I/O.
+fn readable(source: &Value, thread: &str, turn: &str, item: &str) -> bool {
+    source["id"] == thread
+        && text(source, "path").is_some_and(|p| Path::new(p).is_absolute())
+        && !turn.is_empty()
+        && !item.is_empty()
+}
 pub(crate) fn image(
     images: &hapi_wrapper_core::rpc::handlers::GeneratedImages,
     path: &str,

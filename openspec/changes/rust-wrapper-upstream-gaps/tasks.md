@@ -47,11 +47,11 @@ All work lands on `sync/upstream-20261210` (draft PR #59), one commit per phase,
 
 ## 6. G1 — resumable Codex history replay
 
-- [ ] 6.1 Split `Projection::history_at` into `ReplayCursor` + `Projection::advance` yielding at every TS await boundary (item start, eligible item completion, final child lifecycle, awaited alias/image/compaction lookups, zero-output steps); late-bound final lifecycle, supersession and title eligibility; sequential output unchanged.
+- [x] 6.1 Split `Projection::history_at` into `ReplayCursor` + `Projection::advance` yielding at every TS await boundary (item start, eligible item completion, final child lifecycle, awaited alias/image/compaction lookups, zero-output steps); late-bound final lifecycle, supersession and title eligibility; sequential output unchanged.
   Verify: `cargo test -p hapi-session-wrapper --lib flavors::codex::projection::tests::typescript_projection_ids_and_replay -- --exact`
-- [ ] 6.2 Add `historyBegin` / `historyResume(token)` to the Rust model driver and `model_parity.test.ts` so callbacks run immediately and nested `notification`/`apply` reach the same model before resume; original TS assertions unchanged.
+- [x] 6.2 Add `historyBegin` / `historyResume(token)` to the Rust model driver and `model_parity.test.ts` so callbacks run immediately and nested `notification`/`apply` reach the same model before resume; original TS assertions unchanged.
   Verify: `cargo test -p hapi-session-wrapper --lib flavors::codex::model_tests::original_projection_and_permission_suites -- --exact`
-- [ ] 6.3 Drive the cursor from `root_projection.rs` / `root.rs`: advance one segment under the guard, commit, drop the guard, dispatch, then requeue behind admitted live work in the per-projection FIFO; notification-owned backfill keeps its notification last; add `root::tests::completion_during_replay_matches_typescript` (raw rows, key presence, stable IDs, trace-only backfill case).
+- [x] 6.3 Drive the cursor from `root_projection.rs` / `root.rs`: advance under the guard until a real-I/O lookup (alias save, image, compaction) or Done, commit, drop the guard, dispatch, then requeue behind admitted live work (each applied whole, arrival order) in the per-projection FIFO; notification-owned backfill keeps its notification last; add `root::tests::completion_during_replay_matches_typescript` (raw rows, key presence, stable IDs, trace-only backfill case).
   Verify: `cargo test -p hapi-session-wrapper --lib flavors::codex::root::tests::completion_during_replay_matches_typescript -- --exact`
 
 ## 7. Final verification
