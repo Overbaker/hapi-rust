@@ -29,6 +29,17 @@ let pings = true
 let malformed = false
 let githubPrAwareness = false
 let upsertReply
+const HUB_OWNED_METADATA_KEYS = ['codexImportedAt','opencodeRewind','supersededBySessionId','opencodeClearOperation','opencodeForkPending','titleSuggestionAutoAttemptedAt','titleSuggestionTurn','jobsAcceptedFromSessionIds','jobsTransferredToSessionId','jobKeyRedirects','promptTitle','hibernation','parentSessionId','translateInput','groupLeaderId']
+function preserveHubOwnedMetadata(incoming, current) {
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return incoming
+    const next = {...incoming}
+    const existing = current && typeof current === 'object' && !Array.isArray(current) ? current : {}
+    for (const key of HUB_OWNED_METADATA_KEYS) {
+        if (Object.hasOwn(existing, key)) next[key] = existing[key]
+        else delete next[key]
+    }
+    return next
+}
 async function handleRest(req,res) {
     const path = new URL(req.url, 'http://localhost')
     const chunks = []
@@ -99,7 +110,7 @@ io.of('/cli').on('connection', s => {
             const archived = ackMode.startsWith('archive-')
             const mismatch = ackMode==='archive-mismatch' || payload.expectedVersion!==row[versionKey]
             if (archived) row[key]={...row[key],lifecycleState:'archived',archivedBy:'hub'}
-            else if (!mismatch) row[key]=payload[key]
+            else if (!mismatch) row[key]=key==='metadata'?preserveHubOwnedMetadata(payload[key],row[key]):payload[key]
             if (!mismatch || archived) row[versionKey]++
             ack({result:mismatch?'version-mismatch':'success',version:row[versionKey],[key]:row[key]})
         })

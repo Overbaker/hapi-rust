@@ -4,11 +4,11 @@ All work lands on `sync/upstream-20261210` (draft PR #59), one commit per phase,
 
 ## 1. G4 — parentSessionId on reopen
 
-- [ ] 1.1 Add the TS oracle case "reopen preserves parentSessionId unless overridden" to `cli/src/agent/sessionFactory.test.ts` (stored absent/P × override omitted/Q/removed, ambient session ID R).
+- [x] 1.1 Add the TS oracle case "reopen preserves parentSessionId unless overridden" to `cli/src/agent/sessionFactory.test.ts` (stored absent/P × override omitted/Q/removed, ambient session ID R).
   Verify: `bun run --cwd cli test src/agent/sessionFactory.test.ts -t "reopen preserves parentSessionId unless overridden"`
-- [ ] 1.2 Add `parentSessionId` to the preserved keys in `metadata::existing` (`crates/hapi-wrapper-core/src/session/metadata.rs`) and add `session::metadata::tests::reopen_preserves_parent_session_id` with the same matrix.
+- [x] 1.2 Add `parentSessionId` to the preserved keys in `metadata::existing` (`crates/hapi-wrapper-core/src/session/metadata.rs`) and add `session::metadata::tests::reopen_preserves_parent_session_id` with the same matrix.
   Verify: `cargo test -p hapi-wrapper-core --lib session::metadata::tests::reopen_preserves_parent_session_id -- --exact`
-- [ ] 1.3 Extend `crates/hapi-wrapper-core/tests/api_session.rs` `create_and_reopen_through_webhook`: seed the existing row with a parent different from the ambient ID; assert returned metadata, webhook body and flushed row.
+- [x] 1.3 Extend `crates/hapi-wrapper-core/tests/api_session.rs` `create_and_reopen_through_webhook`: seed the existing row with a parent different from the ambient ID; assert returned metadata, webhook body and flushed row.
   Verify: `cargo test -p hapi-wrapper-core --test api_session create_and_reopen_through_webhook -- --exact`
 
 ## 2. G3 — Claude steer re-check after the dispatch ACK

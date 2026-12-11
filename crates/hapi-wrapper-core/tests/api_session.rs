@@ -102,11 +102,12 @@ fn message(id: &str, n: i64, from: &str) -> Value {
 }
 #[tokio::test]
 async fn create_and_reopen_through_webhook() {
+    const AMBIENT: &str = "7d444840-9dc0-41dc-8e5a-2f1e3c4b5a69";
     if std::env::var_os("HAPI_BOOTSTRAP_TEST_CHILD").is_none() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "create_and_reopen_through_webhook"])
             .env("HAPI_BOOTSTRAP_TEST_CHILD", "1")
-            .env("HAPI_SESSION_ID", "parent")
+            .env("HAPI_SESSION_ID", AMBIENT)
             .env("HAPI_WRAPPER_CLI_VERSION", "test-version")
             .env("HAPI_WRAPPER_RUNTIME_PATH", "/runtime")
             .status()
@@ -117,6 +118,8 @@ async fn create_and_reopen_through_webhook() {
     }
     let mut h = Hub::new().await;
     let id = uuid::Uuid::new_v4().to_string();
+    assert_eq!(uuid::Uuid::parse_str(AMBIENT).unwrap().get_version_num(), 4);
+    assert_ne!(id, AMBIENT);
     let opts = Options {
         flavor: "claude".into(),
         reserved_id: Some(id.clone()),
@@ -133,7 +136,7 @@ async fn create_and_reopen_through_webhook() {
         .await
         .unwrap();
     assert_eq!(created.session_summary_contract, Some(true));
-    assert_eq!(std::env::var("HAPI_SESSION_ID").unwrap(), "parent");
+    assert_eq!(std::env::var("HAPI_SESSION_ID").unwrap(), AMBIENT);
     assert_eq!(
         created.child_env,
         [("HAPI_SESSION_ID".to_string(), id.clone())].into()
@@ -171,6 +174,8 @@ async fn create_and_reopen_through_webhook() {
     stale["summary"] = json!({"text":"previous","updatedAt":1});
     stale["claudeRewind"] = json!({"targetLocalId":"t","truncateFromLocalId":"cut","keepBoundary":"k","droppedPrompts":["p"],"hubCutApplied":true});
     stale["externalRefs"] = json!([]);
+    stale["parentSessionId"] = "stored-parent".into();
+    stale["forkedFrom"] = "fork-source".into();
     h.command("metadata", json!({"metadata":stale})).await;
     let mut opts = Options {
         existing_id: Some(id.clone()),
@@ -203,7 +208,19 @@ async fn create_and_reopen_through_webhook() {
             json!({"targetLocalId":"t","truncateFromLocalId":"cut","keepBoundary":"k","droppedPrompts":["p"]})
         );
         assert_eq!(metadata["externalRefs"], json!([]));
+        assert_eq!(metadata["parentSessionId"], "stored-parent");
+        assert_eq!(metadata["forkedFrom"], "fork-source");
     }
+    #[cfg(any(unix, windows))]
+    assert_eq!(
+        snapshot["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|r| r["path"] == "/session-started")
+            .unwrap()["body"],
+        json!({"sessionId":id,"metadata":opened.metadata})
+    );
     assert!(opened.child_env.is_empty());
     assert_eq!(opened.session_summary_contract, Some(false));
     assert_eq!(opened.auto_bridge_transient_model_errors, Some(false));
@@ -216,6 +233,116 @@ async fn create_and_reopen_through_webhook() {
         .get("hostStartMarker")
         .is_none());
     opened.client.close();
+    let rest = Rest::new(&h.config).await.unwrap();
+    let with_parent = |metadata: &Value, parent: Option<&str>| {
+        let mut metadata = metadata.clone();
+        match parent {
+            Some(parent) => metadata["parentSessionId"] = parent.into(),
+            None => {
+                metadata
+                    .as_object_mut()
+                    .unwrap()
+                    .shift_remove("parentSessionId");
+            }
+        }
+        metadata
+    };
+    let bare = json!({"host":"test","path":"/"});
+    for stored in [None, Some("stored-parent")] {
+        for replacement in [None, Some(Some("override-parent")), Some(None)] {
+            for retry in [None, Some(Some("changed-parent")), Some(None)] {
+                let case = format!("stored {stored:?}, override {replacement:?}, retry {retry:?}");
+                h.command("metadata", json!({"metadata":with_parent(&bare, stored)}))
+                    .await;
+                let opts = Options {
+                    flavor: "claude".into(),
+                    existing_id: Some(id.clone()),
+                    overrides: hapi_wrapper_core::session::metadata::Overrides {
+                        fields: replacement
+                            .map(|parent| ("parentSessionId".to_string(), parent.map(Value::from)))
+                            .into_iter()
+                            .collect(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let before = h.command("snapshot", Value::Null).await;
+                let seen = |key: &str| before[key].as_array().unwrap().len();
+                let (requests, emitted) = (seen("requests"), seen("emitted"));
+                let prepared =
+                    hapi_wrapper_core::session::bootstrap::prepare(&rest, &h.config, &opts)
+                        .await
+                        .unwrap();
+                let version = prepared.session["metadataVersion"].as_u64().unwrap();
+                if let Some(current) = retry {
+                    h.command(
+                        "metadata",
+                        json!({"metadataVersion":version + 1,"metadata":with_parent(&bare, current)}),
+                    )
+                    .await;
+                }
+                let opened = hapi_wrapper_core::session::bootstrap::open_prepared(
+                    &h.config,
+                    &opts,
+                    rest.clone(),
+                    prepared,
+                    false,
+                    true,
+                    |_| true,
+                )
+                .await
+                .unwrap();
+                let snapshot = h.command("snapshot", Value::Null).await;
+                let initial = replacement.unwrap_or(stored);
+                let latest = retry.unwrap_or(stored);
+                assert_eq!(
+                    opened.metadata.get("parentSessionId"),
+                    initial.map(Value::from).as_ref(),
+                    "{case}"
+                );
+                let mut writes = vec![(json!(version), with_parent(&opened.metadata, initial))];
+                if retry.is_some() {
+                    writes.push((
+                        json!(version + 1),
+                        with_parent(&opened.metadata, replacement.unwrap_or(latest)),
+                    ));
+                }
+                assert_eq!(
+                    snapshot["emitted"].as_array().unwrap()[emitted..]
+                        .iter()
+                        .filter(|e| e["event"] == "update-metadata")
+                        .map(|e| {
+                            (
+                                e["payload"]["expectedVersion"].clone(),
+                                e["payload"]["metadata"].clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    writes,
+                    "{case}"
+                );
+                assert_eq!(
+                    snapshot["row"]["metadata"],
+                    with_parent(&opened.metadata, latest),
+                    "{case}"
+                );
+                assert!(!snapshot.to_string().contains(AMBIENT), "{case}");
+                if cfg!(any(unix, windows)) {
+                    let reports: Vec<_> = snapshot["requests"].as_array().unwrap()[requests..]
+                        .iter()
+                        .filter(|r| r["path"] == "/session-started")
+                        .map(|r| &r["body"])
+                        .collect();
+                    assert_eq!(
+                        reports,
+                        [&json!({"sessionId":id,"metadata":opened.metadata})],
+                        "{case}"
+                    );
+                }
+                opened.client.close();
+            }
+        }
+    }
     let codex_runtime =
         json!({"kind":"attached","bindingId":uuid::Uuid::new_v4().to_string(),"state":"attached"});
     for (fields, flavor, expected) in [

@@ -293,6 +293,7 @@ pub fn existing(base: &Value, current: &Value, overrides: &Overrides) -> Value {
         "conversationHistoryEntryIds",
         "conversationHistoryDiverged",
         "claudeRewind",
+        "parentSessionId",
         "forkedFrom",
     ] {
         if key == "claudeRewind" {
@@ -409,6 +410,57 @@ mod tests {
         assert!(existing(&base, &json!({}), &Overrides::default())
             .get("claudeRewind")
             .is_none());
+    }
+    #[test]
+    fn reopen_preserves_parent_session_id() {
+        let base = json!({"host":"test","path":"/","capabilities":{"terminal":true}});
+        let without_parent = json!({"name":"n","forkedFrom":"F"});
+        let with_parent = |parent: &str| {
+            let mut metadata = without_parent.clone();
+            metadata["parentSessionId"] = parent.into();
+            metadata
+        };
+        let mut observed = Vec::new();
+        for stored in [None, Some("P")] {
+            for (case, fields) in [
+                ("omitted", vec![]),
+                ("Q", vec![("parentSessionId".to_string(), Some(json!("Q")))]),
+                ("removed", vec![("parentSessionId".to_string(), None)]),
+            ] {
+                let overrides = Overrides {
+                    fields: fields.into_iter().collect(),
+                    ..Default::default()
+                };
+                let stored_metadata = stored.map_or_else(|| without_parent.clone(), with_parent);
+                let outputs = [stored_metadata, with_parent("P2"), without_parent.clone()]
+                    .map(|current| existing(&base, &current, &overrides));
+                for out in &outputs {
+                    assert_eq!(out["forkedFrom"], "F");
+                }
+                observed.push((
+                    stored,
+                    case,
+                    outputs.map(|out| out.get("parentSessionId").cloned()),
+                ));
+            }
+        }
+        let p = |id: &str| Some(json!(id));
+        assert_eq!(
+            observed,
+            [
+                (None, "omitted", [None, p("P2"), None]),
+                (None, "Q", [p("Q"), p("Q"), p("Q")]),
+                (None, "removed", [None, None, None]),
+                (Some("P"), "omitted", [p("P"), p("P2"), None]),
+                (Some("P"), "Q", [p("Q"), p("Q"), p("Q")]),
+                (Some("P"), "removed", [None, None, None]),
+            ]
+        );
+        for raw in [json!(""), json!(" P "), Value::Null] {
+            let current = json!({"parentSessionId":raw});
+            let out = existing(&base, &current, &Overrides::default());
+            assert_eq!(out.get("parentSessionId"), Some(&raw));
+        }
     }
     #[test]
     fn claude_rewind_matches_typescript_schema() {

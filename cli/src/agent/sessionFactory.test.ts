@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Session } from '@/api/types'
+import type { Metadata, Session } from '@/api/types'
 
 const {
     getSessionMock,
@@ -521,6 +521,71 @@ describe('bootstrapExistingSession', () => {
             metadataOverrides: { externalRefs: [] }
         })
         expect(cleared.metadata.externalRefs).toEqual([])
+    })
+
+    it('reopen preserves parentSessionId unless overridden', async () => {
+        const ambient = '33333333-4444-4555-8666-777777777777'
+        const stored = '11111111-2222-4333-8444-555555555555'
+        const replacement = '22222222-3333-4444-8555-666666666666'
+        const changed = '44444444-5555-4666-8777-888888888888'
+        const forkedFrom = '55555555-6666-4777-8888-999999999999'
+        const wire = (metadata: unknown): Record<string, unknown> => JSON.parse(JSON.stringify(metadata))
+        const parentOf = (metadata: unknown) => {
+            const value = wire(metadata)
+            return 'parentSessionId' in value ? value.parentSessionId : 'absent'
+        }
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const observed: Record<string, unknown[]> = {}
+        for (const [storedCase, storedParent] of [['absent', undefined], ['P', stored]] as const) {
+            for (const [overrideCase, metadataOverrides] of [
+                ['omitted', undefined],
+                ['Q', { parentSessionId: replacement }],
+                ['removed', { parentSessionId: undefined }]
+            ] as const) {
+                const withoutParent: Metadata = { ...createSession().metadata!, forkedFrom }
+                const storedMetadata: Metadata = storedParent === undefined
+                    ? withoutParent
+                    : { ...withoutParent, parentSessionId: storedParent }
+                const session = createSession()
+                session.metadata = storedMetadata
+                const sessionClient = { updateMetadata: vi.fn() }
+                getSessionMock.mockResolvedValue(session)
+                sessionSyncClientMock.mockReturnValue(sessionClient)
+                notifyRunnerSessionStartedMock.mockClear()
+                process.env[HAPI_SESSION_ID_ENV] = ambient
+
+                const result = await bootstrapExistingSession({
+                    sessionId: session.id,
+                    flavor: 'codex',
+                    workingDirectory: '/tmp/project',
+                    metadataOverrides
+                })
+
+                const reduce: (metadata: Metadata) => Metadata = sessionClient.updateMetadata.mock.calls[0][0]
+                const [, reported] = notifyRunnerSessionStartedMock.mock.calls[0] as unknown[]
+                const outputs = [
+                    result.metadata,
+                    reported,
+                    reduce(storedMetadata),
+                    reduce({ ...withoutParent, parentSessionId: changed }),
+                    reduce(withoutParent)
+                ]
+                expect(outputs.map(output => wire(output).forkedFrom)).toEqual(Array(5).fill(forkedFrom))
+                observed[`${storedCase}/${overrideCase}`] = outputs.map(parentOf)
+            }
+        }
+
+        expect(Object.values(observed).flat()).not.toContain(ambient)
+        expect(observed).toEqual({
+            'absent/omitted': ['absent', 'absent', 'absent', changed, 'absent'],
+            'absent/Q': Array(5).fill(replacement),
+            'absent/removed': Array(5).fill('absent'),
+            'P/omitted': [stored, stored, stored, changed, 'absent'],
+            'P/Q': Array(5).fill(replacement),
+            'P/removed': Array(5).fill('absent')
+        })
     })
 
     it('clears stale history capabilities before reporting a Codex session as started', async () => {
