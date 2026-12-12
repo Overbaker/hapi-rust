@@ -754,6 +754,7 @@ export default {
   'newSession.effort.xhigh': 'XHigh',
   'newSession.effort.max': 'Max',
   'newSession.effort.ultra': 'Ultra',
+  'newSession.effort.persistent': 'Persistent',
   'newSession.newFolderPlaceholder': 'New folder name',
   'newSession.createFolder': 'Create',
   'newSession.creatingFolder': 'Creating…',

@@ -110,7 +110,7 @@ import { getFriendlyFolderName, getParentDisplayPath } from '@/utils/path'
 const MOBILE_QUERY = '(max-width: 639px)'
 const NO_ROOTS: readonly string[] = []
 const EMPTY_SESSIONS: SessionSummary[] = []
-const STANDARD_EFFORTS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const STANDARD_EFFORTS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
 const LAYOUT_EASE = 'duration-[220ms] ease-[cubic-bezier(.2,.8,.2,1)] motion-reduce:transition-none'
 const OPEN_LAYER_SELECTOR = '[data-radix-popper-content-wrapper], [role="dialog"]'
 

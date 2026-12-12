@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { constructorOptions, listModelsMock } = vi.hoisted(() => ({
+const { codexVersion, constructorOptions, listModelsMock } = vi.hoisted(() => ({
+    codexVersion: { current: 'codex-cli 0.174.0' },
     constructorOptions: [] as unknown[],
     listModelsMock: vi.fn()
 }));
@@ -14,6 +15,7 @@ vi.mock('node:os', async () => {
 });
 
 vi.mock('@/codex/codexAppServerClient', () => ({
+    readSelectedCodexVersion: async () => codexVersion.current,
     CodexAppServerClient: class {
         constructor(options: unknown) {
             constructorOptions.push(options);
@@ -144,6 +146,19 @@ describe('listCodexModels cwd', () => {
         await writeFile(join(home, 'config.toml'), `model_catalog_json = ${JSON.stringify(catalog)}\nmodel = "second"\n`);
         await listCodexModels();
         expect(constructorOptions).toHaveLength(4);
+    });
+
+    it('invalidates successful discovery when Codex is upgraded', async () => {
+        listModelsMock
+            .mockResolvedValueOnce({ data: [{ id: 'old-model' }] })
+            .mockResolvedValueOnce({ data: [{ id: 'new-model' }] });
+
+        codexVersion.current = 'codex-cli 0.174.0';
+        expect((await listCodexModels())[0]?.id).toBe('old-model');
+        codexVersion.current = 'codex-cli 0.177.3';
+        expect((await listCodexModels())[0]?.id).toBe('new-model');
+        expect((await listCodexModels())[0]?.id).toBe('new-model');
+        expect(listModelsMock).toHaveBeenCalledTimes(2);
     });
 
     it('invalidates the environment-selected catalog and honors its precedence over config.toml', async () => {

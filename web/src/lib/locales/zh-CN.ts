@@ -758,6 +758,7 @@ export default {
   'newSession.effort.xhigh': '很高',
   'newSession.effort.max': '最大',
   'newSession.effort.ultra': '极高',
+  'newSession.effort.persistent': '持续',
   'newSession.newFolderPlaceholder': '输入新文件夹名称',
   'newSession.createFolder': '创建',
   'newSession.creatingFolder': '创建中…',

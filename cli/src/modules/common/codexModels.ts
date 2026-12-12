@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { CodexModelsResponse, CodexModelSummary } from '@hapi/protocol/apiTypes';
-import { CodexAppServerClient } from '@/codex/codexAppServerClient';
+import { CodexAppServerClient, readSelectedCodexVersion } from '@/codex/codexAppServerClient';
 import { resolveModelCatalogArgs } from '@/codex/utils/modelCatalog';
 import { resolveCodexHome } from '@/codex/utils/codexHome';
 import { getErrorMessage } from './rpcResponses';
@@ -93,8 +93,8 @@ interface CacheEntry {
 }
 
 // A model lookup starts a fresh app-server. Keep successful discovery for a
-// day, but discard it as soon as local auth, config, or the configured model
-// catalog changes. File checks happen only when discovery is requested.
+// day, but discard it as soon as local auth, config, the configured model
+// catalog, or the installed Codex version changes. File checks happen only when discovery is requested.
 const CACHE_TTL_MS = 24 * 60 * 60_000;
 const cache = new Map<boolean, CacheEntry>();
 const inflight = new Map<boolean, { fingerprint: string; promise: Promise<CodexModelSummary[]> }>();
@@ -122,8 +122,9 @@ async function catalogFingerprint(): Promise<string> {
         catalogPath = rawPath.startsWith('"') ? JSON.parse(rawPath) as string : rawPath.slice(1, -1);
     }
     const catalog = catalogPath ? await readOptionalFile(resolve(home, catalogPath)) : null;
+    const version = await readSelectedCodexVersion();
     const hash = createHash('sha256');
-    for (const value of [home, config, auth, catalogPath, catalog]) {
+    for (const value of [version, home, config, auth, catalogPath, catalog]) {
         hash.update(value === null || value === undefined ? 'missing' : value);
         hash.update('\0');
     }

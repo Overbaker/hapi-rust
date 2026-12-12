@@ -7,7 +7,7 @@ import { SelectControl } from '@/components/ui/select-control'
 import type { AgentType, CodexReasoningEffort, LaunchEffort } from './types'
 import { CLAUDE_EFFORT_OPTIONS, CODEX_REASONING_EFFORT_OPTIONS, GROK_EFFORT_OPTIONS } from './types'
 
-const standardEfforts = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const standardEfforts = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
 
 export type EffortFieldProps = {
     agent: AgentType

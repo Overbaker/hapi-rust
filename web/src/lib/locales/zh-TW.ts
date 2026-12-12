@@ -746,6 +746,7 @@ export default {
   'newSession.effort.xhigh': '很高',
   'newSession.effort.max': '最大',
   'newSession.effort.ultra': '極高',
+  'newSession.effort.persistent': '持續',
   'newSession.newFolderPlaceholder': '輸入新資料夾名稱',
   'newSession.createFolder': '建立',
   'newSession.creatingFolder': '建立中…',

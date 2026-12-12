@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import WebSocket from 'ws';
 import { logger } from '@/ui/logger';
@@ -181,6 +181,19 @@ export function resolveCodexAppServerCommand(): string {
         }))
     });
     return best.command;
+}
+
+/** Version output of the Codex executable the next app-server would run; null when it cannot be read. */
+export async function readSelectedCodexVersion(): Promise<string | null> {
+    try {
+        const { command, args } = resolveSelectedCodexCommand(resolveCodexAppServerCommand());
+        return await new Promise((resolve) => {
+            execFile(command, [...args, '--version'], { encoding: 'utf8', timeout: 3_000, windowsHide: true },
+                (error, stdout) => resolve(error ? null : stdout.trim()));
+        });
+    } catch {
+        return null;
+    }
 }
 
 export class CodexAppServerClient extends JsonLineParser {

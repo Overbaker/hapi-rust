@@ -610,6 +610,7 @@ export default {
   'newSession.effort.xhigh': 'Очень высокая',
   'newSession.effort.max': 'Максимальная',
   'newSession.effort.ultra': 'Предельная',
+  'newSession.effort.persistent': 'Постоянная',
   'newSession.newFolderPlaceholder': 'Имя новой папки',
   'newSession.createFolder': 'Создать',
   'newSession.creatingFolder': 'Создание…',

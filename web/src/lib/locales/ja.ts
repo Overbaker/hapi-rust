@@ -686,6 +686,7 @@ export default {
   'newSession.effort.xhigh': '非常に高い',
   'newSession.effort.max': '最大',
   'newSession.effort.ultra': '極めて高い',
+  'newSession.effort.persistent': '持続',
   'newSession.newFolderPlaceholder': '新しいフォルダ名',
   'newSession.createFolder': '作成',
   'newSession.creatingFolder': '作成中…',
