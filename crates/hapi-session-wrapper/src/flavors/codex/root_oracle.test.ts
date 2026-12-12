@@ -69,7 +69,8 @@ if (process.env.HAPI_RUST_CODEX_ROOT_ORACLE === '1') {
                 return client
             }
         },
-        isIndeterminateError: () => false
+        isIndeterminateError: () => false,
+        readSelectedCodexVersion: async () => null
     }))
     mock.module(`${cli}/codex/utils/buildHapiMcpBridge`, () => ({
         buildHapiMcpBridge: async () => ({ mcpServers: {}, server: { stop() {} } })
