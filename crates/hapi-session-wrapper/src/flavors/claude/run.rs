@@ -143,7 +143,7 @@ fn user_message(s: &Session, v: Value, id: Option<String>) {
             mode["permissionMode"] = permission.into();
             let Some(p) = prompt.filter(|p| !p.is_empty()) else {
                 if let Some(id) = id {
-                    s.client.messages_consumed(&[id], false, false);
+                    s.client.messages_consumed(&[id], true, false);
                 }
                 return;
             };

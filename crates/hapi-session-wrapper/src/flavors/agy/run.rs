@@ -584,6 +584,7 @@ mod tests {
         owner: tokio::task::JoinHandle<io::Result<()>>,
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     impl StartupFixture {
         async fn start(script: Vec<Value>, carried_sign_out: bool, resume: Option<&str>) -> Self {
             let dir = tempfile::tempdir().unwrap();
@@ -794,6 +795,8 @@ mod tests {
             .expect("startup fixture did not reach its fence");
     }
 
+    // Windows always runs the TypeScript agy wrapper.
+    #[cfg(unix)]
     #[tokio::test]
     async fn carried_sign_in_wait_keeps_preexisting_rows_until_a_new_arrival() {
         run_fixture(async {
@@ -907,6 +910,8 @@ mod tests {
         .await;
     }
 
+    // Windows always runs the TypeScript agy wrapper.
+    #[cfg(unix)]
     #[tokio::test]
     async fn slash_commands_wait_for_the_first_post_start_update() {
         async fn without_advancing<T>(operation: impl std::future::Future<Output = T>) -> T {
@@ -935,7 +940,7 @@ mod tests {
                 f.stop().await;
                 tokio::time::pause();
                 fs::write(f.dir.path().join("open"), "").unwrap();
-                f.request(1, "session/list").await;
+                without_advancing(f.request(1, "session/list")).await;
                 without_advancing(f.stop()).await;
                 tokio::time::advance(Duration::from_millis(75)).await;
                 without_advancing(f.stop()).await;
@@ -965,6 +970,8 @@ mod tests {
         }).await;
     }
 
+    // Windows always runs the TypeScript agy wrapper.
+    #[cfg(unix)]
     #[tokio::test]
     async fn slash_commands_wait_for_startup_negotiation_but_stop_is_served() {
         run_fixture(async {
@@ -1035,6 +1042,8 @@ mod tests {
         .await;
     }
 
+    // Windows always runs the TypeScript agy wrapper.
+    #[cfg(unix)]
     #[tokio::test]
     async fn interrupted_turn_restart_restores_without_a_start_failure_notice() {
         run_fixture(async {
@@ -1090,6 +1099,7 @@ mod tests {
         .await;
     }
 
+    #[cfg(unix)]
     async fn exercise_startup_burst(edits: Vec<bool>) {
         let mut script = (1..=3).map(|attempt| json!({
                 "invocation":attempt, "await":"session/resume","error":{"code":-32603,"message":"resume failed"}
@@ -1171,6 +1181,8 @@ mod tests {
         f.finish(4, 1).await;
     }
 
+    // Windows always runs the TypeScript agy wrapper.
+    #[cfg(unix)]
     #[test]
     fn signin_wait_transitions() {
         use proptest::{

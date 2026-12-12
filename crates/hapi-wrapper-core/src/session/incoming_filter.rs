@@ -248,10 +248,10 @@ pub(super) fn user_message(raw: &Value) -> Option<Value> {
         let mut m = json!({});
         for (k, v) in meta.as_object()? {
             let valid = match k.as_str() {
-                "sentFrom" => v.is_string(),
+                "sentFrom" | "uuid" => v.is_string(),
                 "isNativeQueuedMessage" | "isTranscriptEcho" => v.is_boolean(),
                 "deliveryMode" => v == "queue" || v == "steer",
-                "fallbackModel" | "customSystemPrompt" | "appendSystemPrompt" => {
+                "parentUuid" | "fallbackModel" | "customSystemPrompt" | "appendSystemPrompt" => {
                     v.is_null() || v.is_string()
                 }
                 "allowedTools" | "disallowedTools" => {
@@ -456,7 +456,7 @@ mod schema_tests {
         let attachment = json!({"id":"a","filename":"f","mimeType":"t","path":"/f","size":42});
         let mut preview = attachment.clone();
         preview["previewUrl"] = "https://example.invalid".into();
-        let expected = json!({"role":"user","localKey":"key","content":{"type":"text","text":"hi","attachments":[attachment,preview]},"meta":{"sentFrom":"web","isNativeQueuedMessage":true,"isTranscriptEcho":false,"deliveryMode":"steer","fallbackModel":"m","customSystemPrompt":"a","appendSystemPrompt":"b","allowedTools":["a"],"disallowedTools":[] }});
+        let expected = json!({"role":"user","localKey":"key","content":{"type":"text","text":"hi","attachments":[attachment,preview]},"meta":{"sentFrom":"web","isNativeQueuedMessage":true,"isTranscriptEcho":false,"uuid":"u","parentUuid":"p","deliveryMode":"steer","fallbackModel":"m","customSystemPrompt":"a","appendSystemPrompt":"b","allowedTools":["a"],"disallowedTools":[] }});
         let mut input = expected.clone();
         input["extra"] = 1.into();
         input["content"]["extra"] = true.into();
@@ -472,7 +472,8 @@ mod schema_tests {
                 user_message(&bad).is_some(),
                 matches!(
                     key.as_str(),
-                    "fallbackModel"
+                    "parentUuid"
+                        | "fallbackModel"
                         | "customSystemPrompt"
                         | "appendSystemPrompt"
                         | "allowedTools"

@@ -299,6 +299,14 @@ mod tests {
         assert_eq!(payload["message"]["role"], "user");
     }
     #[test]
+    fn sdk_rows_carry_no_native_chain_ids() {
+        let mut body = row(json!("from remote sdk"));
+        body["uuid"] = "sdk-generated-uuid".into();
+        body["parentUuid"] = "sdk-generated-parent".into();
+        let payload = claude_payload(&body, &mut Echoes::default());
+        assert_eq!(payload["message"]["meta"], json!({"sentFrom":"cli"}));
+    }
+    #[test]
     fn original_transcript_time() {
         let mut echoes = Echoes::default();
         let mut body = row(json!("local input"));

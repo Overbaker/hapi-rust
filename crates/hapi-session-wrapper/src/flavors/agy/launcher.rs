@@ -179,7 +179,7 @@ impl Session {
     pub fn stops(&self) -> u64 {
         self.stops.load(Ordering::SeqCst)
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn close_queue(&self) {
         self.queue.lock().unwrap().close();
         self.changed.notify_one();

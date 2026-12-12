@@ -1062,7 +1062,7 @@
                   "--hapi-session-id",
                   "<uuid:1>"
                 ],
-                "command": "/root/.bun/bin/bun",
+                "command": "<bun>",
                 "env": [],
                 "name": "hapi"
               }
