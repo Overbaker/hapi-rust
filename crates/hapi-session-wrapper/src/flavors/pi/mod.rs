@@ -129,6 +129,9 @@ async fn start(opts: &Value, known: &mut Option<String>) -> io::Result<i32> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
+        // A startup error after the spawn below returns before cleanup and exits 86;
+        // dropping the Child then kills its supervisor, whose death signal kills Pi,
+        // so the TypeScript retry never runs next to a live agent.
         .kill_on_drop(true);
     if let Some(id) = opts["resumeSessionId"].as_str() {
         command.args(["--session", id]);
