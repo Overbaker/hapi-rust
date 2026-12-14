@@ -1012,6 +1012,41 @@ mod tests {
     };
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as AsyncReader};
 
+    /// A wrapper that fails after spawning its agent returns early and drops the
+    /// `Child`. With `kill_on_drop` that kills the supervisor, and the payload's
+    /// death signal must take the agent down too, even if it ignores SIGTERM.
+    #[tokio::test]
+    async fn dropping_the_child_kills_the_payload() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "trap '' TERM; echo $$; exec sleep 60"])
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = spawn_child(&mut cmd).unwrap();
+        let supervisor = child.id().unwrap();
+        let mut lines = AsyncReader::new(child.stdout.take().unwrap()).lines();
+        let payload: i32 = tokio::time::timeout(Duration::from_secs(3), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_ne!(payload as u32, supervisor);
+        drop(child);
+        // A killed payload may linger as a zombie if this test process is a subreaper.
+        let running = || {
+            std::fs::read_to_string(format!("/proc/{payload}/stat"))
+                .ok()
+                .and_then(|s| s.rsplit_once(") ").map(|(_, rest)| !rest.starts_with('Z')))
+                .unwrap_or(false)
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while running() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!running(), "payload {payload} survived dropping its Child");
+    }
+
     #[tokio::test]
     async fn detached_children_stay_with_their_launch() {
         async fn launch() -> (Child, Pid) {
